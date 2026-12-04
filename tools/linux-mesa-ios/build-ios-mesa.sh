@@ -202,18 +202,43 @@ GL_XML="$MESA/src/mesa/glapi/glapi/registry/gl.xml"
 python3 "$EAGL/mkeagl.py" "$EAGL/src/eagl_slots.txt" \
    "$GL_XML" "$EAGL_OBJ/exported-gl.txt" \
    "$EAGL/src/eagl.c" > "$EAGL_OBJ/eagl_gen.h"
+# The library does nothing unless install() runs when it is loaded; EAGL V38 lost that by putting a
+# function between the attribute and install() (-w hides clang's warning), so check it here.
+grep -Eq '^static void __attribute__\(\(constructor\)\) install\(void\)$' "$EAGL/src/eagl.c" &&
+   [[ "$(grep -c '__attribute__((constructor))' "$EAGL/src/eagl.c")" == 1 ]] ||
+   { echo "ERROR: eagl.c: install() must be the one load-time constructor" >&2; exit 1; }
 CF_EAGL="-O2 -g -w -I$EAGL_OBJ -I$EAGL/src -I$EAGL/include -I$HERE/include -I$HERE/shim -I$MESA/include"
 xcrun clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min="$IOS_MIN" \
    $CF_EAGL -c "$EAGL/src/eagl.c" -o "$EAGL_OBJ/eagl.o"
 xcrun clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min="$IOS_MIN" \
    $CF_EAGL -c "$EAGL/src/gl_s21.c" -o "$EAGL_OBJ/gl_s21.o"
+# EAGL V46: CoreAnimation's function_uniform()/function_supported() watched (from the Galaxy S7 port, MIT;
+# eagl/NOTICE.md), so that the draws with no program know their function and its numbers.
 xcrun clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min="$IOS_MIN" \
-   -dynamiclib -o "$OUT_DIR/libs21eagl.dylib" "$EAGL_OBJ/eagl.o" "$EAGL_OBJ/gl_s21.o" \
+   $CF_EAGL -c "$EAGL/src/ca_hooks.c" -o "$EAGL_OBJ/ca_hooks.o"
+xcrun clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min="$IOS_MIN" \
+   -dynamiclib -o "$OUT_DIR/libs21eagl.dylib" "$EAGL_OBJ/eagl.o" "$EAGL_OBJ/gl_s21.o" "$EAGL_OBJ/ca_hooks.o" \
    -install_name @rpath/libs21eagl.dylib \
    -L"$OUT_DIR" -lGLESv2 -lEGL -ls21drm \
    -framework CoreFoundation -framework IOKit -framework IOSurface -lobjc \
    -Wl,-rpath,/usr/bin -Wl,-undefined,error
 codesign -f -s - "$OUT_DIR/libs21eagl.dylib"
+
+# libs21ci (kernel 0197 inserts it into apps and app extensions): CoreImage's OpenGL ES fallback answers nil
+# instead of calling glDisable through a zeroed table (logs 45 and 47, SpringBoard at pc 0 with Bold Text on).
+# The same source is first built and tried on this Mac against a stand-in CIContext.
+CIG="$HERE/ciguard"
+CIG_HOST="$WORK_DIR/ciguard-host"
+mkdir -p "$CIG_HOST"
+xcrun -sdk macosx clang -O2 -Wall -Werror -dynamiclib -DS21CI_HOST "$CIG/ci_guard.c" -lobjc \
+   -o "$CIG_HOST/libs21ci.dylib"
+xcrun -sdk macosx clang -O2 -Wall -Werror -dynamiclib "$CIG/fake_ci.m" -lobjc -o "$CIG_HOST/libfakeci.dylib"
+xcrun -sdk macosx clang -O2 -Wall -Werror "$CIG/host_test.c" -lobjc -o "$CIG_HOST/host_test"
+"$CIG_HOST/host_test" "$CIG_HOST/libs21ci.dylib" "$CIG_HOST/libfakeci.dylib"
+xcrun clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min="$IOS_MIN" \
+   -O2 -Wall -Werror -dynamiclib "$CIG/ci_guard.c" -install_name /usr/bin/libs21ci.dylib \
+   -framework IOKit -lobjc -Wl,-undefined,error -o "$OUT_DIR/libs21ci.dylib"
+codesign -f -s - "$OUT_DIR/libs21ci.dylib"
 
 # One-process GLES smoke test. It prints and writes the clear colour.
 xcrun clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min="$IOS_MIN" \
