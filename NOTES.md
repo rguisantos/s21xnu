@@ -852,3 +852,40 @@ Metal path (MIT, commit 1b184e5; user's consent "vai dar pra aproveitar bastante
 - Next: boot with `sweetmetal=2 s21metal=1` and the `--metal` pack; look for "S21METAL-kernel:" and
   "user: metal:" lines (device open, pipelines). Unknowns: whether Metal accepts the accelerator port
   (Jesvi's -initWithAcceleratorPort: ignores it), and the IOSurface import of CAMetalLayer drawables.
+
+**Call button probe (2026-12-05).** Log 60, frame 700: draw 28 painted the green circle; draw 29
+used a 90 x 90 texture and white modulation with the same center. That pixel stayed green. This does
+not establish whether the rest of the glyph was painted. Add the opt-in `gltrace_area=1` to a bounded
+`gltrace_place` trace, e.g. `gltrace=1-99999 gltrace_place=518,1910,608,2000 gltrace_area=1`. The
+probe reads the same framebuffer region immediately before and after the selected draw, counts changed
+RGBA pixels and pixels newly near white, and keeps at most 48 samples per thread. It labels failed reads
+instead of treating them as zero change. The 90 x 90 filter and 96 x 96 readback limit keep this diagnostic
+specific to small glyphs. Host GL stubs covered a white arc off-center, zero changes, incompatible pack
+buffer, readback error and an oversized region. The iOS binary build and a new phone log are pending.
+
+**Call glyph opacity probe (2026-12-05).** The device's area probe reported zero changed pixels and
+zero newly white pixels across ten selected draws in alternating framebuffers. The 90 x 90 format-0
+surface went through the BGRA heuristic, but the log did not prove which channels contain the glyph.
+Extend the same opt-in trace to count nonzero bytes in each original channel (`src`), nonzero alpha
+in the prepared upload (`upA`), and nonzero level-zero texture alpha at draw time (`texA`). The
+texture read uses a temporary read-only framebuffer binding, restores the read binding and pack
+alignment, is bounded to 90 x 90 and shares the existing sample cap; -1 marks unavailable texture
+readback. Source counts are emitted for nonplanar four-byte format-0 copy uploads when available, including
+attachImage surfaces marked as targets before they are sampled.
+Texture storage alpha is measured before sampling and does not include shader/channel swizzles.
+No channel interpretation or rendering behavior was deliberately changed. Host stubs passed
+source channel counts with row padding, zero and positive texture alpha, framebuffer restoration,
+white glyph, zero delta, incompatible pack buffer, readback error and oversized region.
+An actual phone log is needed to identify the fault.
+
+**Call glyph and EGLImage teardown.** Log 68 showed 3268 nonzero first bytes in
+a 90x90 black glyph and no other nonzero channels, with zero upload and texture
+alpha. Classify small attached four-byte format-zero masks using full pixel
+coverage before selecting BGRA. Log 67 recorded two backboardd aborts with
+identical return offsets. Subtracting four from the arm64 return addresses
+identifies eglDestroyImage -> panfrost_resource_destroy -> panfrost_bo_unreference,
+whose cold block logs "munmap failed: %s" before aborting. Imported client CPU
+addresses had been sent to the IOKit unmap path despite belonging to IOSurface.
+Keep those addresses until handle destruction, including across map/unmap cycles.
+Validate dialer pixels, wallpaper picker stability and Metal output on device.
+Boot logo visibility remains open; first framebuffer words do not sample the center.
