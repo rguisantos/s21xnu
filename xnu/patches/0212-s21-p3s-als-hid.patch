@@ -40,11 +40,10 @@ diff --git a/iokit/Kernel/arm/hid/SweetHID.cpp b/iokit/Kernel/arm/hid/SweetHID.c
   */
  #include <IOKit/IOLib.h>
  #include <IOKit/IOService.h>
-@@ -537,3 +540,157 @@ sweet_hid_touch(int finger, int down, int x, int y)
+@@ -651,6 +654,159 @@ sweet_hid_touch(int finger, int down, int x, int y)
  		gSweetTouch->touch(finger, down != 0, x, y);
  	}
  }
-+
 +/*
 + * The ambient light sensor. iOS expects one among the HID services: at window-server start the
 + * brightness controller waits five seconds for it (backboardd's -[BLControl waitForALSArrival];
@@ -198,18 +197,21 @@ diff --git a/iokit/Kernel/arm/hid/SweetHID.cpp b/iokit/Kernel/arm/hid/SweetHID.c
 +		gSweetALS->publish((UInt32)level, (UInt32)ch0, (UInt32)ch1, (UInt32)ch2, (UInt32)ch3);
 +	}
 +}
+ /*
+  * @APPLE_LICENSE_HEADER_START@
+  *
 diff --git a/iokit/KernelConfigTables.cpp b/iokit/KernelConfigTables.cpp
 --- a/iokit/KernelConfigTables.cpp
 +++ b/iokit/KernelConfigTables.cpp
-@@ -83,6 +83,11 @@
+@@ -78,6 +78,11 @@
+     "   {"
+     "     'IOClass'         = SweetHIDTouch;"
+     "     'IOProviderClass' = IOResources;"
      "     'IOMatchCategory' = SweetHIDTouch;"
      "   },"
-     "   {"
++    "   {"
 +    "     'IOClass'         = SweetHIDALS;"
 +    "     'IOProviderClass' = IOResources;"
 +    "     'IOMatchCategory' = SweetHIDALS;"
 +    "   },"
-+    "   {"
-     "     'IOClass'         = SweetMali;"
-     "     'IOProviderClass' = IOResources;"
-     "     'IOMatchCategory' = SweetMali;"
+     "   {"
