@@ -9,7 +9,7 @@ firmware; the LOS tree's DTS has no sensor nodes at all, so the hub's bus, GPIOs
 own DTB - next patch). 0212 is the consumer side and the ABI probe: a SweetHIDALS IOHIDEventService (usage
 Sensor/AmbientLight, product id 3) that publishes ALS events from a fixed level (boot-arg sweetals=1, level
 sweetalslux, default 5000, re-published every 10 s) or from a synthetic ramp (boot-arg sweetalstest=N: 0 up to
-150000 and back in 40 steps over N seconds, four cycles, then stops) - the same way sweethidtest presses Home with no
+150000 and back in 40 samples over N seconds, four cycles, then stops) - the same way sweethidtest presses Home with no
 keys wired. Without a boot-arg nothing changes: no service, and BLControl keeps its five-second wait. The kernel logs
 who opens the service ("SWEET HID: ALS ... open by ..."), every ramp step, and every tenth fixed publish; the screen
 shows what backboardd does with the numbers (with Auto-Brightness on, iOS follows them). The C entry point
@@ -40,7 +40,7 @@ diff --git a/iokit/Kernel/arm/hid/SweetHID.cpp b/iokit/Kernel/arm/hid/SweetHID.c
   */
  #include <IOKit/IOLib.h>
  #include <IOKit/IOService.h>
-@@ -537,3 +540,136 @@ sweet_hid_touch(int finger, int down, int x, int y)
+@@ -537,3 +540,157 @@ sweet_hid_touch(int finger, int down, int x, int y)
  		gSweetTouch->touch(finger, down != 0, x, y);
  	}
  }
@@ -69,6 +69,7 @@ diff --git a/iokit/Kernel/arm/hid/SweetHID.cpp b/iokit/Kernel/arm/hid/SweetHID.c
 +	OSDeclareDefaultStructors(SweetHIDALS);
 +public:
 +	virtual bool start(IOService *provider) APPLE_KEXT_OVERRIDE;
++	virtual void stop(IOService *provider) APPLE_KEXT_OVERRIDE;
 +	void publish(UInt32 level, UInt32 ch0, UInt32 ch1, UInt32 ch2, UInt32 ch3);
 +protected:
 +	virtual UInt32 getPrimaryUsagePage() APPLE_KEXT_OVERRIDE { return kHIDPage_Sensor; }
@@ -84,6 +85,15 @@ diff --git a/iokit/Kernel/arm/hid/SweetHID.cpp b/iokit/Kernel/arm/hid/SweetHID.c
 +#define SWEET_ALS_DEFAULT_LEVEL 5000
 +#define SWEET_ALS_RAMP_MAX      150000
 +#define SWEET_ALS_RAMP_STEPS    20
++#define SWEET_ALS_MAX_PERIOD_S  3600
++
++static UInt32
++sweet_als_ramp_level(UInt32 step)
++{
++	const UInt32 s = step % (SWEET_ALS_RAMP_STEPS * 2);
++	const UInt32 up = s < SWEET_ALS_RAMP_STEPS ? s : (2 * SWEET_ALS_RAMP_STEPS - 1 - s);
++	return (up * SWEET_ALS_RAMP_MAX) / (SWEET_ALS_RAMP_STEPS - 1);
++}
 +
 +static SweetHIDALS *gSweetALS;
 +
@@ -96,6 +106,10 @@ diff --git a/iokit/Kernel/arm/hid/SweetHID.cpp b/iokit/Kernel/arm/hid/SweetHID.c
 +	fTestStep = 0;
 +	fPubCount = 0;
 +	PE_parse_boot_argn("sweetalstest", &fTestSecs, sizeof(fTestSecs));
++	if (fTestSecs > SWEET_ALS_MAX_PERIOD_S) {
++		IOLog("SWEET HID: ALS invalid test period %u s (max %u)\n", fTestSecs, SWEET_ALS_MAX_PERIOD_S);
++		return false;
++	}
 +	if (fTestSecs == 0) {
 +		unsigned enable = 0;
 +		PE_parse_boot_argn("sweetals", &enable, sizeof(enable));
@@ -107,22 +121,32 @@ diff --git a/iokit/Kernel/arm/hid/SweetHID.cpp b/iokit/Kernel/arm/hid/SweetHID.c
 +	if (!IOHIDEventService::start(provider)) {
 +		return false;
 +	}
-+	if (fTestSecs) {
-+		fTimer = IOTimerEventSource::timerEventSource(this, &SweetHIDALS::timerFired);
-+		if (fTimer && _hidWorkLoop->addEventSource(fTimer) == kIOReturnSuccess) {
-+			/* Two steps per interval: up half the cycle, down the other half. */
-+			fTimer->setTimeoutMS(fTestSecs * 1000 / (SWEET_ALS_RAMP_STEPS * 2));
-+		}
-+	} else {
-+		fTimer = IOTimerEventSource::timerEventSource(this, &SweetHIDALS::timerFired);
-+		if (fTimer && _hidWorkLoop->addEventSource(fTimer) == kIOReturnSuccess) {
-+			fTimer->setTimeoutMS(10000);
-+		}
++	fTimer = IOTimerEventSource::timerEventSource(this, &SweetHIDALS::timerFired);
++	if (!fTimer || _hidWorkLoop->addEventSource(fTimer) != kIOReturnSuccess) {
++		OSSafeReleaseNULL(fTimer);
++		IOLog("SWEET HID: ALS timer setup failed\n");
++		return false;
 +	}
 +	gSweetALS = this;
 +	registerService();
++	/* Start promptly; steady fixed samples keep the existing 10 s period. */
++	fTimer->setTimeoutMS(fTestSecs ? fTestSecs * 1000 / (SWEET_ALS_RAMP_STEPS * 2) : 1000);
 +	IOLog("SWEET HID: ALS registered (fixed level %u, test period %u s)\n", fFixedLevel, fTestSecs);
 +	return true;
++}
++
++void
++SweetHIDALS::stop(IOService *provider)
++{
++	if (gSweetALS == this) {
++		gSweetALS = NULL;
++	}
++	if (fTimer) {
++		fTimer->cancelTimeout();
++		_hidWorkLoop->removeEventSource(fTimer);
++		OSSafeReleaseNULL(fTimer);
++	}
++	IOHIDEventService::stop(provider);
 +}
 +
 +void
@@ -143,14 +167,12 @@ diff --git a/iokit/Kernel/arm/hid/SweetHID.cpp b/iokit/Kernel/arm/hid/SweetHID.c
 +	SweetHIDALS *self = (SweetHIDALS *)owner;
 +
 +	if (self->fTestSecs) {
-+		/* Triangle: steps 0..STEPS-1 go up, STEPS..2*STEPS-1 go back down. */
++		/* Total step counts all cycles; the triangle itself repeats each cycle. */
 +		UInt32 s = self->fTestStep;
-+		UInt32 up = (s < SWEET_ALS_RAMP_STEPS) ? s : (2 * SWEET_ALS_RAMP_STEPS - 1 - s);
-+		UInt32 level = up * (SWEET_ALS_RAMP_MAX / SWEET_ALS_RAMP_STEPS);
++		UInt32 level = sweet_als_ramp_level(s);
 +
 +		self->publish(level, level, 0, 0, 0);
-+		IOLog("SWEET HID: ALS ramp step %u level %u (%u clients)\n", s, level,
-+		    self->_clients ? self->_clients->getCount() : 0);
++		IOLog("SWEET HID: ALS ramp step %u level %u\n", s, level);
 +		if (++self->fTestStep >= SWEET_ALS_RAMP_STEPS * 2 * 4) {
 +			IOLog("SWEET HID: ALS ramp done (four cycles)\n");
 +			return;   /* the timer is not rescheduled; the service keeps its last level */
@@ -159,8 +181,7 @@ diff --git a/iokit/Kernel/arm/hid/SweetHID.cpp b/iokit/Kernel/arm/hid/SweetHID.c
 +		self->publish(self->fFixedLevel, self->fFixedLevel, 0, 0, 0);
 +		self->fPubCount++;
 +		if (self->fPubCount % 10 == 1) {
-+			IOLog("SWEET HID: ALS level %u (x %u, %u clients)\n", self->fFixedLevel,
-+			    self->fPubCount, self->_clients ? self->_clients->getCount() : 0);
++			IOLog("SWEET HID: ALS level %u (x %u)\n", self->fFixedLevel, self->fPubCount);
 +		}
 +	}
 +	sender->setTimeoutMS(self->fTestSecs
@@ -180,15 +201,15 @@ diff --git a/iokit/Kernel/arm/hid/SweetHID.cpp b/iokit/Kernel/arm/hid/SweetHID.c
 diff --git a/iokit/KernelConfigTables.cpp b/iokit/KernelConfigTables.cpp
 --- a/iokit/KernelConfigTables.cpp
 +++ b/iokit/KernelConfigTables.cpp
-@@ -78,6 +78,11 @@
-     "   {"
-     "     'IOClass'         = SweetHIDTouch;"
-     "     'IOProviderClass' = IOResources;"
+@@ -83,6 +83,11 @@
      "     'IOMatchCategory' = SweetHIDTouch;"
      "   },"
-+    "   {"
+     "   {"
 +    "     'IOClass'         = SweetHIDALS;"
 +    "     'IOProviderClass' = IOResources;"
 +    "     'IOMatchCategory' = SweetHIDALS;"
 +    "   },"
-     "   {"
++    "   {"
+     "     'IOClass'         = SweetMali;"
+     "     'IOProviderClass' = IOResources;"
+     "     'IOMatchCategory' = SweetMali;"
