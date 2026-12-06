@@ -1,23 +1,23 @@
-S21 Ultra (p3s): a real battery for iOS instead of a gauge-backed icon with made-up numbers. The MAX77705 driver
-(0123) and the IOPMPowerSource service (0127) already report the gauge's RepSOC/VCELL/Current; what iOS still gets is
-wrong or missing: MaxCapacity was the o1s 4000 mAh constant (this battery is the p3s EB-BG998ABY, 5000 mAh),
-CurrentCapacity was percentage x that constant, the cycle count was always 0, the 20 %/10 % warnings were hardwired off,
-the time remaining was always -1, and the Temperature property kept FG TEMP, which Android last wrote (0182/0191: it
-is stale here). 0211 reads the gauge's charge registers with the same 16-bit reads; Samsung's max77705_fuelgauge.c
-converts a count into mAh by ret * fg_resistor / 2, fg_resistor 2 = the 5 mOhm sense 0123 already uses for the current
-(mA = raw * 0.3125), so the count is mAh. Addresses from Samsung's include/linux/mfd/max77705-private.h
-(Exy2100-LOS/android_kernel_samsung_p3s, GPL-2.0: reference only, nothing copied): REMCAP_REP 0x05 (what is in the
-battery now), FULLCAP_REP 0x35 with FULLCAP_NOM 0x23 as the fallback (the aged full charge), DESIGNCAP 0x18, CYCLES
-0x17 and AVG_CURRENT 0x0B (same sign convention as CURRENT 0x0A, run184). iOS now gets: MaxCapacity = FullCapRep,
-DesignCapacity = DesignCap, CurrentCapacity = RepCap, the real cycle count, AtWarnLevel at sweetbatt_warn % (default
-20) and AtCriticalLevel at sweetbatt_crit % (default 10; 0 = off, the old never-warn behaviour), a time estimate from
-the average current (0 when full, -1 when the gauge does not answer), and the Temperature property only while the
-reading is live (thermistor, or FG TEMP not yet stale); when it goes stale iOS is told 25.0 C. The kernel side also
-closes the loop the 2026-11-18 brown-out started: unplugged at sweetbatt_low % (default 2) or under 3300 mV for two
-polls in a row (20 s) ends iOS with the same logged reset into the recovery the 55 C battery temperature uses
-(sweet_reboot_recovery_ext); sweetbatt_low=0 turns it off. Log lines: the minute chg: line gains
-"cap N/M mAh design N cyc N avg N mA", the first poll logs the gauge's capacities, and the started line gains the low
-threshold.
+S21 Ultra (p3s): real battery reporting for iOS. The MAX77705 driver (0123) and IOPMPowerSource (0127)
+already report RepSOC, VCELL and Current. Read RemCapRep (0x05), FullCapRep (0x35; FullCapNom 0x23 fallback),
+DesignCap (0x18), Cycles (0x17) and AvgCurrent (0x0B). Register addresses and capacity/current conversions
+follow the Samsung p3s max77705 driver (Exy2100-LOS/android_kernel_samsung_p3s, lineage-20; reference only).
+The 5 mOhm scale already used by 0123 gives mAh per capacity count and 0.3125 mA per signed current count,
+with the sign convention from run184. Both translation units have the same struct. Fall back to nominal
+5000 mAh (p3s; sweetbatt_mah override), use measured remaining capacity only with a measured full capacity,
+and report full consistently. Warn at 20% and critical at 10% while discharging (sweetbatt_warn/crit, 0 off).
+Report TimeRemaining in MINUTES (XNU 8796.141.3 IOPMPowerSource.h), -1 if unknown and 0 if valid and full.
+Retain the last read cycle register on transient I2C errors, distinguishing raw and validity from the real
+zero, with no arbitrary 1000-count cutoff. The Samsung driver exposes this register raw; its physical-cycle
+scaling has not been validated on this device. Publish Temperature only for a successful current GPADC sample
+and S21BatteryTemperatureValid; omit unknown rather than writing a nominal 25 C. Thermal and charger policy
+are unchanged.
+Low-battery recovery (sweetbatt_low default 2, max 10, zero off) requires two consecutive valid low polls
+(SOC <= threshold or VCELL <= 3300 mV) and a fresh CHG_INT_OK read with neither CHGIN_OK nor WCIN_OK.
+A failed gauge or input-power read breaks the sequence. Request XNU's bounded best-effort sync_internal()
+before the existing hardware reset; recheck input power after sync and cancel on present/unknown.
+This is not a clean shutdown or a guarantee of disk persistence; it prefers a controlled recovery over
+the brown-out observed on 2026-11-18. No new charger-register writes or thermal policy changes.
 
 diff --git a/bsd/dev/sweet_max77705.c b/bsd/dev/sweet_max77705.c
 --- a/bsd/dev/sweet_max77705.c
@@ -31,20 +31,31 @@ diff --git a/bsd/dev/sweet_max77705.c b/bsd/dev/sweet_max77705.c
   *   sweetchg_cc=<mA> fast-charge current floor (default 1500), sweetchg_ilim=<mA> input limit floor
   *   (default 0 = leave S-Boot's setting).
   */
-@@ -126,6 +128,12 @@ struct sweet_batt_info {
+@@ -34,7 +36,8 @@
+ extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
+ void sweet_mali_log_str(const char *s);
+ void sweet_thermal_src(int src, int on);         /* 0111: keep CPU/GPU clocks low (source bit 1 here) */
+-void sweet_reboot_recovery_ext(const char *why); /* 0112: logged reset into TWRP */
++void sweet_reboot_recovery_ext(const char *why); /* 0112: logged reset into recovery */
++extern int sync_internal(void); /* XNU bounded, best-effort power-management sync */
+ int sweet_tmu_hottest(void);                     /* 0140: hottest SoC zone, C, -1 unknown */
+ int sweet_gpadc_read(unsigned chan);             /* 0187: sweet_tmu.c, the S2MPS23 GPADC over ACPM */
+ /*
+@@ -126,6 +129,13 @@
  	int      full;
  	unsigned dtls01, mode;
  	int      temp_x10;     /* battery temperature, 0.1 C (FG TEMP 0x08: matches Android's battery temp), -1000 = unknown */
-+	int      temp_live;    /* 0211: 1 = GPADC thermistor or fresh FG TEMP; 0 = stale or unknown */
++	int      temp_live;    /* 0211: GPADC thermistor valid in this poll */
 +	unsigned cap_mah;      /* 0211: REMCAP_REP 0x05, mAh; 0 = unknown */
 +	unsigned full_mah;     /* 0211: FULLCAP_REP 0x35, else FULLCAP_NOM 0x23, mAh; 0 = unknown */
 +	unsigned design_mah;   /* 0211: DESIGNCAP 0x18, mAh; 0 = unknown */
-+	unsigned cycles;       /* 0211: CYCLES 0x17; 0 = unknown, or none yet */
++	unsigned cycles;       /* 0211: CYCLES 0x17, raw count as in Samsung driver */
++	int      cycles_valid; /* distinct from a real zero */
 +	int      avg_ma;       /* 0211: AVG_CURRENT 0x0B, + = into the battery; 0 = unknown */
  };
  
  int sweet_max77705_start(void);
-@@ -136,6 +144,9 @@ static struct sweet_batt_info mx_info;
+@@ -136,6 +146,9 @@
  static volatile UInt32 mx_busy;
  static int mx_write_ok = 1, mx_started;
  static uint32_t mx_cc_ma = 1500, mx_ilim_ma = 1200, mx_errs, mx_polls;   /* ilim 1200 mA by default (runs 177-197) */
@@ -54,7 +65,60 @@ diff --git a/bsd/dev/sweet_max77705.c b/bsd/dev/sweet_max77705.c
  static thread_call_t mx_tc;
  
  static void
-@@ -401,6 +412,37 @@ mx_poll(void)
+@@ -379,6 +392,44 @@
+ 	mx_info.full = chgin && (st == 3 || st == 4);
+ }
+ 
++/* CHG_INT_OK: bits 6 (CHGIN_OK) and 5 (WCIN_OK), Samsung MAX77705 charger header.
++ * A failed read is unknown, never evidence that the cable is absent. */
++static int
++mx_no_external_power(void)
++{
++	uint8_t ok;
++	return !mx_r8(MX_ADDR_CHG, 0xB2, &ok) && !(ok & 0x60);
++}
++
++static void
++mx_low_guard(void)
++{
++	/* 0211: an empty battery must request recovery before the brown-out. The 2026-11-18 incident (nothing
++	 * configured the charger under iOS, the phone ran to 0 % and brown-out rebooted) is why this driver
++	 * exists; the other half is stopping iOS before the gauge's own bottom. Below sweetbatt_low % (default
++	 * 2; 0 = off), or under 3300 mV, unplugged, two polls in a row (20 s): the same logged reset into the
++	 * recovery the 55 C battery temperature uses. */
++	if (mx_low_pct > 0 && mx_info.valid &&
++	    (mx_info.soc_x10 <= mx_low_pct * 10U || mx_info.mv <= 3300U) && mx_no_external_power()) {
++		if (++mx_lowcnt >= 2) {
++			mx_log("chg: battery %u.%u%% %u mV unplugged for two polls: syncing before recovery",
++			    mx_info.soc_x10 / 10, mx_info.soc_x10 % 10, mx_info.mv);
++			/* XNU's PM sync is bounded (normally 5 s), not a full shutdown.
++			 * Best effort before the existing hardware reset. Recheck power after
++			 * it returns: plugging in during sync cancels the reset. */
++			(void)sync_internal();
++			if (mx_no_external_power()) {
++				sweet_reboot_recovery_ext("battery low");
++			} else {
++				mx_log("chg: battery low recovery cancelled: input power present or unreadable");
++			}
++			mx_lowcnt = 0;
++		}
++	} else {
++		mx_lowcnt = 0;
++	}
++}
++
+ static void
+ mx_poll(void)
+ {
+@@ -390,6 +441,7 @@
+ 			mx_log("chg: fg read failed (errs %u)", mx_errs);
+ 		}
+ 		mx_info.valid = 0;
++		mx_lowcnt = 0; /* require consecutive successful polls */
+ 		return;
+ 	}
+ 	unsigned s = ((unsigned)(soc >> 8) * 100U + (unsigned)(soc & 0xFF) * 100U / 256U) / 10U;
+@@ -401,6 +453,39 @@
  	mx_info.ma = -(raw * 15625 * 2 / 100000);   /* the register counts charge as negative here (run184: -1.2 A while SOC rose 31 -> 35 %) */
  	mx_info.valid = mv >= 2800 && mv <= 4600;
  	{
@@ -66,6 +130,7 @@ diff --git a/bsd/dev/sweet_max77705.c b/bsd/dev/sweet_max77705.c
 +		uint16_t rp = 0, fr = 0, fn = 0, dr = 0, cc = 0, av = 0;
 +		mx_info.cap_mah = mx_info.full_mah = mx_info.design_mah = mx_info.cycles = 0;
 +		mx_info.avg_ma = 0;
++		mx_info.cycles_valid = 0;
 +		if (!mx_r16(MX_ADDR_FG, 0x05, &rp) && rp >= 50 && rp <= 8000) {
 +			mx_info.cap_mah = rp;
 +		}
@@ -78,8 +143,9 @@ diff --git a/bsd/dev/sweet_max77705.c b/bsd/dev/sweet_max77705.c
 +		if (!mx_r16(MX_ADDR_FG, 0x18, &dr) && dr >= 1000 && dr <= 8000) {
 +			mx_info.design_mah = dr;
 +		}
-+		if (!mx_r16(MX_ADDR_FG, 0x17, &cc) && cc <= 1000) {
++		if (!mx_r16(MX_ADDR_FG, 0x17, &cc) && cc != 0xffff) {
 +			mx_info.cycles = cc;
++			mx_info.cycles_valid = 1;
 +		}
 +		if (!mx_r16(MX_ADDR_FG, 0x0B, &av)) {
 +			int araw = (av & 0x8000) ? (int)av - 65536 : (int)av;
@@ -92,31 +158,31 @@ diff --git a/bsd/dev/sweet_max77705.c b/bsd/dev/sweet_max77705.c
  		uint16_t tr = 0;
  		int t10 = -1000;
  		if (!mx_r16(MX_ADDR_FG, 0x08, &tr)) {
-@@ -513,7 +555,23 @@ mx_poll(void)
+@@ -411,6 +496,7 @@
  			}
  		}
+ 		int fg10 = t10;
++		mx_info.temp_live = 0; /* FG TEMP is host-written, not a live sensor */
+ 		if (first) {      /* 0188: every GPADC channel once, to tell which one follows the battery */
+ 			char line[160];
+ 			int used = snprintf(line, sizeof(line), "chg: gpadc raw ch0-12:");
+@@ -433,6 +519,7 @@
+ 				}
+ 				mx_adc_fails = 0;
+ 				t10 = b10;
++				mx_info.temp_live = 1; /* this poll, not merely a previous ADC success */
+ 			} else if (++mx_adc_fails >= 3) {
+ 				mx_log("chg: the PMIC GPADC does not answer (3 polls): FG TEMP as before");
+ 				mx_battadc = 0;
+@@ -514,6 +601,7 @@
+ 		}
  	}
-+	mx_info.temp_live = mx_battadc == 2 || (mx_info.temp_x10 > -1000 && !mx_t_stale);
  	mx_charger_service(first);
-+	/* 0211: an empty battery must end iOS cleanly before the brown-out. The 2026-11-18 incident (nothing
-+	 * configured the charger under iOS, the phone ran to 0 % and brown-out rebooted) is why this driver
-+	 * exists; the other half is stopping iOS before the gauge's own bottom. Below sweetbatt_low % (default
-+	 * 2; 0 = off), or under 3300 mV, unplugged, two polls in a row (20 s): the same logged reset into the
-+	 * recovery the 55 C battery temperature uses. */
-+	if (mx_low_pct > 0 && mx_info.valid && !mx_info.chgin &&
-+	    (mx_info.soc_x10 <= mx_low_pct * 10U || mx_info.mv <= 3300U)) {
-+		if (++mx_lowcnt >= 2) {
-+			mx_log("chg: battery %u.%u%% %u mV unplugged for two polls: reset into the recovery",
-+			    mx_info.soc_x10 / 10, mx_info.soc_x10 % 10, mx_info.mv);
-+			sweet_reboot_recovery_ext("battery low");
-+		}
-+	} else {
-+		mx_lowcnt = 0;
-+	}
++	mx_low_guard();
  	if ((mx_battadc == 2 || mx_battadc == -1) && (first || (mx_polls % 6) == 0)) {   /* 0187: thermistors, once a minute */
  		int ua = -1, ca = -1, ba = -1, u10 = mx_therm(1, mx_tbl_usb, &ua), c10 = mx_therm(4, mx_tbl_chg, &ca);
  		(void)mx_therm(5, mx_tbl_bat, &ba);
-@@ -523,8 +581,9 @@ mx_poll(void)
+@@ -523,8 +611,9 @@
  		    ua);
  	}
  	if (first || (mx_polls % 6) == 0) {   /* once a minute: temperature and current over time */
@@ -128,7 +194,7 @@ diff --git a/bsd/dev/sweet_max77705.c b/bsd/dev/sweet_max77705.c
  	}
  }
  
-@@ -553,6 +612,10 @@ sweet_max77705_start(void)
+@@ -553,6 +642,10 @@
  	if (mx_battadc != 0) {
  		mx_battadc = 1;
  	}
@@ -139,7 +205,7 @@ diff --git a/bsd/dev/sweet_max77705.c b/bsd/dev/sweet_max77705.c
  	PE_parse_boot_argn("sweetchg_cc", &mx_cc_ma, sizeof(mx_cc_ma));
  	PE_parse_boot_argn("sweetchg_ilim", &mx_ilim_ma, sizeof(mx_ilim_ma));
  	if (mx_cc_ma > 3000) {
-@@ -577,8 +640,8 @@ sweet_max77705_start(void)
+@@ -577,8 +670,8 @@
  	mx_us(20);
  	mx_recover();
  	mx_poll();
@@ -163,20 +229,21 @@ diff --git a/iokit/Kernel/arm/S21Battery.cpp b/iokit/Kernel/arm/S21Battery.cpp
 + * Values: sweet_max77705_get() (0123): RepSOC, VCELL, current, CHGIN and charger state. 0211: the
 + * capacities come from the gauge itself (RepCap 0x05, FullCapRep 0x35 / FullCapNom 0x23, DesignCap
 + * 0x18, mAh with the 5 mOhm sense), the cycle count from CYCLES 0x17, the warnings are the real
-+ * 20 %/10 %, the time estimate comes from AvgCurrent 0x0B, and a stale FG TEMP is no longer
++ * 20 %/10 %, the time estimate comes from AvgCurrent 0x0B, and only a fresh GPADC sample is
 + * published; boot-args sweetbatt_mah / sweetbatt_warn / sweetbatt_crit override.
   */
  #if defined(ARM64_BOARD_CONFIG_SWEET)
  #include <device/device_types.h>
-@@ -25,13 +27,21 @@ struct sweet_batt_info {
+@@ -25,13 +27,22 @@
  	int      full;
  	unsigned dtls01, mode;
  	int      temp_x10;     /* 0.1 C, -1000 = unknown (0123) */
-+	int      temp_live;    /* 0211: 1 = GPADC thermistor or fresh FG TEMP; 0 = stale or unknown */
++	int      temp_live;    /* 0211: GPADC thermistor valid in this poll */
 +	unsigned cap_mah;      /* 0211: REMCAP_REP 0x05, mAh; 0 = unknown */
 +	unsigned full_mah;     /* 0211: FULLCAP_REP 0x35, else FULLCAP_NOM 0x23, mAh; 0 = unknown */
 +	unsigned design_mah;   /* 0211: DESIGNCAP 0x18, mAh; 0 = unknown */
-+	unsigned cycles;       /* 0211: CYCLES 0x17; 0 = unknown, or none yet */
++	unsigned cycles;       /* 0211: CYCLES 0x17, raw count as in Samsung driver */
++	int      cycles_valid; /* distinct from a real zero */
 +	int      avg_ma;       /* 0211: AVG_CURRENT 0x0B, + = into the battery; 0 = unknown */
  };
  extern "C" int sweet_max77705_start(void);
@@ -191,7 +258,42 @@ diff --git a/iokit/Kernel/arm/S21Battery.cpp b/iokit/Kernel/arm/S21Battery.cpp
  
  class S21Battery : public IOPMPowerSource {
  	OSDeclareDefaultStructors(S21Battery);
-@@ -92,33 +102,64 @@ S21Battery::poll(void)
+@@ -41,6 +52,7 @@
+ 	IOWorkLoop *fLoop;
+ 	IOTimerEventSource *fTimer;
+ 	int fLastPct, fLastChg;
++	unsigned fLastCycles;
+ 	void putNumber(const char *key, UInt32 value);
+ 	void putBool(const char *key, bool value);
+ 	void poll(void);
+@@ -68,6 +80,26 @@
+ 		setPSProperty(symbol, value ? kOSBooleanTrue : kOSBooleanFalse);
+ 		symbol->release();
+ 	}
++}
++
++/* IOPMPowerSource::setTimeRemaining expects minutes, not seconds. */
++static int
++s21_time_remaining(const struct sweet_batt_info &b, bool full, bool chg, bool ext,
++    unsigned curcap, unsigned maxcap)
++{
++	if (!b.valid) {
++		return -1;
++	}
++	if (full) {
++		return 0;
++	}
++	int tr = -1;
++	if (chg && b.avg_ma > 50 && curcap <= maxcap) {
++		tr = (int)(((uint64_t)(maxcap - curcap) * 60ULL) / (uint64_t)b.avg_ma);
++	} else if (!ext && b.avg_ma < -50) {
++		tr = (int)(((uint64_t)curcap * 60ULL) / (uint64_t)(unsigned)(-b.avg_ma));
++	}
++	return tr > 24 * 60 ? -1 : tr;
+ }
+ 
+ void
+@@ -92,33 +124,67 @@
  		chg = b.charging != 0 && !b.full;
  		full = b.full != 0;
  	}
@@ -206,10 +308,13 @@ diff --git a/iokit/Kernel/arm/S21Battery.cpp b/iokit/Kernel/arm/S21Battery.cpp
 +	if (b.valid && b.design_mah >= 1000u && b.design_mah <= 8000u) {
 +		design = b.design_mah;
 +	}
-+	if (b.valid && b.cap_mah >= 50u && b.cap_mah <= 8000u) {
++	if (b.valid && b.full_mah >= 1000u && b.full_mah <= 8000u && b.cap_mah >= 50u && b.cap_mah <= 8000u) {
 +		curcap = b.cap_mah <= maxcap ? b.cap_mah : maxcap;
 +	} else {
 +		curcap = (maxcap * pct + 50u) / 100u;
++	}
++	if (full) {
++		curcap = maxcap;
 +	}
  	setBatteryInstalled(true);
 -	setCurrentCapacity(cap);
@@ -223,29 +328,23 @@ diff --git a/iokit/Kernel/arm/S21Battery.cpp b/iokit/Kernel/arm/S21Battery.cpp
 -	setAtCriticalLevel(false);   /* never let iOS shut down on our numbers */
 +	/* 0211: the real warn/critical levels (sweetbatt_warn / sweetbatt_crit; 0 = off, the old never-warn behaviour).
 +	 * The kernel's low guard (0211) resets into the recovery at sweetbatt_low % before the gauge runs out. */
-+	setAtWarnLevel(s21_warn > 0u && pct <= s21_warn);
-+	setAtCriticalLevel(s21_crit > 0u && pct <= s21_crit);
++	const bool draining = b.valid && !chg && !full && ma < 0;
++	setAtWarnLevel(draining && s21_warn > 0u && pct <= s21_warn);
++	setAtCriticalLevel(draining && s21_crit > 0u && pct <= s21_crit);
  	setVoltage(mv);
  	setAmperage(ma);
 -	setTimeRemaining(-1);
 -	setCycleCount(0);
-+	{
-+		int tr = -1;
-+		if (b.valid && b.avg_ma != 0) {
-+			if (full) {
-+				tr = 0;
-+			} else if (chg && b.avg_ma > 50) {
-+				tr = (int)(((uint64_t)(maxcap - curcap) * 3600ULL) / (uint64_t)b.avg_ma);
-+			} else if (!ext && b.avg_ma < -50) {
-+				tr = (int)(((uint64_t)curcap * 3600ULL) / (uint64_t)(unsigned)(-b.avg_ma));
-+			}
-+			if (tr > 24 * 3600) {
-+				tr = -1;
-+			}
-+		}
-+		setTimeRemaining(tr);
++	setTimeRemaining(s21_time_remaining(b, full, chg, ext, curcap, maxcap));
++	/* Keep the register diagnostic distinct from an unreadable value, and
++	 * retain the last cycle count across transient failures. Samsung exposes
++	 * the raw register; physical-cycle scaling remains to be verified. */
++	if (b.valid && b.cycles_valid) {
++		fLastCycles = b.cycles;
++		setCycleCount(fLastCycles);
++		putNumber("S21BatteryCycleRaw", b.cycles);
 +	}
-+	setCycleCount(b.valid ? b.cycles : 0);
++	putBool("S21BatteryCycleValid", b.valid && b.cycles_valid);
  	putBool("FullyCharged", full);
  	putBool("AppleRawExternalConnected", ext);
 -	putNumber("AppleRawCurrentCapacity", cap);
@@ -258,18 +357,24 @@ diff --git a/iokit/Kernel/arm/S21Battery.cpp b/iokit/Kernel/arm/S21Battery.cpp
 +	putNumber("NominalChargeCapacity", maxcap);
  	putNumber("InstantAmperage", (UInt32)ma);
 -	putNumber("Temperature", (UInt32)(b.valid && b.temp_x10 > -1000 ? b.temp_x10 * 10 : 2500));   /* 0.01 C */
-+	putNumber("Temperature", (UInt32)(b.valid && b.temp_x10 > -1000 && b.temp_live ? b.temp_x10 * 10 : 2500));   /* 0.01 C; stale FG TEMP not published (0211) */
++	const bool tempValid = b.valid && b.temp_live && b.temp_x10 > -1000;
++	if (tempValid) {
++		setProperty("Temperature", (UInt32)(b.temp_x10 * 10), 32); /* 0.01 C */
++	} else {
++		removeProperty("Temperature"); /* no fabricated 25 C or cached FG TEMP */
++	}
++	putBool("S21BatteryTemperatureValid", tempValid);
  	putBool("S21BatteryMeasured", b.valid != 0);
  	OSDictionary *legacy = OSDictionary::withCapacity(7);
  	if (legacy) {
  		const char *keys[] = {kIOBatteryCurrentChargeKey, kIOBatteryCapacityKey,
  		    kIOBatteryVoltageKey, kIOBatteryAmperageKey, kIOBatteryCycleCountKey, kIOBatteryFlagsKey};
 -		UInt32 values[] = {cap, S21_BATT_MAH, mv, (UInt32)ma, 0,
-+		UInt32 values[] = {curcap, maxcap, mv, (UInt32)ma, (UInt32)(b.valid ? b.cycles : 0),
++		UInt32 values[] = {curcap, maxcap, mv, (UInt32)ma, (UInt32)fLastCycles,
  		    (UInt32)(kIOBatteryInstalled | (ext ? kIOBatteryChargerConnect : 0) | (chg ? kIOBatteryCharge : 0))};
  		for (unsigned i = 0; i < sizeof(values) / sizeof(values[0]); ++i) {
  			OSNumber *number = OSNumber::withNumber(values[i], 32);
-@@ -132,9 +173,9 @@ S21Battery::poll(void)
+@@ -132,9 +198,9 @@
  	}
  	updateStatus();
  	if ((int)pct != fLastPct || (int)chg != fLastChg) {
@@ -282,7 +387,15 @@ diff --git a/iokit/Kernel/arm/S21Battery.cpp b/iokit/Kernel/arm/S21Battery.cpp
  		if (fLastPct < 0 || (fLastPct / 10) != (int)(pct / 10) || (int)chg != fLastChg) {
  			sweet_mali_log_str(ln);
  		}
-@@ -186,6 +227,20 @@ sweet_s21_battery_start(void)
+@@ -161,6 +227,7 @@
+ 	}
+ 	fLastPct = -1;
+ 	fLastChg = -1;
++	fLastCycles = 0;
+ 	poll();   /* complete source before registerService wakes powerd */
+ 	fLoop = IOWorkLoop::workLoop();
+ 	fTimer = IOTimerEventSource::timerEventSource(this, &S21Battery::timerFired);
+@@ -186,6 +253,20 @@
  	if (mode != 2) {
  		return -1;
  	}
