@@ -287,6 +287,10 @@ test_import_user(int fd)
    assert(ie == 0);
    assert(h != 0 && va != 0);
    assert(s21_host_live_bos() == 1);
+   for (unsigned i = 0; i < 2; i++) {
+      assert(s21_drm_bo_map(fd, 4096, 0, 0, (uint64_t)h << 32) == mem);
+      assert(s21_drm_bo_unmap(mem, 4096) == 0);
+   }
    assert(drmCloseBufferHandle(fd, h) == 0);
    assert(s21_host_live_bos() == 0);
    free(mem);
@@ -470,8 +474,17 @@ int
 main(void)
 {
    s21_host_reset();
-   int fd = s21_drm_open();
+   assert(drmOpenWithType("msm", NULL, DRM_NODE_RENDER) == -1);
+   assert(drmOpenWithType(NULL, NULL, DRM_NODE_RENDER) == -1);
+   assert(drmOpenWithType("panfrost", NULL, DRM_NODE_PRIMARY) == -1);
+   assert(drmOpenWithType("panfrost", "bus", DRM_NODE_RENDER) == -1);
+   assert(s21_host_opens() == 0);
+
+   int fd = drmOpenWithType("panfrost", NULL, DRM_NODE_RENDER);
    assert(fd > 0);
+   assert(s21_host_opens() == 1);
+   assert(s21_drm_open() == fd);
+   assert(drmOpenWithType("panfrost", NULL, DRM_NODE_RENDER) == fd);
    assert(s21_host_opens() == 1);
 
    test_params(fd);

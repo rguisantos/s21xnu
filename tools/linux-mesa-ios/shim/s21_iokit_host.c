@@ -261,9 +261,30 @@ s21_iokit_map(uint32_t handle, size_t size)
 int
 s21_iokit_unmap(uint32_t handle, void *addr)
 {
-   (void)handle;
-   (void)addr;
+   if (handle && handle <= HOST_MAX_BOS && H.bo[handle - 1].used &&
+       !H.bo[handle - 1].own_cpu && H.bo[handle - 1].cpu == addr)
+      return -EINVAL;  /* client memory was never mapped through IOKit */
    return 0;
+}
+
+void *
+s21_iokit_map_run(const uint32_t *handles, const uint64_t *sizes, unsigned n, void **pieces)
+{
+   (void)handles;
+   (void)sizes;
+   for (unsigned i = 0; i < n; i++)
+      pieces[i] = NULL;
+   return NULL;   /* the host model has no task to remap in */
+}
+
+void
+s21_iokit_unmap_run(const uint32_t *handles, const uint64_t *sizes, unsigned n, void **pieces, void *run)
+{
+   (void)handles;
+   (void)sizes;
+   (void)n;
+   (void)pieces;
+   (void)run;
 }
 
 void

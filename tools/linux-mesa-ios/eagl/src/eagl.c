@@ -76,6 +76,7 @@
 #include <IOKit/IOKitLib.h>
 #include <IOSurface/IOSurfaceRef.h>
 #include <mach/mach_time.h>
+#include <mach/mach.h>
 #include <pthread.h>
 #include <objc/message.h>
 #include <objc/runtime.h>
@@ -89,6 +90,7 @@
 #include <unistd.h>
 
 #include "hakios.gl.h"
+#include "../../s21_surface_probe.h"
 #include "s21_iokit.h"                  /* (S21) mirror say() into the UDP console log */
 
 /* ---- OpenGL ES: the types, the few names used here, the library's functions --------------------- */
@@ -117,6 +119,9 @@ typedef GLDEBUGPROC GLDEBUGPROCKHR;
 #define GL_UNPACK_ROW_LENGTH            0x0cf2
 #define GL_UNPACK_ALIGNMENT             0x0cf5
 #define GL_PACK_ROW_LENGTH              0x0d02
+#define GL_PACK_SKIP_ROWS               0x0d03
+#define GL_PACK_SKIP_PIXELS             0x0d04
+#define GL_PIXEL_PACK_BUFFER_BINDING    0x88ed
 #define GL_PACK_ALIGNMENT               0x0d05
 #define GL_TEXTURE_2D                   0x0de1
 #define GL_UNSIGNED_BYTE                0x1401
@@ -164,6 +169,8 @@ typedef GLDEBUGPROC GLDEBUGPROCKHR;
 
 struct eagl;
 static int eagl_tracing;                /* this frame's calls are written down (boot-arg gltrace=FIRST-LAST) */
+static int last_teximage[7];             /* V51: the last glTexImage2D's size, level, formats, pixels */
+static int astc_align = 1;             /* V50: ASTC 4x4 sizes rounded up to whole blocks (glastcalign=0: off) */
 static int frame_lines;                 /* boot-arg glframes=1: a line for every frame (see frame_end()) */
 static int latency_lines;               /* boot-arg touch_lat=1: when every frame began and ended (see frame_end()) */
 static uint64_t slow_calls_us;          /* boot-arg glslow=US: a line for every call that takes longer (eagl_leave()) */
@@ -274,6 +281,8 @@ static unsigned glerror_stop_frame = 600; /* s21glerr=N: stop per-call glGetErro
 static unsigned group_covered, group_laid, group_flattened;    /* (glframes=1) this frame's */
 
 /* A texture that stands for an IOSurface. */
+#define GLYPH_SIZE 90
+
 struct image {
 	GLuint texture;
 	IOSurfaceRef surface;
@@ -295,6 +304,8 @@ struct image {
 	GLsizei stored_width, stored_height;
 	uint32_t plane, seed;
 	GLsizei width, height;
+	bool glyph_upload;
+	unsigned glyph_source[4], glyph_upload_alpha;
 };
 
 struct eagl {
@@ -302,7 +313,7 @@ struct eagl {
 	id object;                      /* the EAGLContext */
 	struct hakios_gl *gl;
 	unsigned long api;
-	struct image images[256];
+	struct image images[2048];
 	unsigned image_count;
 	GLuint framebuffer;             /* the one bound */
 	GLuint colour;                  /* ... and the texture that is its colour attachment (0: none, or no texture) */
@@ -397,6 +408,7 @@ static int trace_function = -1, trace_function_after = 1;       /* boot-arg gltr
 static int trace_function_met;                                  /* ... CoreAnimation makes of its function N with no program */
 static float trace_place[4];                    /* boot-arg gltrace_place=X0,Y0,X1,Y1: of those frames, only the draws that touch this */
 static int trace_placed, trace_placing;         /* ... is set; ... and this frame is one of them */
+static int trace_area;                          /* gltrace_area=1: compare the 90x90 glyph draw before and after */
 static int trace_look;                          /* boot-arg gltrace_look=1: ... and what each of them left in the middle of itself */
 static int trace_shaders;                       /* boot-arg gltrace_shaders=1: the text of the shaders of every program that draws */
 static int trace_uniforms_on;                   /* boot-arg gltrace_uniforms=1: and what every traced draw gave its program */
@@ -546,6 +558,12 @@ eagl_leave(struct eagl *e, unsigned offset)
 			e->errors++;
 			say("hakios-gl: %s: error %#x (frame %u, function %u last given numbers, program %d)\n", eagl_slot_name(offset),
 			    error, e->frames + 1, last_function, program);
+			if (offset == 0x970) {
+				/* V51: which picture (logs 53-55: GL_OUT_OF_MEMORY with no shim refusal) */
+				say("hakios-gl: V51 that glTexImage2D was %d x %d, level %d, internal %#x, format %#x, type %#x, %s\n",
+				    last_teximage[0], last_teximage[1], last_teximage[2], last_teximage[3], last_teximage[4],
+				    last_teximage[5], last_teximage[6] ? "with pixels" : "empty");
+			}
 		}
 	}
 	if (slow_calls_us != 0) {
@@ -717,6 +735,24 @@ image_forget(struct eagl *e, GLuint texture)
  * the old behaviour for an A/B boot. */
 enum wrapped_order { WRAPPED_ABGR, WRAPPED_BGRA, WRAPPED_RGBA };
 
+/* A black coverage mask has an all-zero color triplet. The endpoint
+ * heuristic otherwise mistakes that constant zero for an alpha channel.
+ * Check every visible pixel so sparse colors and row padding cannot vote. */
+static bool
+first_byte_mask(const uint8_t *base, size_t width, size_t height, size_t row)
+{
+	bool coverage = false;
+	for (size_t y = 0; y < height; y++) {
+		const uint8_t *p = base + y * row;
+		for (size_t x = 0; x < width; x++, p += 4) {
+			if (p[1] || p[2] || p[3])
+				return false;
+			coverage |= p[0] != 0;
+		}
+	}
+	return coverage;
+}
+
 static enum wrapped_order
 wrapped_order_of(IOSurfaceRef surface, bool target)
 {
@@ -774,6 +810,14 @@ wrapped_order_of(IOSurfaceRef surface, bool target)
 		}
 	}
 	enum wrapped_order order = last_alpha > first_alpha ? WRAPPED_BGRA : WRAPPED_ABGR;
+	if (order == WRAPPED_BGRA && target && width <= 256 && height <= 256 &&
+	    IOSurfaceLock(surface, kIOSurfaceLockReadOnly, NULL) == 0) {
+		const uint8_t *locked = IOSurfaceGetBaseAddress(surface);
+		if (locked && first_byte_mask(locked, width, height, row))
+			order = WRAPPED_ABGR;
+		IOSurfaceUnlock(surface, kIOSurfaceLockReadOnly, NULL);
+	}
+
 
 	if (told++ < 128) {
 		say("hakios-gl: wrapped surface %u (%zux%zu, %s) byte order: %s (%zu/%zu samples have opacity first, %zu last)\n",
@@ -1139,8 +1183,63 @@ icon_probe_display(struct eagl *e, GLenum type, const void *indices, GLint first
 
 /* Fill a texture, which is bound, from its IOSurface, unless it is the surface. */
 static void
+glyph_source_channels(const uint8_t *base, size_t row, unsigned counts[4])
+{
+	memset(counts, 0, 4 * sizeof(*counts));
+	for (unsigned y = 0; y < GLYPH_SIZE; y++) {
+		const uint8_t *pixel = base + y * row;
+
+		for (unsigned x = 0; x < GLYPH_SIZE; x++, pixel += 4) {
+			for (unsigned channel = 0; channel < 4; channel++) {
+				counts[channel] += pixel[channel] != 0;
+			}
+		}
+	}
+}
+
+static unsigned s21_grid_reads;
+
+static bool
+s21_grid_candidate(IOSurfaceRef surface)
+{
+	return __atomic_load_n(&s21_grid_reads, __ATOMIC_RELAXED) < 24 &&
+	    strcmp(getprogname(), "backboardd") == 0 &&
+	    IOSurfaceGetPixelFormat(surface) == UINT32_C(0x42475241) && /* BGRA */
+	    IOSurfaceGetPlaneCount(surface) == 0 && IOSurfaceGetBytesPerElement(surface) == 4 &&
+	    IOSurfaceGetWidth(surface) >= 1000 && IOSurfaceGetHeight(surface) >= 2000;
+}
+
+static void
+s21_grid_read_locked(struct image *image, const char *stage)
+{
+	IOSurfaceRef surface = image->surface;
+	size_t width = IOSurfaceGetWidth(surface), height = IOSurfaceGetHeight(surface);
+	size_t row = IOSurfaceGetBytesPerRow(surface);
+	struct s21_surface_grid grid;
+
+	if (__atomic_fetch_add(&s21_grid_reads, 1, __ATOMIC_RELAXED) >= 24 ||
+	    !s21_surface_sample(IOSurfaceGetBaseAddress(surface), IOSurfaceGetAllocSize(surface), row,
+	    width, height, &grid))
+		return;
+	say("S21GRID78 %s id=%u seed=%u %zux%zu/%zu rgb=%016llx a=%016llx h=%016llx inv=%u\n",
+	    stage, IOSurfaceGetID(surface), IOSurfaceGetSeed(surface), width, height, row,
+	    (unsigned long long)grid.rgb, (unsigned long long)grid.alpha, (unsigned long long)grid.digest,
+	    (unsigned)image->invert);
+}
+
+static void
+s21_grid_read_shared(struct image *image)
+{
+	if (s21_grid_candidate(image->surface) && IOSurfaceLock(image->surface, kIOSurfaceLockReadOnly, NULL) == 0) {
+		s21_grid_read_locked(image, "S");
+		IOSurfaceUnlock(image->surface, kIOSurfaceLockReadOnly, NULL);
+	}
+}
+
+static void
 surface_to_texture(struct eagl *e, struct image *image)
 {
+	image->glyph_upload = false;
 	if (image->deep) {              /* (Galaxy S7 port) */
 		uint8_t *pixels = malloc((size_t)image->width * (size_t)image->height * 4);
 
@@ -1202,6 +1301,16 @@ surface_to_texture(struct eagl *e, struct image *image)
 		return;
 	}
 	base = planar ? IOSurfaceGetBaseAddressOfPlane(surface, image->plane) : IOSurfaceGetBaseAddress(surface);
+	if (!image->target && s21_grid_candidate(surface))
+		s21_grid_read_locked(image, "C");
+	/* attachImage can mark a sampled glyph as a target; include both kinds. */
+	bool trace_upload = trace_area && !planar && base != NULL &&
+	    image->width == GLYPH_SIZE && image->height == GLYPH_SIZE && row >= GLYPH_SIZE * 4 &&
+	    IOSurfaceGetPixelFormat(surface) == 0 && pixel == 4 && image->type == GL_UNSIGNED_BYTE &&
+	    (image->format == GL_RGBA || image->format == GL_BGRA);
+	if (trace_upload) {
+		glyph_source_channels(base, row, image->glyph_source);
+	}
 	if (probe_now && pixel > 0) {
 		const uint8_t *at = base + row * (size_t)(image->height / 2) + (size_t)(image->width / 2) * pixel;
 
@@ -1238,6 +1347,13 @@ surface_to_texture(struct eagl *e, struct image *image)
 			}
 		}
 		base = flipped;
+	}
+	if (trace_upload) {
+		unsigned counts[4];
+
+		glyph_source_channels(base, row, counts);
+		image->glyph_upload_alpha = counts[3];
+		image->glyph_upload = true;
 	}
 	glGetIntegerv(GL_UNPACK_ROW_LENGTH, &row_length);
 	glGetIntegerv(GL_UNPACK_ALIGNMENT, &alignment);
@@ -2216,6 +2332,8 @@ shared_picture_fresh(struct eagl *e, struct image *image)
 		return;
 	}
 	hakios_gl_surface_written(e->gl, IOSurfaceGetID(image->surface));
+	if (seed != image->seed && (seed <= 3 || image->seed == 0 || seed % 60 == 0))
+		s21_grid_read_shared(image);
 	if (shared_cleans++ < 20) {
 		say("hakios-gl: texture %u is surface %u's memory, drawn into elsewhere (seed %u, was %u): its caches cleaned for "
 		    "the GPU\n", image->texture, IOSurfaceGetID(image->surface), seed, image->seed);
@@ -2549,6 +2667,168 @@ half_float(uint16_t half)
 static bool trace_middle_pixel(struct eagl *e, uint8_t pixel[4], int *px, int *py);
 static size_t noprog_text(char *out, size_t n);
 
+#define TRACE_AREA_LIMIT 96
+
+static __thread struct {
+	GLint box[4];
+	GLint framebuffer;
+	GLuint texture;
+	unsigned samples;
+	int texture_alpha;
+	bool pending;
+	uint8_t before[TRACE_AREA_LIMIT * TRACE_AREA_LIMIT * 4];
+} glyph_trace;
+
+static bool
+glyph_trace_pack_ready(void)
+{
+	GLint row_length = 0, skip_rows = 0, skip_pixels = 0, buffer = 0;
+
+	glGetIntegerv(GL_PIXEL_PACK_BUFFER_BINDING, &buffer);
+	glGetIntegerv(GL_PACK_ROW_LENGTH, &row_length);
+	glGetIntegerv(GL_PACK_SKIP_ROWS, &skip_rows);
+	glGetIntegerv(GL_PACK_SKIP_PIXELS, &skip_pixels);
+	return !buffer && !row_length && !skip_rows && !skip_pixels;
+}
+
+static bool
+glyph_trace_read(const GLint box[4], uint8_t *pixels)
+{
+	GLint pack = 0, draw = 0, read = 0;
+
+	glGetIntegerv(GL_DRAW_FRAMEBUFFER_BINDING, &draw);
+	glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
+	if (draw != read || draw != glyph_trace.framebuffer || !glyph_trace_pack_ready()) {
+		return false;
+	}
+	glGetIntegerv(GL_PACK_ALIGNMENT, &pack);
+	glPixelStorei(GL_PACK_ALIGNMENT, 1);
+	glReadPixels(box[0], box[1], box[2], box[3], GL_RGBA, GL_UNSIGNED_BYTE, pixels);
+	glPixelStorei(GL_PACK_ALIGNMENT, pack);
+	return glGetError() == 0;
+}
+
+/* Inspect the level-zero storage without changing the draw framebuffer or
+ * texture sampling state. A negative count marks an unavailable readback. */
+static int
+glyph_trace_texture_alpha(GLuint texture)
+{
+	uint8_t rgba[GLYPH_SIZE * GLYPH_SIZE * 4];
+	GLint read = 0, pack = 0;
+	GLuint probe = 0;
+	int alpha = -1;
+
+	if (!glyph_trace_pack_ready()) {
+		return -1;
+	}
+	glGetIntegerv(GL_READ_FRAMEBUFFER_BINDING, &read);
+	glGenFramebuffers(1, &probe);
+	if (probe == 0) {
+		return -1;
+	}
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, probe);
+	glFramebufferTexture2D(GL_READ_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, texture, 0);
+	if (glCheckFramebufferStatus(GL_READ_FRAMEBUFFER) == GL_FRAMEBUFFER_COMPLETE) {
+		glGetIntegerv(GL_PACK_ALIGNMENT, &pack);
+		glPixelStorei(GL_PACK_ALIGNMENT, 1);
+		glReadPixels(0, 0, GLYPH_SIZE, GLYPH_SIZE, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+		glPixelStorei(GL_PACK_ALIGNMENT, pack);
+		if (glGetError() == 0) {
+			alpha = 0;
+			for (size_t i = 3; i < sizeof(rgba); i += 4) {
+				alpha += rgba[i] != 0;
+			}
+		}
+	}
+	glBindFramebuffer(GL_READ_FRAMEBUFFER, (GLuint)read);
+	glDeleteFramebuffers(1, &probe);
+	return alpha;
+}
+
+static void
+glyph_trace_begin(struct eagl *e, const float low[2], const float high[2])
+{
+	static const GLfloat identity[16] = { 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1 };
+	const GLfloat *m = e->matrix != NULL ? e->matrix : identity;
+	float lo[2] = { 1e9f, 1e9f }, hi[2] = { -1e9f, -1e9f };
+	GLint view[4] = { 0, 0, 0, 0 };
+
+	glGetIntegerv(GL_VIEWPORT, view);
+	for (unsigned i = 0; i < 4; i++) {
+		float x = (i & 1) ? high[0] : low[0], y = (i & 2) ? high[1] : low[1];
+		float w = m[3] * x + m[7] * y + m[15];
+		float clip[2] = { m[0] * x + m[4] * y + m[12], m[1] * x + m[5] * y + m[13] };
+
+		if (!(w > 0)) {
+			return;
+		}
+		for (unsigned axis = 0; axis < 2; axis++) {
+			float ndc = clip[axis] / w;
+			if (!(ndc >= -1 && ndc <= 1)) {
+				return;
+			}
+			float p = view[axis] + (ndc + 1) * 0.5f * view[axis + 2];
+			lo[axis] = p < lo[axis] ? p : lo[axis];
+			hi[axis] = p > hi[axis] ? p : hi[axis];
+		}
+	}
+	for (unsigned axis = 0; axis < 2; axis++) {
+		GLint first = (GLint)lo[axis], last = (GLint)hi[axis];
+		if ((float)last < hi[axis]) {
+			last++;
+		}
+		if (first < 0 || last <= first || last - first > TRACE_AREA_LIMIT) {
+			return;
+		}
+		glyph_trace.box[axis] = first;
+		glyph_trace.box[axis + 2] = last - first;
+	}
+	glyph_trace.framebuffer = (GLint)e->framebuffer;
+	glyph_trace.texture = e->bound[0];
+	glyph_trace.samples++;
+	glyph_trace.pending = glyph_trace_read(glyph_trace.box, glyph_trace.before);
+	if (glyph_trace.pending) {
+		glyph_trace.texture_alpha = glyph_trace_texture_alpha(glyph_trace.texture);
+	} else {
+		say("gl-at: glyph f%u d%u: before read unavailable\n", e->frames + 1, e->draws);
+	}
+}
+
+static void
+glyph_trace_end(struct eagl *e)
+{
+	uint8_t after[TRACE_AREA_LIMIT * TRACE_AREA_LIMIT * 4];
+	unsigned changed = 0, white = 0, total;
+	char upload[64] = "";
+
+	if (!glyph_trace.pending) {
+		return;
+	}
+	glyph_trace.pending = false;
+	if (!glyph_trace_read(glyph_trace.box, after)) {
+		say("gl-at: glyph f%u d%u: after read unavailable\n", e->frames + 1, e->draws);
+		return;
+	}
+	total = (unsigned)(glyph_trace.box[2] * glyph_trace.box[3]);
+	for (unsigned i = 0; i < total * 4; i += 4) {
+		const uint8_t *src = glyph_trace.before + i, *dst = after + i;
+
+		changed += memcmp(src, dst, 4) != 0;
+		white += dst[0] >= 235 && dst[1] >= 235 && dst[2] >= 235 &&
+		    (src[0] < 235 || src[1] < 235 || src[2] < 235);
+	}
+	const struct image *image = image_of(e, glyph_trace.texture);
+	if (image != NULL && image->glyph_upload) {
+		const unsigned *src = image->glyph_source;
+
+		snprintf(upload, sizeof(upload), " src=%u/%u/%u/%u upA=%u",
+		    src[0], src[1], src[2], src[3], image->glyph_upload_alpha);
+	}
+	say("gl-at: glyph f%u d%u fb%u tex%u: %dx%d at %d,%d; changed %u/%u, white %u texA=%d%s\n",
+	    e->frames + 1, e->draws, e->framebuffer, glyph_trace.texture, glyph_trace.box[2], glyph_trace.box[3],
+	    glyph_trace.box[0], glyph_trace.box[1], changed, total, white, glyph_trace.texture_alpha, upload);
+}
+
 /* gltrace_place: a line about a draw, if any of its first corners is inside the rectangle (or the rectangle inside them). */
 static void
 trace_placed_draw(struct eagl *e, GLenum mode, GLenum type, const void *indices, GLint first, GLsizei count)
@@ -2615,6 +2895,21 @@ trace_placed_draw(struct eagl *e, GLenum mode, GLenum type, const void *indices,
 		    (top > trace_place[3] || top + (float)box[3] < trace_place[1]))) {
 			return;
 		}
+	}
+	if (trace_area) {
+		GLint width = 0, height = 0;
+
+		if (glyph_trace.samples >= 48 || e->bound[0] == 0) {
+			return;
+		}
+		glActiveTexture(GL_TEXTURE0);
+		glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_WIDTH, &width);
+		glGetTexLevelParameteriv(GL_TEXTURE_2D, 0, GL_TEXTURE_HEIGHT, &height);
+		glActiveTexture(GL_TEXTURE0 + e->unit);
+		if (width == GLYPH_SIZE && height == GLYPH_SIZE) {
+			glyph_trace_begin(e, low, high);
+		}
+		return;
 	}
 	trace_listed = 1;
 	trace_middle[0] = (low[0] + high[0]) / 2;
@@ -3353,6 +3648,11 @@ static const char *const census_kinds[CENSUS_KINDS] = {
 	"made into a level of ours, half the size of the one before (a blur whose radius varies)",
 	"drawn with our program that reads the levels by the mask (a blur whose radius varies)",
 };
+/* Kit 86: CoreAnimation's function 40 ("sb3", ca_hooks.c's FUNCTION_SHADOW_BLUR) has no
+ * shader and is not drawn; its first draw says what it was about to draw even with the
+ * census off: the framebuffer, the textures in place and the viewport. */
+#define S21_SB3_SHADOW_BLUR 40
+
 static int census_on;
 static struct census {
 	unsigned draws[CENSUS_KINDS], lately[CENSUS_KINDS];
@@ -3416,7 +3716,7 @@ census_draw(struct eagl *e, unsigned function, unsigned kind)
 		eagl_trace("    no program: CoreAnimation's function %u (\"%s\"): %s\n", function, census_name(function),
 		    kind < CENSUS_KINDS ? census_kinds[kind] : "?");
 	}
-	if (!census_on || function >= 90) {
+	if (function >= 90 || (!census_on && function != S21_SB3_SHADOW_BLUR)) {
 		return;
 	}
 	census[function].draws[kind]++;
@@ -4421,6 +4721,9 @@ my_glDrawArrays(void *context, GLenum mode, GLint first, GLsizei count)
 		}
 	}
 	draw_variant_end(e, variant);
+	if (trace_area) {
+		glyph_trace_end(e);
+	}
 	icon_probe_display(e, 0, NULL, first, count);
 	if (trace_listed) {
 		trace_placed_look(e);
@@ -4469,6 +4772,9 @@ my_glDrawElements(void *context, GLenum mode, GLsizei count, GLenum type, const 
 		}
 	}
 	draw_variant_end(e, variant);
+	if (trace_area) {
+		glyph_trace_end(e);
+	}
 	icon_probe_display(e, type, indices, 0, count);
 	if (trace_listed) {
 		trace_placed_look(e);
@@ -4842,6 +5148,110 @@ my_glGetIntegerv(void *context, GLenum name, GLint *values)
 	EAGL_LEAVE(e, 0x348);
 }
 
+/*
+ * V53: how many rows of a client picture can be read without leaving its memory. Logs 55 and 57
+ * (2026-12-04): backboardd died in glTexImage2D -> st_TexImage -> u_default_texture_subdata ->
+ * util_copy_box -> util_copy_rect (memcpy), far at a page edge (0x127244000, 0x119b70000): the
+ * copy ran off the end of a mapping. Big uploads (256 KiB or more) are checked against the
+ * process's own memory map; when the picture is shorter than its size says, only the rows that
+ * are there go to the GPU and the line says so.
+ */
+static unsigned
+pixel_bytes(GLenum format, GLenum type)
+{
+	unsigned c = 0, b = 0;
+
+	switch (type) {
+	case 0x8033: case 0x8034: case 0x8363:          /* packed 16-bit pixels */
+		return 2;
+	case 0x8368: case 0x8c3b: case 0x8c3e:          /* packed 32-bit pixels */
+		return 4;
+	case 0x1401: case 0x1400: b = 1; break;         /* (unsigned) byte */
+	case 0x1403: case 0x1402: case 0x140b: case 0x8d61: b = 2; break;
+	case 0x1405: case 0x1404: case 0x1406: b = 4; break;
+	default: return 0;
+	}
+	switch (format) {
+	case 0x1908: case 0x80e1: c = 4; break;         /* RGBA, BGRA */
+	case 0x1907: c = 3; break;
+	case 0x8227: case 0x190a: c = 2; break;         /* RG, luminance-alpha */
+	case 0x1903: case 0x1906: case 0x1909: c = 1; break;
+	default: return 0;
+	}
+	return c * b;
+}
+
+static uint64_t
+mapped_from(const void *p, uint64_t want)
+{
+	vm_address_t at = (vm_address_t)(uintptr_t)p, end = at;
+	uint64_t have = 0;
+
+	for (int i = 0; i < 16 && have < want; i++) {
+		vm_address_t addr = end;
+		vm_size_t size = 0;
+		vm_region_basic_info_data_64_t info;
+		mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT_64;
+		mach_port_t object = MACH_PORT_NULL;
+
+		if (vm_region_64(mach_task_self(), &addr, &size, VM_REGION_BASIC_INFO_64, (vm_region_info_t)&info, &count,
+		    &object) != KERN_SUCCESS || addr > end || !(info.protection & VM_PROT_READ)) {
+			break;
+		}
+		end = addr + size;
+		have = end - at;
+	}
+	return have;
+}
+
+static GLsizei
+rows_there(const char *what, GLsizei width, GLsizei height, GLenum format, GLenum type, const void *pixels)
+{
+	static unsigned big, short_ones;
+	GLint pbo = 0, row_length = 0, align = 4, skip_rows = 0, skip_pixels = 0;
+	unsigned bpp = pixel_bytes(format, type);
+
+	if (pixels == NULL || width <= 0 || height <= 0 || bpp == 0 ||
+	    (uint64_t)width * (uint64_t)height * bpp < (256u << 10)) {
+		return height;
+	}
+	glGetIntegerv(0x88ef, &pbo);                    /* GL_PIXEL_UNPACK_BUFFER_BINDING: then pixels is an offset */
+	if (pbo != 0) {
+		return height;
+	}
+	glGetIntegerv(0x0cf2, &row_length);             /* GL_UNPACK_ROW_LENGTH */
+	glGetIntegerv(0x0cf5, &align);                  /* GL_UNPACK_ALIGNMENT */
+	glGetIntegerv(0x0cf3, &skip_rows);
+	glGetIntegerv(0x0cf4, &skip_pixels);
+	uint64_t row = (uint64_t)(row_length > 0 ? row_length : width) * bpp;
+	if (align > 1) {
+		row = (row + (uint64_t)align - 1) / (uint64_t)align * (uint64_t)align;
+	}
+	uint64_t start = (uint64_t)skip_rows * row + (uint64_t)skip_pixels * bpp;
+	uint64_t need = start + (uint64_t)(height - 1) * row + (uint64_t)width * bpp;
+	uint64_t have = mapped_from(pixels, need);
+	if (big++ < 12) {
+		say("hakios-gl: V53 %s %d x %d, format %#x type %#x, row %llu bytes (row length %d, align %d, skip %d/%d), "
+		    "needs %llu, %llu readable\n", what, width, height, format, type, (unsigned long long)row, row_length, align,
+		    skip_rows, skip_pixels, (unsigned long long)need, (unsigned long long)(have < need ? have : need));
+	}
+	if (have >= need) {
+		return height;
+	}
+	GLsizei rows = 0;
+	if (have >= start + (uint64_t)width * bpp) {
+		rows = (GLsizei)((have - start - (uint64_t)width * bpp) / row + 1);
+	}
+	if (rows > height) {
+		rows = height;
+	}
+	if (short_ones++ < 24) {
+		say("hakios-gl: V53 SHORT %s %d x %d from %p: needs %llu bytes, only %llu readable; %d rows go to the GPU\n", what,
+		    width, height, pixels, (unsigned long long)need, (unsigned long long)have, rows);
+	}
+	return rows;
+}
+
 static void
 my_glTexImage2D(void *context, GLenum target, GLint level, GLint internal, GLsizei width, GLsizei height, GLint border,
     GLenum format, GLenum type, const void *pixels)
@@ -4870,7 +5280,20 @@ my_glTexImage2D(void *context, GLenum target, GLint level, GLint internal, GLsiz
 		group_forget(e, e->bound[e->unit]);
 	}
 	uint64_t began = slow_calls_us != 0 ? now_us() : 0;
-	glTexImage2D(target, level, (GLint)internal_format((GLenum)internal, format), width, height, border, format, type, pixels);
+	last_teximage[0] = width; last_teximage[1] = height; last_teximage[2] = level;
+	last_teximage[3] = (int)internal_format((GLenum)internal, format); last_teximage[4] = (int)format;
+	last_teximage[5] = (int)type; last_teximage[6] = pixels != NULL;
+	GLsizei rows = rows_there("glTexImage2D", width, height, format, type, pixels);
+	if (rows == height) {
+		glTexImage2D(target, level, (GLint)internal_format((GLenum)internal, format), width, height, border, format, type,
+		    pixels);
+	} else {
+		glTexImage2D(target, level, (GLint)internal_format((GLenum)internal, format), width, height, border, format, type,
+		    NULL);
+		if (rows > 0) {
+			glTexSubImage2D(target, level, 0, 0, width, rows, format, type, pixels);
+		}
+	}
 	if (began != 0 && now_us() - began >= slow_calls_us) {
 		/* (with glslow=US: which pictures take long to hand over) */
 		say("tl: slow-tex %dx%d level %d format %#x type %#x%s %llu at %llu\n", width, height, level, format, type,
@@ -4899,7 +5322,10 @@ my_glTexSubImage2D(void *context, GLenum target, GLint level, GLint x, GLint y, 
 		group_read(e, e->bound[e->unit]);
 		group_forget(e, e->bound[e->unit]);
 	}
-	glTexSubImage2D(target, level, x, y, width, height, format, type, pixels);
+	GLsizei rows = rows_there("glTexSubImage2D", width, height, format, type, pixels);
+	if (rows > 0) {
+		glTexSubImage2D(target, level, x, y, width, rows, format, type, pixels);
+	}
 	EAGL_LEAVE(e, 0x9a0);
 }
 
@@ -5023,6 +5449,27 @@ my_glCompressedTexImage2D(void *context, GLenum target, GLint level, GLenum inte
 	}
 	if (told < 40) {
 		(void)glGetError();             /* so that what is left behind is this call's own */
+	}
+	/*
+	 * V50: an ASTC 4x4 picture whose width is not a multiple of four goes to the GPU as the next
+	 * multiple of four. The bytes are the same (a row of blocks is (width + 3) / 4 blocks either
+	 * way), only the size said changes. Log 53 (2026-12-04, photo): the app snapshot shown the
+	 * first time Settings opens (1125 x 2436, 0x93b0) came out sheared, about one block to the left
+	 * for every row of blocks (as if read with one block too many a row): the driver's
+	 * handling of a partial last block is the suspect. 1128 instead of 1125 squeezes the picture
+	 * by a quarter of a percent across. s21-gl.args glastcalign=0 sends the width as it came.
+	 */
+	if (astc_align && (internal == 0x93b0 || internal == 0x93d0) && data != NULL && width > 0 && height > 0 &&
+	    ((width & 3) != 0 || (height & 3) != 0) &&
+	    (size_t)size == (size_t)((width + 3) / 4) * (size_t)((height + 3) / 4) * 16) {
+		static unsigned aligned;
+
+		if (aligned++ < 8) {
+			say("hakios-gl: V50 ASTC picture %d x %d given to the GPU as %d x %d (whole blocks), texture %u\n",
+			    width, height, (width + 3) & ~3, (height + 3) & ~3, e->bound[e->unit]);
+		}
+		width = (width + 3) & ~3;
+		height = (height + 3) & ~3;
 	}
 	glCompressedTexImage2D(target, level, internal, width, height, border, size, data);
 	/*
@@ -5830,6 +6277,8 @@ my_texImageIOSurface(id self, SEL selector, IOSurfaceRef surface, unsigned long 
 		surface_changed(e, image);              /* (what it adds up to now) */
 		surface_to_texture(e, image);
 	}
+	if (image->shared)
+		s21_grid_read_shared(image);
 	name_note(e, (GLuint)texture, 'F', IOSurfaceGetID(surface) | (image->shared ? 0x80000000u : 0));
 	e->attaching += now_us() - began;
 	eagl_leave(e, 0x970);
@@ -6076,6 +6525,7 @@ static void __attribute__((constructor)) install(void)
 		}
 		trace_lit = strstr(arguments, "gltrace_lit=1") != NULL;
 		trace_look = strstr(arguments, "gltrace_look=1") != NULL;
+		trace_area = strstr(arguments, "gltrace_area=1") != NULL;
 		trace_shaders = strstr(arguments, "gltrace_shaders=1") != NULL;
 		function_numbers = strstr(arguments, "glnumbers=1") != NULL;
 		trace_uniforms_on = strstr(arguments, "gltrace_uniforms=1") != NULL;
@@ -6114,6 +6564,8 @@ static void __attribute__((constructor)) install(void)
 		census_on = strstr(arguments, "glcensus=1") != NULL;
 		frame_lines = strstr(arguments, "glframes=1") != NULL;
 		swizzle_identity = strstr(arguments, "glswizzle=1") != NULL;
+		astc_align = strstr(arguments, "glastcalign=0") == NULL;
+		say("hakios-gl: V50 ASTC widths rounded up to whole blocks: %d\n", astc_align);
 		glerror_stop_frame = 600;
 		if ((argument = strstr(arguments, "s21glerr=")) != NULL) {
 			glerror_stop_frame = (unsigned)strtoul(argument + 9, NULL, 10);

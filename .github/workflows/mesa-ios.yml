@@ -6,8 +6,13 @@ name: mesa-ios (p3s)
 
 on:
   workflow_dispatch:
+    inputs:
+      air:
+        description: "Also build libredwoodair (Jesvi-iOS's AIR frontend, Metal shaders), never fatal"
+        required: false
+        default: "0"
   push:
-    branches: [claude/p3s-ufs-mapped-writes]
+    branches: [claude/p3s-ufs-mapped-writes, codex/ci-eagl-call-glyph]
     paths:
       - tools/linux-mesa-ios/**
       - .github/workflows/mesa-ios.yml
@@ -30,10 +35,13 @@ jobs:
           echo "$(brew --prefix bison)/bin" >> "$GITHUB_PATH"
 
       - name: Mesa 26.2.4 Panfrost, libs21drm, libs21eagl
+        env:
+          AIR_INPUT: ${{ github.event.inputs.air || (github.ref_name == 'codex/ci-eagl-call-glyph' && '1') || '0' }}
         run: |
           set -euo pipefail
           OUT_DIR="$GITHUB_WORKSPACE/out/mesa-ios" \
           WORK_DIR="$RUNNER_TEMP/s21-ios-mesa" \
+          S21_AIR="$AIR_INPUT" \
             bash tools/linux-mesa-ios/build-ios-mesa.sh
 
       - name: Check the artifacts (Mach-O arm64) and list their hashes
@@ -44,7 +52,7 @@ jobs:
             file "$f"
           done
           file ./*.dylib s21-gpu-test | grep -v "Mach-O 64-bit .* arm64" && { echo "::error::not all arm64 Mach-O"; exit 1; } || true
-          shasum -a 256 * | tee SHA256SUMS
+          find . -type f ! -name SHA256SUMS | sed "s|^./||" | sort | xargs shasum -a 256 | tee SHA256SUMS
 
       - uses: actions/upload-artifact@v4
         with:

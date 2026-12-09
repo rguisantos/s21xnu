@@ -1,4 +1,150 @@
-# iOS 16 on sweet (Redmi Note 10 Pro, SM7150) - working notes
+# iOS 16 on sweet (Redmi Note 10 Pro, SM7150) & Galaxy S21 Ultra (p3s, Exynos 2100) - working notes
+
+## Kit 108 (2026-12-09, pending device test)
+- Targets the 4 remaining issues observed in `xnu-log-116.txt` (Kit 107):
+  1. `libs21ci.dylib` (`S21PBD108`, `tools/linux-mesa-ios/ciguard/ci_guard.c`): strips `kCARendererMetalCommandQueue = nil` inside `PosterBoard`'s dictionary builder so `PosterBoard` stops aborting with `NSInvalidArgumentException` (`sig 6`) and stops `runningboardd` from terminating poster extensions (`CollectionsPoster`, `PridePoster`, `AegirPoster`) with `sig 15`.
+  2. `libredwoodair.dylib` (`S21AIR108`, `air_metal.c`): supplies zero-padded UBO storage via `padded[stage][index]` when a Metal shader leaves an `AIR_RESOURCE_CONSTANT_BUFFER` unbound (fixes Pride `ribbonFragment reads buffer 0 and 0 buffers were bound`).
+  3. `libredwoodair.dylib` (`S21AIR108`, `air_to_nir.c` + `air_private.h`): recursively flattens struct/array callee return values into leaf NIR out-parameters and handles undef aggregate fallback in `AIR_OP_EXTRACTVAL` (fixes Pride compute kernel `setup`: `an array where a number belongs`).
+  4. `xnu/patches/0234-s21-keep-bt-haptic-and-halt-fix.patch`: installs `PE_halt_restart = s21_halt_restart` unconditionally (removing the `== NULL` guard bypassed by base XNU), clears `PMU_INFORM3` (`0x1586080c`) before dropping `PS_HOLD_CONTROL` (`0x1586030c &= ~0x100U`), and retains `"bt:"`, `"haptic:"`, and `"s21 halt:"` in `mali_keep_poster` so early-boot BT/haptics diagnostics survive pstore rotation.
+
+## Kit 107 / log116 (2026-12-09, hardware tested)
+- `S21AIR107` (`air_intrinsics.c`, `air_to_nir.c`, `air_private.h`): added `sincos`/`sincospi`/`modf`/`frexp` pointer+struct intrinsics before `math_op` plus recursive nested `AIR_CONST_UNDEF` and `agg_slot_insert`. On SM-G998B (`xnu-log-116.txt`), `PridePosterExtension` compiled and ran `ribbonVertex + ribbonFragment` (12.2 ms) and `shadowVertex + shadowFragment` (3.6 ms) on Mali-G78.
+- `0231-s21-collections-restore-and-pride-metal.patch`: restored `CollectionsPoster`/`ExtragalacticPoster` to native CoreAnimation/HEIC and added `PridePosterExtension` to `s21metal=2`.
+- `0232-s21-p3s-bcm4389-bt-probe.patch` (`sweetbt=1`): Exynos 2100 `BCM4389` Bluetooth UART1 (`0x10840000`) probe using verified `CMU_PERIC1` (`0x10700000`), `SYSREG_PERIC1` (`0x10721000`), `ALIVE gpq0` (`0x15850000`), `CMGP gpm8-0` (`BT_EN`), and `PERIC0 gpp14-0` (`BT_WAKE`).
+- `0233-s21-p3s-cs40l25-devnode.patch` (`sweethaptic=3`): silent `CS40L25A` boot arming with `IOLock`-guarded `s21_cs40_pulse()` and `/dev/redwood-haptic` char device (`0666`).
+
+## Kits 98–106 / logs 107–115 (2026-12-08 to 2026-12-09, hardware verified)
+- **Safari / WebKit fixed (Kit 106, `0230-s21-safari-srgb-mg-cache.patch`, `xnu-log-115.txt`):** `adt.bin` `artwork-display-gamut = "sRGB"` paired with one-time `com.apple.MobileGestalt.plist` truncation before `launchd` dropped `'b3a8'` surfaces from 258 → 0; WebKit rendered 572 `BGRA` surfaces up to `3001×3222` and Safari displayed pages cleanly on the phone. Removing `s21previewmetal=1` dropped `S21NODRAW87` to 0.
+- **Persistent Passcode & Keychain (Kits 98–100, `0222` + `0223`, `sweetpasscode=2`, `xnu-log-108`/`109`):** `AppleKeyStore` wrap/unwrap + system keybag persistence verified across reboots (passcode saved and unlocked Lock Screen).
+- **Wi-Fi Auto-Join & Multi-Network (Kits 101–104, `0222` + `0224` + `0228`, `xnu-log-112`/`113`):** `APPLE80211_IOC_RSSI_BOUNDS` + `TKIP`/`WPA1`/`WPA` `CARD_CAPABILITIES` verified connecting to an ESP8266 WPA/TKIP AP, switching back to WPA2 router, and auto-rejoining in 17.9 s after reboot without re-entering credentials.
+- **Haptics bring-up (Kit 103, `0227-s21-p3s-cs40l25-haptics.patch`):** Cirrus Logic `CS40L25A` at I2C `0x40` (`devid = 0x0040A25A`) on `GPIO_PERIC0` `gpp0-0/1` (reset `gpg0-0`) initialized and vibrated on hardware.
+- **Additional upgrades:** `libs21eagl.dylib` expanded from 256 → 2048 IOSurface texture slots (`5bc499764cbe9f59`); `0225` (`BrightnessMilliNits` + `PE_halt_restart` hook); `0226` (HFSX `APFSIOC_SYNC_ROOT_*` fsctls for Files app + `S21TRUST102` FrontBoardServices app trust). See [`docs/tracker-s21u-20261209.md`](docs/tracker-s21u-20261209.md).
+
+## Kits 86–97 / logs 91–105 (2026-12-07 to 2026-12-08, hardware verified)
+- **Native 120 Hz (`1440×3200` HS120, Kits 96–97, `0221-s21-p3s-120hz.patch` + `S21FPS120`, `xnu-log-105.txt`):** `s6e3had` panel switched via DSIM0 to `120.54 Hz` HW TE (`1966 TEs / 16310 ms`), `AppleCLCD` `8333 us` vsync, `CA_HEARTBEAT_RATE=120`, 1500 DPU flips with `0 late` (avg wait `1.66 ms`), `8.44 ms` average GL frame time.
+- **Manual Brightness (`0208` + `sweetbl=1`, `xnu-log-103.txt`):** Control Center slider verified driving `s6e3had` DCS `0x51` (`64 sent, 0 failed`).
+- **Scoped Metal Astronomy gallery (`Kits 89–95`, `s21metal=2`):** Synchronous first-frame render for paused `AegirPoster` views + native `1125×2436` drawable + `0219` scaler sub-rect + `0220` `1536 MiB` Mali BO cap (`SM_MAX_TOTAL`). All 5 Astronomy gallery cards, live wallpaper, and thumbnail render cleanly with `0` crashes and `0` `bo refused`.
+- **Thermals (`0187`, `xnu-log-105.txt`):** 4-step TMU CPU/GPU throttling (78/82/86/92 °C) + S2MPS23 GPADC thermistors + charge capping confirmed cleanly under 120 Hz load. See [`docs/tracker-s21u-20261208.md`](docs/tracker-s21u-20261208.md).
+
+## Kit85 wallpaper thumbnail scaler trace
+- CI 47812578255 at 45adf34f9e2dc99904ee60d03c3fe7f06c385d1d passed, job 146606520000 and artifact 16057618478. Kernel SHA-256 c1e67de0c551242dc65b2698031e2344c1b38a1958c3a28813a42845beedce85. Rebuilt the prior 17,003,744-byte Kit84 payload byte for byte. New 64 MiB BOOT uses identical shim, ADT, RAM window and 605-byte command line. New payload 17,003,888 bytes, memory layout and lab signature verified offline. BOOT SHA-256 df833cc367798f80c33c880979f6135977e835dda8530fe550481b359dfc4db9. Kit85 ZIP 11636143 bytes, SHA-256 38aa72f6392777ac5849a3aae2e7a403f442f279e3385f117dc4bf2c0c0dc069. Mock Termux validates Kit83 AIR, stages Kit85 and restores Kit84. Device test pending.
+- Log90 identifies SpringBoard transfers 604→606→605 through BGRA 1125×2436, 282×609 and 94×203. Neither a zero transfer status nor the Aegir full-size probes prove which thumbnail consumed these surfaces or what came out of the scaler.
+- 0217 samples an 8×8 lattice of physical BGRA values at the exact source coordinates selected by the nearest-neighbor transfer and reads the corresponding output after the destination cache clean. THUMB85 logs source/destination surface IDs, dimensions, source/destination RGB and alpha masks, and the count of changed samples. No actual pixel values are logged. Scope is the existing s21postertrace flag, SpringBoard/PosterBoard/Preferences, BGRA downscales to thumbnail sizes, 24 records total. No writes are added to any surface.
+- Host regression covers the two observed dimensions, stride handling, transparent colored pixels, an injected mismatch, the process/format filters and the record cap. On device, use a gallery-only capture before touching an Astronomy card and follow surface IDs across both steps. A black input and matching black output points upstream; a nonblack input with changed samples points inside the transfer; matching color/alpha shifts attention to later presentation or cache association. Scope and correctness after the scaler still need device evidence.
+
+## Log90 / Kit84 hardware result
+- The user also shows blank Astronomy image content in the Add Wallpaper gallery: the category tile is dark and the three pictured cards retain the date and clock, while Collections and Unity have visible backgrounds. The active Astronomy wallpaper and the setting editor render. A freshly saved pair can test whether the saved-card issue also affects newly generated thumbnails, but stale saved cards do not explain blank images in the built-in gallery. Log90 records a successful SpringBoard scale chain from 1125×2436 to 94×203 (surfaces 604→606→605). It does not sample those surfaces or identify the gallery card consuming them. A gallery-only capture should establish the producer surface, its pixels before and after scaling, and its consumer before changing Metal discovery again.
+- PosterBoard received both scoped Metal registry properties (MetalPluginName and MetalPluginClassName), resolved RedwoodMetal.bundle and its executable, and opened the Mali client twice. No PosterBoard abort or nil kCARendererMetalCommandQueue appears in this capture. PosterBoard is still present in later CPU summaries.
+- The user confirms the previews are visible while setting Lock Screen and Home Screen. Both saved-pair thumbnails still fail to display in Settings > Wallpaper. Log90 establishes Metal discovery and client open; it contains no saved-card generation or fetch results. The VFS trace is limited to selected system resources and cannot show saved thumbnail reads. Compare one newly saved pair with the existing saved pairs before changing the renderer or invalidating anything.
+- Astronomy retained full coverage: both Aegir and quad masks are f, and 15 shared IOSurface grid records have all 64 color and alpha samples nonzero. Keep the Kit84 boot and Kit83 graphics drop until the saved preview result is confirmed.
+
+## Log89 / Kit84 saved wallpaper previews
+- CI 47744773008 at 31661861f991daa61b31d969e358ffe35bc0bfd2 passed, job 146383950953 and kernel artifact 16027979970. Kernel SHA-256 0220cb841bad4760177e3ddb76179070d8b02cbb39f2962c90d50dfee3987eda. Reconstructed the Kit77 SWEETXNU payload byte for byte first. Kit84 BOOT is 64 MiB with the same shim, ADT, physical RAM window, and payload length; the only appended boot argument is s21previewmetal=1 (605 bytes total). Lab signature, bounds and digest verified offline. Kit84 BOOT SHA-256 1891ca56b2c053600c8dc13cfe0653f8ea41c3de9ea0503ddaa072785796d354. Kit84 ZIP 11634905 bytes, SHA-256 1aa12c219960879f8a06385283af0946312e266c02591c4f91d6fde07bee1f4b. Kit83 drop is checked in read-only mode; rollback includes the original Kit77 BOOT. No Kit84 device result yet.
+- Kit83 verified on SM-G998B. The user confirms that Astronomy wallpapers render. Log89 has mask=f on both Aegir and synthetic quad draws; first real starfield pass has nonzero colour and alpha in all four samples. Saved lock-screen and home-screen preview cards in Settings > Wallpaper are still missing.
+- PosterBoard repeatedly aborts with NSInvalidArgumentException when constructing options at PosterBoard+0x71aa8/+0x718d0. The dictionary contains valid kCARendererColorSpace and kCARendererFlags, but kCARendererMetalCommandQueue is nil. Log89 shows the existing scoped kernel properties for Aegir, and the policy excludes PosterBoard. Missing discovery is a candidate explanation for the nil queue; a real queue and the resulting preview images need device validation.
+- The next kernel candidate extends synthetic accelerator property reads to the exact PosterBoard process only with both sweetmetal=3 and s21previewmetal=1. The opt-in stays off by default. Single-property, bulk results and MAC checks use the existing paths. No fake queue or swallowing of the exception. Carry the Kit83 graphics drop for testing both preview cards and Astronomy.
+
+## Log88 / Kit83 viewport correction
+- Host test used the actual Mesa 26.2.4 NIR lowering both before and after nir_lower_io for the old sequence, and only after for the corrected sequence. The old rectangle predicts the two mask=2 rows and the exact 8×8 mask 00000000f0f0f0f0 from log88. The corrected corners reach [0,1125]×[0,2436].
+- CI 47741798725 at 71c76a0863cfad90943c5a9b60056a7046509c4b built signed arm64 libredwoodair, artifact 16026547230. New dylib SHA-256 ef5e46ea2bd4a867185f7b8f7e276bc57c8f45f12d3dfc6d8d982491bfb947d5. Kit83 ZIP 11105424 bytes, SHA-256 49f6b06e6e8a41463a20356e1e811528d680822badec3e8b2da043939e4cd60c. The 45 rwa exports, dylib load commands and rpaths match Kit82. All 17 writer checks passed using the packaged files. Verified that only libredwoodair changes in the drop and offline rollback reproduces Kit82. Hardware test pending.
+- Kit82 on device: real target black mask d, both scratch clears green mask f, both the original Aegir VS and Mesa's generated quad magenta mask 2. All draws hit only the top-right sample even with the constant fragment. The coverage fault is common to the draw path. The clears and samples used private linear scratch backing for these controls.
+- The previous AIR frontend lowers gl_Position before nir_lower_io for screens declaring viewport_transform_lowered. Mesa 26.2.4's Panfrost also lowers gl_Position after nir_lower_io because nir_lower_viewport_transform now handles store_output. Applying both gives x at least 562.5 before clipping for a 1125-wide viewport and y at most 1218 for a 2436-high viewport with Metal's negative y scale. Clipped to the target, the left bound is 562.5 and the upper-right quadrant is exactly the surviving rectangle.
+- Kit83 skips the frontend viewport pass on the S21 build and leaves Panfrost to apply it once. The Kit82 RedwoodMetal probe and the rest of the graphics payload are the hardware comparison baseline. Await the Kit83 device test and compare S21COVER82 plus the real Aegir samples.
+
+## Kit82 Aegir coverage control
+- CI 47739605186 at 4df3cde29fccc82335b56931fb694729c9797c26 produced signed arm64 RedwoodMetal (artifact 16025456656, SHA-256 9e8f380a32fc6a1b9fc9111c42c6a2226dac66f99763e1d0399fb4d8f50e7a57 for the binary). Kit82 ZIP: 8630493 bytes, SHA-256 88adf6b2969c4158bf6690c434630b35677b3d77516def940c99ee66c1b90095. All 17 writer tests passed with real package files. Offline drop generation/re-read changed only RedwoodMetal and restored all Kit81 entries byte-identically. Device test pending.
+- Uses the first successful Aegir starfield draw. Read the live target as before, then run a green clear and constant-magenta fragment twice on disposable BGRA8 sRGB and R8 targets. Replay first with the exact Aegir vertex function and buffers, then use Mesa's generated full-screen quad. Keep draw topology, viewport, scissor and compatible fixed pipeline state. The live render still uses its original shaders and attachments.
+- S21COVER82 records the four positions TL/TR/BL/BR. Each mask bit denotes a matching sample. Clear rows expect green; aegir-vs and quad-vs rows expect magenta; original-black detects black samples on the real output. If clear or the generated quad is partial, investigate target/readback or common raster state. If only aegir-vs is partial, investigate vertex binding/execution. If both draw probes cover all four samples and the original remains partial, inspect the original fragment shader and resources. This is a controlled diagnostic; the device outcome remains pending.
+- The fragment AIR is a synthetic module with two constant outputs. Host Mesa air2nir confirmed RT0 (1,0,1,1) and RT1 (1). Kit82 replaces the one-shot private AIR export with the coverage probe. Kit81 remains the rollback baseline.
+
+## Log87 / Kit81 hardware capture
+- Log87 confirms the Kit77 pool (4 MiB) and corrected RedwoodMetal (SHA prefix a2f2df4d4a609e0c). Aegir PID 244 logs all 64 S21AIR81 chunks, which the extractor validated and reassembled into 4928 bytes. The captured AIR stays private. The first starfield draw still reads nonzero only at the upper-right sample; the same 8×8 mask persists on the EAGL side.
+- CPU reference execution of the captured vertex function with the exact 16 logged bytes and vertex IDs 0–3 produces clip positions (-1,-1,0,1), (1,-1,0,1), (-1,1,0,1) and (1,1,0,1). It reads both components as signed i16 and scales by 1/32767. The position is independent of the 432-byte uniforms in slot 1.
+- Built a host-only Mesa 26.2.4 air2nir harness with the same translator files as the Kit76 branch used by Kit81. The harness substitutes the observed vertex data and IDs at the NIR loads, then folds and evaluates each output. All four positions and the four texCoord pairs match the LLVM reference. The unmodified AIR translation emits a 16x2 UBO load with four-byte alignment and signed i2f32 conversions. This checks translation semantics, not the runtime GPU load, Panfrost machine code, clipping or fragment behavior.
+- Next experiment: replay the first starfield draw against disposable attachments using the same vertex function and bindings and a constant-colour fragment output. Keep viewport, scissor and relevant raster/attachment state fixed. Compare four quadrant samples against a clear/readback control. Full coverage with the constant output would focus investigation on the original fragment stage or its inputs; partial coverage would focus it on geometry, rasterization or target/readback.
+
+## Log86 / Kit81 AIR capture
+- Corrected commit f2968f31d13408c00bfada980fad7e17579e2538, CI 47730211762 succeeded. Signed arm64 artifact 16020818164, archive digest fc14a44963b3716deec7ed6e933a86ef53ad4ec9c6980bcb8d2339ae4a109d31. Kit81 ZIP 8629071 bytes, SHA-256 937b046c967d73560c27a5cfb3fd496cc6b6b8e2bafcb99ab89e1ea16572f6e7. All 17 drop tests passed against the included Mesa binaries. Offline drop comparison isolated RedwoodMetal and rollback matched Kit80. The offline extractor was verified with synthetic multi-chunk captures and rejects log86 because it predates the export. Next device result: recover every declared S21AIR81 chunk, inspect the vertex AIR and its Mesa lowering, then compare the first pass samples. No Kit81 device result yet.
+- The first Kit81 build (run 47729659499, artifact 16020774347) compiled but uses `PSO` warnings for the export. SweetMali's userspace bridge discards ordinary warnings after 20 per process, so it can discard export chunks even before pmsg rotation. The updated export uses its own category, bounded to one header plus 159 chunks, with the same Aegir function pair and 8 KiB source cap. Regular warning and info budgets still apply to their original categories.
+- Log86 shows a four-vertex nonindexed triangle strip. The 16-byte binding contains little-endian signed pairs (-32767,-32767), (32767,-32767), (-32767,32767), (32767,32767). There is no vertex descriptor, so the shader decodes those bytes itself. The viewport/scissor are full-size; the rendered starfield still only has a nonzero top-right sample. Investigate signed normalization and position lowering using the exact Aegir function; a specific conversion bug is not verified yet.
+- Kit81 records one compressed capture of the actual aegir_pass_vsh AIR when building the starfield pipeline, with indexed chunks and declared byte count. Keep actual captured shader bytes private and outside git. Keep previous vertex/coverage instrumentation and Kit77 boot.
+
+## Log85 / Kit80 vertex trace
+- At the first Aegir starfield draw, 1125x2436 destination and secondary target, full viewport/scissor, early GPU readback samples are 00000000/030609ff/00000000/00000000. The same pattern follows the star and Earth draws. EAGL later reads the same top-right-only mask from IOSurfaces 11 and 13. The quarter is already present in the GPU target before copy-back and not introduced by the compositor. This does not distinguish actual vertex output, fragment coverage or the backend's framebuffer setup.
+- Kit80 logs draw topology, vertex buffer offsets/lengths and the first at most eight decoded positions for attribute 0 when declared as a per-vertex float vector. Does not guess layout for descriptor-less draws. Preserves the existing four-quadrant GPU probes and the Kit77 boot.
+
+- CI 47727382347 at 34010d04b7766ed5c8c5c97a27d5a91e7d499bbd, artifact 16019853282, passed. The final diagnostic includes up to 16 words per small binding, only if position cannot be decoded from the descriptor. It logs these as raw words. Verified signed arm64, markers, ZIP hashes, all 17 writer tests, and offline rollback. Only RedwoodMetal changes; the Kit79 rollback binary is byte-identical to Kit79. Kit80 ZIP SHA256 and bytes: 5183b05d71ef09291253279258c30b9417034972673b4f44178e69e50d21d567 8624443. Device result pending.
+
+## Log84 / Kit79 pass trace
+- Kit78: Aegir IOSurfaces 11 and 13 seed 1 each show BGRA colour and alpha only in 16 of 64 samples at top right (00000000f0f0f0f0); shared EAGL samples of those same IDs and seeds match both masks and FNV-1a fingerprint. The fault is already present in the published surface. The trace does not distinguish the render passes from GPU readback yet. PosterBoard still gets a nil renderer queue.
+- Kit79 instruments the first Aegir command buffer per process with a copy-back target and aegir_post_fsh, logging geometry and four GPU target samples after up to 8 draws. Readback waits in the traced frame, so compare the final published grid with log84 to detect changes in timing. Keeps Kit77 boot and Kit78 EAGL/Kit76 AIR.
+
+- CI 47725176068 (commit b0a84f03679211da762dbfe1fdc002e0c545058f) succeeded after workflow-only verification fixes. Verified artifact 16019012010, signature, arm64, markers, ZIP, 17 drop tests and rollback. Kit79 ZIP SHA256 and bytes: 6b18241f8a4c6a7636f51634a5d001cf3bf0b8735903d428203fd846dc2dfeb0 8621677. Compared Kit78 and Kit79 GPU files byte-for-byte: only RedwoodMetal was changed and the rollback file matches Kit78. Pending device test: compare S21PASS79 output, input attachment geometry and final S21GRID78.
+
+## Kit78 candidate (2026-12-07)
+- User confirmed discoloration covers about one quarter of the screen and the staged boot SHA is exactly Kit77. Log83 lacks the early pool marker; do not infer its size from the 1,024 BO/import slots.
+- Compare matching IOSurface ID, dimensions, pitch and seed on Aegir copy-back and EAGL import. S21GRID78 logs 8x8 RGB and alpha masks plus a fingerprint of 64 raw BGRA pixels. Consumer samples distinguish shared (S) and CPU-uploaded (C) surfaces. CPU samples do not prove GPU sampling or scanout. Keep Kit77 boot and Kit76 AIR.
+
+- CI build 47720216222 (job 146305897385, commit fb7a550c4df3cde823b3319c9617fd86027cc354) passed. Artifact 16017277475 digest verified. Both arm64 diagnostics have S21GRID78 and verified signatures. All 17 writer tests and offline rollback passed. Kit78 ZIP SHA256 dc120f2495dc8bdd1dbccb8d5e06ded6e9613cb557306ea38a11a426c55e3804, 8756022 bytes. Kit77 boot is required and verified in the preparation script. Only libs21eagl and RedwoodMetal are replaced. Device data collection pending.
+
+## Kit77 device result / log83 (2026-12-06)
+- Photos show Astronomy gallery cards with date/time over black, both Current cards empty, and mostly dark SpringBoard wallpaper with a solid reddish rectangular region. Other gallery cards render. Do not identify the rectangle as Earth or infer a viewport cause from the photo.
+- Log83 reaches 4,500 framebuffer compositions with zero failures or late flips and 1,304/1,304 successful BO maps. The 512-page exhaustion and BO-map failures seen in log82 are absent in the retained capture. The early S21POOL77 marker and page count are missing from the rotated pmsg, which starts mid-line. The running pool size is therefore not directly proven by this capture. Check staged XNU SHA-256 against f00b5e8c98536b57fadd674d33f298b330cec13d223487a9f9afe86edb39978b before drawing conclusions about the hardware boot.
+- Aegir opens NanoUniverse/default.metallib and submits real Mali jobs. It runs starfield, Earth and post-processing shaders, then writes IOSurface 473 with RGB and alpha in 6/25 sampled positions (seed 0->1). No location or color is encoded by that counter. SpringBoard subsequently scales surfaces 478 and 480 successfully, but the log does not link those inputs to 473 or establish their pixel contents. The useful next measurement is spatial coverage at producer copy-back and consumer import/snapshot using surface IDs, pixel format, and seed, with bounded traces. Avoid increasing pool size again based on this log.
+- PosterBoard PID 217 still receives a nil kCARendererMetalCommandQueue and aborts from nil dictionary insertion; PID 274 reports installing the traps after restarting. Address queue creation separately from the Astronomy surface path; the log does not establish a cause for each empty thumbnail category. Device photos and log remain private.
+
+## Kit77 / log82 (2026-12-06)
+- The device still showed black wallpaper and thumbnails with Kit76. S21LINEAR76 confirms the linear backing. S21COPY74 reports color and alpha data published, and EAGL imports the IOSurfaces. Later the Mali pool reaches 512/512 and BO maps for ctx 3 start failing. Independently, PosterBoard aborts earlier with kCARendererMetalCommandQueue=nil.
+- Candidate kernel accepts a larger pool only with a matching explicit ADT reservation. The candidate boot moves the panic and GPU boundaries down by 2 MiB, keeping the GPU carveout end fixed. Kit76 userspace is required to isolate the kernel change. No device result yet. Check S21POOL77, map failures, and wallpaper output individually.
+
+- Kernel commit 39c6f3f82662ac4cf5dc9b81320dfe01d6a41e70, CI 47708161978. Local tests applied patch 0216 and exercised the guard (legacy 512, matching reservation, absent and malformed reservation, wrong address, and too many pages). Payload dry-run with the previous kernel confirmed XNU RAM ends at 0x9bfb00000, panic occupies the next 1 MiB, and the 4 MiB Mali region ends at the same 0x9c0000000. The read-only drop verifier accepts Kit76 and refuses a different drop without writing. The boot must pair the transformed ADT and both boot-arg values emitted by tools/s21_mali_pool.py.
+
+- CI 47708161978 compiled but failed the explicit patch verification. Verified checksums of the CI tree and kernel artifacts; the extracted source showed the original 512-page clamp. Fixed the patch header to be relative to the XNU source root and verified it applied with zero fuzz against that CI tree. The first kernel was rejected for packaging.
+
+- Corrected CI 47709476100 completed successfully, job 146271549774 and artifact 16013695013. The archive digest and kernel manifest were verified. Kernel SHA-256 0671407e20168a5802503323a2f01c887b3b4ae59c63066d854e0cf13326dd71. Kit77 boot SHA-256 f00b5e8c98536b57fadd674d33f298b330cec13d223487a9f9afe86edb39978b, 64 MiB; only gpu_scratch and mali_pages changed in the boot arguments. Verified payload bounds, ADT reserve and panic placement, boot container, ZIP hashes, shell syntax, and offline Kit76 drop verification. Kit77 ZIP SHA-256 54f25332a652339b955a26450f1af4c332d5315034cdbb61fcd039a26bb17099, 11634649 bytes, includes Kit76 boot rollback. Hardware result pending. Compare pool exhaustion and visible wallpaper against log82 separately from the PosterBoard queue crash.
+
+## Kit76 / log81 (2026-12-06)
+- Kit75 is active on hardware (S21HEAP75, 32 MiB). Aegir writes colored BGRA IOSurfaces 489, 492 and 494, each 6/25 RGB and alpha. User reports black. The pool still reaches 512/512. First observed failure is a 16 KiB map in ctx 3; subsequent 2.25 MiB and ~10.66 MiB maps fail, then failures extend to ctx 0 and 2. These sizes alone do not prove the purpose of individual BOs. PosterBoard still aborts at kCARendererMetalCommandQueue=nil.
+- Kit76 requests DRM_FORMAT_MOD_LINEAR on the Mesa-owned BGRA backing only at the Aegir copy-back call. The original IOSurface lock, transfer and seed publication remain. Exports an optional separate AIR entry point. S21LINEAR76 confirms the selected backing was allocated; compare S21COPY74, pool failures, and visible result. This targets staging pressure as a hypothesis, not a demonstrated root cause.
+
+- CI 47702462173 succeeded (job 146249375881, artifact 16010670661). Validated signed ARM64 binaries, new AIR export, heap and copy markers, all 17 writer tests, and offline rollback. Boot and all other Mesa assets are byte-identical to Kit75. Kit76 ZIP SHA256 bf104011826aa09c392828a81f0595d445768e4fa877dfb937102ed65c464721, 17010250 bytes. AIR SHA256 c0faecce36f6b96928d3a1147804540ecb7f61f6dcdeb98b8f6554f253681388, RedwoodMetal SHA256 c876e13f2d0576af48ec4562cfda92614519fe3a6a32d5940521f16cbb881b3d. Device validation pending.
+
+## Kit75 (2026-12-06)
+- Reduce eager JM tiler heap from 128 to 32 MiB at the Panfrost BO allocation for AegirPoster under S21_IOS. Mesa sees the real size. Preserve Kit74 RedwoodMetal copy-back and normal heaps for other processes. S21HEAP75 marks selection in kernel log. Expect ~48 fewer 2 MiB leaf tables per fully mapped heap, depending on alignment. Validate device init, pool exhaustion, tiler overflow and visible wallpaper/thumbnail before claiming a fix.
+
+- CI 47693343242 succeeded, job 146220621805, artifact 16006237197. ARM64 AIR heap marker and signature verified. Kit75 ZIP SHA256 82575c9a5f827555c9aaaf5444ff7daccbc8f9c716a5d5f99b13954032961a78. AIR SHA256 386c8834c707b5b24b0b91165333a2cb35ff5781247309daa6d5924688810802. Verified 17 writer tests, offline rollback and binary equality for boot and remaining graphics binaries. Device result pending.
+
+## Kit74 / log80 (2026-12-06)
+- Short capture confirms the Kit74 copy-back path ran. Aegir PID 243 produced 3 BGRA surfaces (11, 13, 15) with RGB and alpha nonzero at 6/25 sampled positions each; seed 0->1 and unlock=0. EAGL then imported these IDs and used them for draws with seed changes, later reaching seed 12 on ID 11. This establishes producer-to-compositor transfer, not visible correctness or continuous stability.
+- Later PIDs 270, 271 and 277 abort after Panfrost screen creation fails and NanoUniverse receives nil resources. The first observed failure is at pool 512/512 during chunk 5/9 of a 0x8000000-byte allocation in GPU context 3. The DRM host test identifies this split size as Panfrost's 128 MiB tiler heap. Earlier PIDs 261 and 264 initialized the renderer but exited with SIGKILL, with cause unresolved in this capture.
+- SpringBoard completed two scaler stages to 94x203, but those logs do not establish that the thumbnail contained the Earth. User-visible status of the Kit74 short capture is still pending. Keep the working copy-back path as a baseline and measure tiler-heap demand during concurrent Panfrost startup.
+
+## Kit74 / log79 (2026-12-06)
+- The pmsg export is 131060 bytes and starts in a partial BO mapping line. No retained S21COPY74/S21PIX73 records. Do not infer whether write-back executed or produced color.
+- The retained excerpt has 578 BO map failures in context 0 and nine sampled pool-exhausted messages at 512/512. EAGL reports IOSurface IDs 480–482 failing to import (stride 4608, height 2436). Aegir opened and one submit returned 0. PosterBoard still aborts with dictionary nil. Compositor import failure independently prevents the intended shared surface from reaching composition.
+- Keep the Kit74 result inconclusive. Next hardware capture should return via recovery immediately after a single viewing of the applied lock screen, before repeated map failures overwrite the useful startup/per-frame lines. Kernel sources have an explicit 512-page cap for the current 2 MiB region. Address pool demand and consider rate-limiting detailed repeat-map logs before changing address layout.
+
+## Kit74 / log78 (2026-12-06)
+- Kit73 on device: user confirms Earth Details wallpaper and its thumbnail black. No Aegir SIGSEGV in log78. Aegir draws all five stages and the compositor samples IOSurface 466. S21PIX73 reports two first-frame center samples unchanged at zero (IDs 466 and 479, seed 0). Separately, GPU MMU pool exhausted 512/512 and PID 290 failed Panfrost screen creation, then aborted on a nil array entry. PosterBoard nil queue still reproduces.
+- Kit74 tests a separate Mesa-owned texture only for validated, nonplanar, BGRA8 render targets in AegirPoster. Copy back after the queued GPU work finishes, via the existing IOSurface lock/read/unlock path. Log S21COPY74 shows the backing selection and nonzero RGB/alpha counts across 25 positions, seed and unlock status. Keep direct import for the R8 mask and other clients. One full color readback per rendered target may cost frame time. Pool exhaustion and PosterBoard are still unresolved.
+- CI 47687336095 success (job 146201727033, artifact 16003717110). Loader and MRC tests, ARM64 signing, 17 writer tests, and offline rollback to Kit73 passed. Boot byte-identical to Kit73. RedwoodMetal SHA 87e38147c1dc6143c3b39d6ddf8f21a4b03838f917429a5fb497a7a60b786110. Kit74 ZIP SHA b971d5910bdf2f0bfc7acee99f73b64e6d0c3858e3ad773c38b1c5719ecbdff4. Phone verification pending.
+ 
+## Kit73 / log77 (2026-12-06)
+- Kit72 hardware: Aegir imports both BGRA8 and R8 IOSurfaces, renders with two color attachments and submits five astronomy draw stages. Two SIGSEGVs in objc_msgSend trace back to retaining work->textures inside redwoodRetainReferences (ARM64 LR 0xe3e4, preceding call at 0xe3e0). Encoder slots stored borrowed pointers before recording.
+- Kit73 gives the render encoder ownership of active bindings and pass attachments. Work items retain their own references. S21PIX73 logs one imported color-target sample per Aegir process before and after GPU work and reports the seed. It does not force a seed change. PosterBoard nil queue remains separate. CI 47682470706 success (job 146186491132, artifact 16002060276); host MRC lifetime test and loader test passed. RedwoodMetal ARM64 SHA a2a68a2e4169f7d658174d3946b3084a0d793a0df1e50131d6e34b591ef4876b. Kit73 ZIP SHA 6bc1267121229f31c73be605c302bf7a838cf3245e0c215889306265f5358950, 14422852 bytes. Writer 17 tests and offline rollback to Kit72 passed. Boot image byte-identical to Kit72. Hardware validation pending.
+
+## Kit72 / log76 (2026-12-06)
+- User reports thumbnails now display; actual astronomy wallpaper remains black. Log76 confirms Mali-G78 MC14 (Panfrost), Aegir shader pipelines (aegir_pass_vsh/aegir_starfield_fsh), four actual SweetMali submits with status 0. First failing IOSurface 43/61 is 1125x2436 A008 pitch 1152 and fits, but drawable resolves AIR only via obsolete /redwood/lib/libredwoodair.dylib RTLD_NOLOAD, while device loads /usr/bin/libredwoodair.dylib. Consequently actual color attachment 1 is missing and draws refuse 1 vs 2. PosterBoard independently aborts on nil kCARendererMetalCommandQueue (literal key recorded by Kit71), not an arbitrary missing file. No evidence yet for enabling Metal broadly or swapping nil for fake object.
+- Kit72 source commit 01f69f7ca09e9c3478ceb420d9167427eb80fe33 on codex/ci-kit72 passes exact mesa.handle to IOSurface import and resolves both single/multiplane symbols from it, never loads another copy or caches a failed path; reports successful import S21SURF72. Deliberately preserves attachment validation and does not change PosterBoard yet; determine whether missing drawable explains 1 vs 2 before altering AIR. CI 47664622684 success, job 146129661499, fixture resolver regression PASS with local libraries, signed ARM64 bundle compiled. Artifact 15993444329 SHA 8d1d41ee8b0f76d08d79a38818d7f72779fd7d1e4676618c6f77dc20efe53d7c; RedwoodMetal SHA 220fdfa744bcb9cc3e4a88b439abd3b1e1eb6df97b2c028f3e6953a3c3e06fc0. Kit72 ZIP e1c29a0e8a0a295c934ff26c45272de8923c75e4de08b82a9965bd1bc13aca11, 14422250 bytes. All Mesa files identical except bundle binary and manifest; same boot as Kit71, writer 17 tests and offline rollback PASS. Next hardware log: S21SURF72 imported surface, SURF import failures, color attachment mismatch, actual wallpaper, PosterBoard queue crash. Not yet phone-tested.
+
+## Kit71 / log75 (2026-12-06)
+- Kit70 boot on hardware: log75 shows SweetMali opened through Mesa, no old no-panfrost error; repeated SIGSEGV in libsystem_platform+0x153c with LR libredwoodair+0x22012c, callers +0x4104 and RedwoodMetal+0x7104. Local Mach-O symtab and ARM64 disassembly identify driParseConfigFiles comparing the driverName field (params +8; loaded at 0x21ffa8 to stack +136, used as x1 in BL at 0x220128), with NULL since the S21_AIR config was entirely zero. The functional EGL path passes .driverName="panfrost". The compiler was never initialized successfully in this test. OpenGL up to 131072 submissions without errors. Separate PosterBoard invalid dictionary with three entries, nil at index 1; diagnostics now actually loaded and capture identical stack offsets.
+- Source fix in codex/ci-kit71 commit 3d761f5ed95e6f5c4f1a5617ed3ae483869375e5 passes .driverName and .kernelDriverName = panfrost in Mesa26 config; CI guard logs only constant-string dictionary keys, not values, and preserves exception. Full AIR rebuild run 47660777957 success; job 146117553252, artifact 15991869294 SHA 405ea4ce8523d7c4d5e84a379ddbe277c069b2cd525120f442e59237dcbec914. CI logs confirm params->driverName and AIR errors 0; host DRM test PASS. 44 AIR exports identical to Kit70. libredwoodair SHA a649e291bcf10088a6778459aefd911c119f9460db6783698fd1afc9dcbe2f2c; libs21ci SHA 05b886059856b6d1c1d9e6b03723bc7cf86ba31b29cd02781ef273b8faf53b16. ZIP kit71-s21.zip SHA d353da6de34f1a76c494df03174a53c5ff3cf041b440884781b04a022201ba19, 16907161 bytes. Verified identical boot and other Mesa files; 17 writer tests plus offline rollback PASS. Not yet tested on phone. Package script kit71-work/package71.py pins Kit70 zip, replaces only libredwoodair and libs21ci, keeps boot unchanged. All delivery checks passed. Next hardware log should show compiler library renderer name or a later failure; inspect S21DIAG71 keys for PosterBoard.
+
+## Kit70 / log74 (2026-12-06)
+- Log74: 13 Aegir instances report no RedwoodGPU/RedwoodMali plus no panfrost device; 12 nil-array insertions traced to NanoUniverse; no CAMetalLayerInvalid. PosterBoard separately aborts three times on nil dictionary values (PBFHomeScreenPreviewViewBuilder / reload descriptors). NanoUniverse default.metallib is found. The actual libredwoodair Mach-O imports drmOpenWithType from libs21drm, but S21's implementation was an unconditional failure stub.
+- Kit70 (codex/ci-kit70, bc18b14cca70e467489deb7c900fe62733ed3007) allows only panfrost render node/no bus ID in drmOpenWithType, forwarding to existing s21_drm_open (SweetMali synthetic fd); preserves failure for other names/nodes. S21 RedwoodMetal goes through Mesa only, leaves legacy raw ioctl client null (never send G77/Adreno selectors to SweetMali); uses real Mesa renderer name. Same kernel/boot/Metal scope/SDR/CI guard as Kit69. No attempt to swallow PosterBoard errors.
+- CI 47658300951 success, artifact 15991391408, host regression + SDR tests + signed ARM64 builds. 72 original shim exports preserved. libs21drm sha 64ef339eb658cb381398bb3c43733854a8ae09d14133f3b979bce73a3b3d104d; Redwood sha 3e542f05bfdc3d9404306f694546771f339b402c846cc1497aa4f65f107f47cb. Package kit70-s21.zip sha bcf5a8ec030e95e4514e66b724750758b6e135935099dad1efc011149e5fd39f; 17 writer tests + offline rollback passed. Boot unchanged e513dbbcd269d976802d30e383029775837d799d615c4833ec21a5821e63bcac. Not yet booted. Next look for S21 Metal uses SweetMali and compiler library renderer name, then pipeline failures and previews; separate PosterBoard crash still uncorrected.
 
 ## S21 Ultra (p3s) port in this fork (2026-11-26)
 
@@ -751,3 +897,202 @@ no GPU copy. That needs the DPU SysMMU (v8, DPUF0 D0/D1 at 0x19d00000/0x19d10000
 DPP1 scaler (0x19cd1000, up 8x / down 4x) for 1125x2436 -> 1440x3118. **0203** dumps the path S-Boot left
 (`sweetdpuprobe=1|2`), read only. Register map: Samsung exynos2100 kernel (FlopKernel-Series/flop_exynos2100_kernel,
 dpu30/cal_2100, GPL; reference only, nothing copied).
+
+**Kit 55 (0203, `sweetdpuprobe=2`)**: panic at ~7 s, `Unhandled implementation specific error` (an SError) from
+`smb_dpu_dump` called by `smb_dpu_probe+0x4b4`, i.e. right after reading SysMMU DPUF0 D0 at 0x19d00000 (symbols from
+the kernel `179f0c01`: `fleh_serror` < `snprintf` < `smb_dpu_dump` < `smb_dpu_probe` < `sweet_mali_blit` <
+`AppleCLCD::present`). Every read before it (DMA 0-7, DPP1, DECON0, windows, WINCON) went through. The non-secure
+SysMMU registers of the DPU cannot be read from the kernel as S-Boot leaves them (gated or TZPC-protected): **never
+`sweetdpuprobe=2`**, and the SysMMU route to zero copy is off unless the secure side is involved. The other route:
+iOS's display surfaces in low RAM outside XNU (Android's System RAM f4b10000-feeeffff, past the flip buffer at
+0xfb400000-0xfc594000), which 0194 could not get from XNU's own allocator. Kit 56: same kernel, `sweetdpuprobe=1`.
+
+**Log 53 (kit 56, `sweetdpuprobe=1`)** + photo. 0203 read everything but the SysMMU: DMA1 `0=20000000 8=ff200000`
+(ARGB8888, alpha ff) `10/18=c8005a0` (src/img 1440x3200) `40=fa000000`, stride 0 (= width), the others off
+(`0=40000000`); DPP1 version 6010000, img c8005a0, scaler off (ratio 0x100000 = 1.0, scaled size 0); DECON0
+`20=133 30=3061 200=b1 220=c8005a0 290=c8000f0`; window 2 `func 102`, end c7f059f (1439,3199), WINCON2 `11` (on,
+channel 1); windows 0,1,3-5 off. The photo shows the first open of Settings **sheared**: the app snapshot, ASTC 4x4
+1125 x 2436 (0x93b0, 2747808 bytes = 282 x 609 blocks), drawn about 1 px left per row (a block per row of blocks).
+**EAGL V50**: ASTC 4x4 uploads whose width or height is not a multiple of 4 go to Mesa as the next multiple (same
+bytes); `glastcalign=0` in s21-gl.args turns it off.
+
+**Log 54 (kit 56 + GPU v51, EAGL V50)**: the ASTC snapshots go in as 1128 x 2436 and 848 x 1828 and the driver takes
+them (no error), and the first open of Settings is no longer sheared (user). But the user saw white then black app
+openings and no previews in the app switcher, and a wallpaper that blinks on the way home: backboardd's GL got
+**GL_OUT_OF_MEMORY** (`glTexImage2D: error 0x505`, then draws 0x505/0x506), 141 errors from frame 284, at 330-520 MB
+of BOs and imports of 1024. Log 53 (V49, before the ASTC change) has them too (92, from frame 179); logs 51-52 none.
+No `S21DRM: ... refused` line: the kernel dropped 116 user lines in that burst, and the shim writes only its first
+8 refusals. No `pool exhausted` from the kernel. Shim limits: 768 MiB total, GPU VA window 0x30000000-0x70000000
+(1 GiB) with best-fit holes, 1024 slots. **Shim V50**: refusals counted by reason, written with every stats line
+(`S21DRM: V50 refusals: too big, over the total, no VA hole, no slot, kernel, bad handle; now MB, VA pieces`).
+
+**Log 55 (kit 56 + GPU v52)**: GL_OUT_OF_MEMORY again (58 glTexImage2D/draw 0x505, 84 0x506, from frame 307) while
+`S21DRM: V50 refusals` stays all zero (355-576 MB of 768, 399-559 VA pieces): the shim never refused a BO. Mesa
+also reports GL_OUT_OF_MEMORY when it cannot map a BO for the CPU; the shim's `s21_drm_bo_map` fails silently for
+a BO in several kernel pieces (more than 15 MiB, `nk > 1`) or when IOConnectMapMemory64 fails. **Shim/EAGL V51**:
+the CPU map failures are counted by reason (stats line `V51 CPU maps failed`) with the first 8 written, and EAGL
+writes the size, level and formats of a glTexImage2D that got an error.
+Log 55 also has one backboardd crash (sig 11, far 0x127244000, a page edge): symbolized with libgallium `ee914f40`
+(the same bytes since run 46897465950): `util_copy_rect+0x18c` (memcpy) < `util_copy_box` < `u_default_texture_subdata`
+< `st_TexSubImage` < `st_TexImage` < `teximage_err` < `_mesa_TexImage2D` < EAGL `+0x116bc`: a glTexImage2D upload ran
+off the end of a mapping, source or destination. Same call as the GL_OUT_OF_MEMORY errors: the V51 lines should say
+which picture.
+
+**Log 56 (kit 56 + GPU v53, shim/EAGL V51)**: found. `S21DRM: V51 CPU map N failed: in several kernel pieces; ...
+size f58000, BO f58000, 2 pieces`, 826 times by the third stats line, and `V50 refusals` all zero. The failing
+glTexImage2D calls are empty RGBA textures 1435 x 2480 and 1156 x 2480 (CoreAnimation's blur/snapshot buffers):
+0xf58000 bytes (15.3 MiB) once Panfrost lays them out, over the kernel's 15 MiB a piece (SM_MAX_BO_BYTES; BOs of
+16 MiB stalled the system in 2026-11), so the shim makes 2 kernel pieces and its CPU map gave up on any BO with more
+than one piece: Mesa got NULL and answered GL_OUT_OF_MEMORY (and log 55's memcpy fault is likely the same upload).
+**Shim V52**: a BO of up to 8 pieces is mapped for the CPU as one run: each piece is mapped with IOConnectMapMemory64,
+then all are put side by side in a fresh range with mach_vm_remap (VM_FLAGS_FIXED | VM_FLAGS_OVERWRITE, shared, not
+copied); unmapped as a whole before the pieces are destroyed. `S21DRM: V52 BO ... mapped as one run` (first 4), and
+the count in the stats line.
+
+**Log 57 (kit 56 + GPU v54, shim V52)**: GL_OUT_OF_MEMORY gone (0 errors 0x505/0x506; `V51 CPU maps failed` all
+zero; `V52 runs` 2 -> 19; 400-520 MB of 768). Left: one backboardd crash with the same stack as log 55
+(`util_copy_rect` memcpy < ... < `_mesa_TexImage2D` < EAGL, far 0x119b70000, a page edge), so it was never about the
+multi-piece maps. **EAGL V53**: big uploads (256 KiB or more, no unpack buffer) are checked against the process's
+memory map (vm_region_64) with the unpack row length/alignment/skips; when the picture is shorter than its size
+says, only the rows that are there go to the GPU (`V53 SHORT ...`), and the first 12 big uploads are written.
+
+**0204-0205 (2026-12-05): the whole panel, from the DPU.** `sweetdpuscale=1` (with 0201's flips): the Mali copy
+writes the 1125x2436 layer into a 4608-byte-row picture at the start of each flip buffer, and DPP 1 scales 1124x2436
+to 1440x3118 in window 2 at y 41 (DMA SRC_SIZE/OFFSET/IMG_SIZE 0x10/0x14/0x18; DPP IMG_SIZE 0x3c, SCALED 0x200,
+ratios 0x204/0x208 = src<<20/dst, positions 0x570-0x57c, filters 0x2a0/0x210 + 0x1b0 for C; window start/end
+0xc/0x10). Own Catmull-Rom filters. Switched with the first flip in the new layout; S-Boot's values back if the flips
+stop. 0205: touch mapped back to the letterbox SweetHID expects (`sweet_dpu_scaled`), split out so a context
+mismatch cannot keep 0204 out. Untested on the phone.
+
+**0208 (2026-12-05): brightness.** AppleARMBacklight (backlight-control, IODisplayParameters) + setProperties on
+AppleCLCD (IOMFBBrightnessLevel) and on the backlight (brightness, brightness-nits), after Jesvi-iOS's
+MiniIOMobileFramebuffer.cpp (APSL, user's consent). `sweetbl=1`: DSIM0 (0x19ec0000) FIFO writes 9F A5 A5, F0 5A 5A,
+51 DBV(2), F7 0F, F0 A5 A5, 9F 5A 5A (s6e3had unbound3 = p3). Slider 0..65536 -> 2 + 498 s^2 nits; 500 nits = DBV
+0x3FF. `bl:` lines log every key iOS sets (first 24) and each level sent. Log 61 (kit 58): 512 levels sent, 0
+failed, DBV 0x8..0x34c; the user: "o controle de luz funcionou perfeitamente".
+
+**0209 (2026-12-05): height between.** With `sweetdpuscale=2`, `sweetdpuh=N` (3118..3200, even) gives N rows in the
+middle and (3200 - N) / 2 black above and below; e.g. 3160: 20 rows each, 1.3 % stretch. Log 61 (kit 58, =2):
+`dpu scale: on ... -> 1440x3200 at y 0`, DPP cfg errors 0, 2100 flips, 0 late, TE 60.3 Hz. The user asked for
+"a little black above and below".
+
+**Metal, partial (2026-12-05, night; branch `claude/p3s-metal`; nothing on the phone yet).** Jesvi-iOS's
+Metal path (MIT, commit 1b184e5; user's consent "vai dar pra aproveitar bastante o repositório dele"):
+- `tools/linux-mesa-ios/air/`: their AIR frontend (Metal bitcode -> NIR) and `air_metal.c` (libredwoodair,
+  the `rwa_*` contract in `air_metal.h`), ported to Mesa 26.2.4: `s21_air_compat.h` (stage enum, own stage
+  names, `fp_math_ctrl`/`nir_fp_exact` for `exact`), and in `air_metal.c` under `S21_AIR`: compute caps from
+  `screen->compute_caps`, `nir_options[]`, own refcounted `pipe_surface` per texture level (no
+  `create_surface`), surfaces by value in `pipe_framebuffer_state`, `clear` masks, no softpipe, no redwood
+  BO-cache counters; `rwa_texture_from_surface` looks the IOSurface up, wraps it with `s21_drm_import_user`
+  and hands Panfrost a synthetic dma-buf (as EAGL). Built by `build-ios-mesa.sh` with `S21_AIR=1`
+  (mesa-ios.yml input `air=1`), never fatal, diagnostics in the log.
+- `metal/redwood/`: their RedwoodMetal driver (bundle). S21: `m2m.h` logs via `s21_iokit_log`
+  ("user: metal: ..."), surfaces described with the IOSurface API (no RedwoodGPU/kRedwoodSurface here),
+  libredwoodair from /usr/bin.
+- `metal/s21metalon.c`: per-process plugin names by dyld interposing (their metalon used Substrate).
+- 0210: `sweetmetal=2` (IOAcceleratorES without plugin names), `s21metal=1` (Gradient/Photos/Emoji poster
+  extensions get libs21ci + libs21metalon), drop packs may hold one `/usr/bin/<Name>.bundle/<file>` level.
+- CI: mesa-ios 47494647268 (air=1): libredwoodair `31c7a01c`, libs21metalon `19129abb`,
+  RedwoodMetal.bundle/RedwoodMetal `a9178f5d`, Info.plist `96f6896e`; xnu 47493760599 (0209+0210)
+  kernel `504963a8`, 25 skipped. S21-baremetal `gpu_drop_write.py --metal PASTA` pins those four.
+- Next: boot with `sweetmetal=2 s21metal=1` and the `--metal` pack; look for "S21METAL-kernel:" and
+  "user: metal:" lines (device open, pipelines). Unknowns: whether Metal accepts the accelerator port
+  (Jesvi's -initWithAcceleratorPort: ignores it), and the IOSurface import of CAMetalLayer drawables.
+
+**Call button probe (2026-12-05).** Log 60, frame 700: draw 28 painted the green circle; draw 29
+used a 90 x 90 texture and white modulation with the same center. That pixel stayed green. This does
+not establish whether the rest of the glyph was painted. Add the opt-in `gltrace_area=1` to a bounded
+`gltrace_place` trace, e.g. `gltrace=1-99999 gltrace_place=518,1910,608,2000 gltrace_area=1`. The
+probe reads the same framebuffer region immediately before and after the selected draw, counts changed
+RGBA pixels and pixels newly near white, and keeps at most 48 samples per thread. It labels failed reads
+instead of treating them as zero change. The 90 x 90 filter and 96 x 96 readback limit keep this diagnostic
+specific to small glyphs. Host GL stubs covered a white arc off-center, zero changes, incompatible pack
+buffer, readback error and an oversized region. The iOS binary build and a new phone log are pending.
+
+**Call glyph opacity probe (2026-12-05).** The device's area probe reported zero changed pixels and
+zero newly white pixels across ten selected draws in alternating framebuffers. The 90 x 90 format-0
+surface went through the BGRA heuristic, but the log did not prove which channels contain the glyph.
+Extend the same opt-in trace to count nonzero bytes in each original channel (`src`), nonzero alpha
+in the prepared upload (`upA`), and nonzero level-zero texture alpha at draw time (`texA`). The
+texture read uses a temporary read-only framebuffer binding, restores the read binding and pack
+alignment, is bounded to 90 x 90 and shares the existing sample cap; -1 marks unavailable texture
+readback. Source counts are emitted for nonplanar four-byte format-0 copy uploads when available, including
+attachImage surfaces marked as targets before they are sampled.
+Texture storage alpha is measured before sampling and does not include shader/channel swizzles.
+No channel interpretation or rendering behavior was deliberately changed. Host stubs passed
+source channel counts with row padding, zero and positive texture alpha, framebuffer restoration,
+white glyph, zero delta, incompatible pack buffer, readback error and oversized region.
+An actual phone log is needed to identify the fault.
+
+**Call glyph and EGLImage teardown.** Log 68 showed 3268 nonzero first bytes in
+a 90x90 black glyph and no other nonzero channels, with zero upload and texture
+alpha. Classify small attached four-byte format-zero masks using full pixel
+coverage before selecting BGRA. Log 67 recorded two backboardd aborts with
+identical return offsets. Subtracting four from the arm64 return addresses
+identifies eglDestroyImage -> panfrost_resource_destroy -> panfrost_bo_unreference,
+whose cold block logs "munmap failed: %s" before aborting. Imported client CPU
+addresses had been sent to the IOKit unmap path despite belonging to IOSurface.
+Keep those addresses until handle destruction, including across map/unmap cycles.
+Validate dialer pixels, wallpaper picker stability and Metal output on device.
+Boot logo visibility remains open; first framebuffer words do not sample the center.
+
+**0211 battery integration candidate:** PR #7 head 8dc46df, host regression 11 low guards + 9 time estimates passed. CI branch extends the tested graphics build ba8a0dc, preserving 0201–0210, and adds 0211. Kernel build and on-device validation pending; no merge. The low guard sync is best-effort, cycle scaling still to verify, temperature unknown is omitted. No thermal or charger policy changes.
+
+## Kit 65 (0212, log 69, 2026-12-06)
+Kit64 confirmed logo and telephone glyph on device; 14,700 framebuffer flips with zero late. General/astronomy previews still missing; PosterBoard/AegirPoster nil-object aborts. Early routine diagnostic marks used the old geometry; no evidence of failing RAM. 0212 quiet early marks (panic diagnostics remain), fast read-only cable/status 1s with full/thermal/low guard still 10s, IOPM 1s; current polarity corrected per log69 (sweetfginvert=1 override), raw cycles not published as physical cycles; mode s21metal=2 adds AegirPoster only, not PosterBoard/mediaserverd. Host current/plug/full/read-failure and whitelist tests PASS. Branch codex/ci-kit65, code commit f89119a027a37b875b28a67c20ea6374448fb045, run 47609959335 SUCCESS. CI buildtree artifact 15970907792 and kernel artifact 15970951886 verified by archive SHA-256; all four reconstructed changed source files match CI byte for byte and start.s stage-zero guard confirmed. Kernel SHA256 61d1734f1a258a58d126ac44d20832c84e0b5bb5452654fe47c7f25c726fdb79. Kit65 boot (64 MiB) 534b3262ea3dfd4227e85a9798eea6866ce2021c4b90e3ad198cf827a0d5a9ed, gzip b73d046dd58d8304033a38e7b9d260e37db58180a0511095fa1fe7214a0b4113; zip e823aa9438bd6f74180cc7233b07a406cbde875dbfd4f9dd6119f5c67d95c902 (14,305,369 bytes); AVB lab signature verified, unchanged Kit64 display/GPU files, s21metal=2, sweetchg=0, s21-gl.args trace disabled, 17 GPU pack tests PASS, archive integrity PASS. Device boot/test pending. General PosterBoard preview failure not fixed yet; verify actual Metal device/pipeline and status/capacity trend on next device log. See docs/kit65-handoff.md.
+
+
+## 2026-12-06 — Kit 66 diagnostic branch (not yet hardware validated)
+- Base: Kit 65, user reports boot logo, call glyph, size and charging OK; wallpaper preview and Astronomy remain black. Log 70: AegirPoster NSArray nil exception and PosterBoard NSDictionary nil exception; 3600 compositor copies, Metal shim injection logged but no demonstrated Metal execution.
+- PR #8 fixed ramp wraparound (four cycles, 0..150000), period overflow bound, timer cleanup. Host C++ test runs all 160 samples; patch applies to Kit 65 buildtree. Renumbered 0213 on this branch because 0212 is the Kit 65 battery/astronomy patch. No real sensor hub driver yet; leave ALS disabled on first graphics diagnostic boot to preserve baseline.
+- 0214 adds read-only, opt-in s21postertrace=1: bounded wallpaper-process Mali client opens and first four submit results per client (64 lines total), Redwood bundle lookups (16), missing system-only wallpaper/asset lookups (32). No generic file tracing, no sandbox or rendering change, no user photo paths. Keep prior display geometry, charge settings, GPU drop and recovery flow. A successful GPU submit is evidence of Mali work, not alone proof of a Metal render or correct pixels.
+- Do not flash until exact CI run passes and boot artifact/hash are independently verified. No merge of PR #8 before review of new exact head and checks; #7 is not merged solely because prior hardware Kit65 integration works.
+
+- Exact CI run 47614655428, source commit ccdc31569743c345a7eaf329c459f8b6aa92040d. All 3 host regression steps passed; XNU build pending. 0214 has a separate 16 KiB trace buffer replayed before retained crashes on recovery. Boot builder uses Kit65 image/ADT, keeps all flags and adds s21postertrace=1. No GPU drop rewrite needed; the existing Mesa package remains intact.
+
+- Kit 66 build 47614655428 completed SUCCESS, artifact xnu-kernel 15973666136 (ZIP SHA256 e16b221df72c7f055799f8f71cf011089491e6f9d7c3e924b3240a4caef30cf0), kernel SHA256 3e34acea53fdbef011d2008f0ab57f099b6ce2a7a190687724e5bf6bb662596a. Boot 64 MiB SHA256 11ddeb8e977089ae7c11ca600900ad2a224cb994546c227586422f78cbb546fd. Kit66 ZIP SHA256 b288e8b5220b535bc7e4b4f9d41e082dbe48bb84d0927e87672e29e8c7edf604, tested ZIP integrity and file hashes. Delivered for device test, no hardware validation yet. Existing GPU drop unchanged. PR #9 restart review: exact head 1a7f307 passes automated review but CI absent; timer calls raw hardware reset (bypasses sync and can repeat on every normal boot), poweroff uses frequency-dependent spin and untested PMIC sequence. Do not enable timer in current kit; preserve Fox recovery workflow.
+
+**Kit 66/log 71 (2026-12-06): wallpaper still black.** 4,800 compositor GPU jobs, no failures; PosterBoard pid 226 aborts on a nil dictionary object, AegirPoster pids 287/288/291 abort on nil array insertion. Kernel reports shim injection for AegirPoster and other extensions, but no RedwoodMetal load, poster Mali client or submitted job is observed. 0214 VFS trace is dominated by repeated ENOENT for SystemVersion.bundle; it does not establish missing astronomy assets. Root CI uses the full iPhone X IPSW (OS and both cryptexes) with known service tweaks, not a deliberate Lite asset selection.
+- 0215 on isolated codex/ci-kit67 adds sweetmetal=3, scoped kernel-side registry responses for the same four wallpaper extension processes, without global plugin publication, changing no MAC checks, and keeping PosterBoard/media server/SpringBoard/backboardd excluded. It retains original shim injection and separates the Aegir VFS budget from the common noisy SystemVersion probes. Local patch --fuzz=0 and host C++ tests passed (allowlist, disabled modes, genuine values preserved, private dictionary copy, MAC-denied key, log cap). Exact CI run 47648163363 commit 921d08c32f057f49338930925ad27f983453dbb0; host steps passed, full kernel build pending. Build Kit 67 from Kit 66 template with ONLY sweetmetal=2 changed to 3; validate marker and full artifact SHA before packaging. User should not reflash Mesa/root or test restart PR #9 for this change. PRs #6–9 still open on recheck, no changes to their branches.
+
+- Kit 67 CI run 47648163363 completed SUCCESS. Kernel artifact 15987428234, archive SHA256 e792f90198243f6f8b8f77219b893a83d3b357cf2c93a03d479ce98e41f65dfd verified; kernel SHA256 c8bfe576cd00c3ed596d4ba5684a0248ecf12d6dacd89117c745b0e0a256e26b matches artifact manifest. Both 0215 markers found in the binary. Boot SHA256 e513dbbcd269d976802d30e383029775837d799d615c4833ec21a5821e63bcac (64 MiB), cmdline 586 bytes, only sweetmetal=3 changed. ZIP SHA256 fb9f3b4289223e36079b85b40fdce52ac11b359b064624eaa62261354f17b4c4 (5809205 bytes), script/hash/ZIP validation passed. Delivered for hardware testing; root/Mesa unchanged. Next: wallpapers, astronomy and log; check kernel Metal property response, bundle lookup, Mali client and jobs. No device-side result yet.
+
+**Kit 67/log 72:** hardware reached 6,600 successful compositor jobs, no failures. AegirPoster receives both scoped Metal kernel properties, finds/opens RedwoodMetal.bundle and executable; now aborts with CAMetalLayerInvalid 'unsupported extended range format'. PosterBoard still aborts on nil dictionary; separate issue. Photos show gray current thumbnails and empty astronomy cards, normal collections/color. Kit68 isolates SDR fallback in the AegirPoster process only via CAMetalLayer setters, maps XR 552–555 to SDR BGRA8 variants, preserves other formats including RGBA16Float, logs requested/effective format and drawable availability. No kernel/root/other Mesa changes. Host policy test passed; CI shim build and hardware test pending.
+
+- Kit68 exact build commit 9f4babeb660d48c3fff6c801e0c781090b8c18a7, run 47652757125 SUCCESS, artifact 15988947251 SHA256 9a982bf4614b46cd76e1af388cc6365b7dda7a8c27dbe76d3faaaf183fa78c8e; arm64 shim d4c347a4a6448ea811249b2bc841a1d8bdc0343f13d0faa34cf73cb585614ce7, marker S21SDR68 present and manifest confirmed. Packaged verified Kit65 GPU baseline with only shim replaced; unchanged Kit67 boot SHA e513dbbcd269d976802d30e383029775837d799d615c4833ec21a5821e63bcac, no new kernel or root. Kit68 ZIP SHA d5b558e08c50957a4392d026931f80f638fdbe6a24ffd9d57ba1440e0c00e70a, 14319067 bytes; all hashes, ZIP, shell syntax, and 17 pack tests pass. Includes original shim and rollback script; user can return via Fox then restore drop without changing boot. Hardware test pending; SDR fallback is an experiment, XR mapping can still expose format mismatch in downstream pipeline. Check S21SDR68 and Aegir crash, then address independent PosterBoard nil dictionary. PR #9 remains open, not included.
+
+**Kit68/log73:** 8100 compositor jobs all successful. Aegir confirmed all 3 hooks, requested XR 555 -> SDR 81 and obtained 18 non-nil drawables. No extended range exception; 3 nil-array aborts remained and one SIGTERM (do not equate SIGTERM with render failure). PosterBoard nil dictionary remains. No Aegir Mali submit trace appears but the log's shared 64-event budget is used by client opens and drawable availability does not prove draw output. Kit69 brings scoped XR -> SDR conversion to copied render pipeline descriptors and newly allocated render targets, never reinterprets imported IOSurface/buffer bits. Direct driver trace through SweetMali for Aegir, bounded, and logs real failure reasons. CoreImage guard stays intact and adds scoped nil dictionary/array stack trace for Aegir and PosterBoard (if the existing kernel injects it there), forwarding originals without changing exception semantics. Kernel and rest of stack unchanged; local pure policy test passed; CI pending.
+
+- Kit69 CI run 47655283900 completed success (job 146100207803, exact commit 73cc3f044c351f1ec34a0a00242defa5b9a78427); real macOS Metal descriptor copy test passed along with C policy and signed arm64 rebuild. Artifact 15990142734 SHA e613583176eb588153dfa6e3b732d4ca9a2aa7c0cb9980d0afa36c90b94ed7e9 verified, libs21ci e92624f40b8db465fb809405da371df104823263995168f0d1862f391eddc2b1 and RedwoodMetal 30bb98a085774b38ddb822e667a58fe46c674cc4947b9bf283b28aeb185a991f match manifest, Info.plist unchanged. Kit69 ZIP d76936f27591153df988cbb9ed1cfb0a1c59c27c5dfe189fb5c36e1ced05c2e6 (14426101 bytes), all 17 packer tests, hashes, scripts and rollback pack test pass. Same Kit67/68 boot SHA e513dbbcd269d976802d30e383029775837d799d615c4833ec21a5821e63bcac. Only two GPU components changed relative to Kit68. Hardware test pending; check S21RWM69 and S21DIAG69, confirm textures/pipelines and exception origin. If PosterBoard lacks diagnostic marker, verify actual executable path and inject diagnostics only, not Metal or new CoreImage behavior.
+
+## Kit 86 (branch codex/ci-kit86, 2026-12-07): the thumbnail source, the Aegir drawable and the sb3 draw
+Log 92 root cause: the second AegirPoster instance (pid 268) never renders — every frame asks for a texture over a
+drawable surface with no kernel ID ("no drawable: that surface has no ID", 4 times, 10 init lines, 0 submits), so the
+image does not exist before the scaler. Kit 86 answers with three bounded probes and one best-effort fix:
+- xnu/patches/0218 (kernel): THUMB86 prints, right after each THUMB85 line, the same 64-point FNV digest the EAGL
+  side's S21GRID78 prints, over the scaler's SOURCE surface at the same points (sid, w x h/row, rgb, a, h). If the h=
+  of the 1125x2436 source (sid=30 in log 92) equals the h= of a surface GRID78 already probed (11/13/16), the 94x203
+  thumbnail IS the card image; budget doubled to 48 lines for the two lines per probed transfer.
+- kit86-src/redwooddrawable.m (RedwoodMetal): when AEGIR ONLY asks for a texture over a drawable with no kernel ID,
+  the driver increments the surface's use count in place (the step that makes a surface shareable) and logs
+  "S21SHR86 drawable WxH row R: use count incremented, kernel ID N / still no ID" (m2m SURF). Other processes keep
+  the exact old refusal. The kernel's trapUseCount is a no-op stub (0046), so "still no ID" is the expected outcome
+  of this probe and tells us the next kit needs a kernel-side registration path.
+- kit86-src/eagl.c (libs21eagl): the first draw of function 40 ("sb3", refused, not drawn) logs the census line —
+  framebuffer, the four bound textures, viewport, blending — even with glcensus off (gate function != 40).
+Rebuild discipline: userland rebuilt from the EXACT sources the device runs — mesa libs from p3s-next 7396073 (V53
+lineage) with only eagl.c patched, metal stack from p3s-metal 86f5677 with only redwooddrawable.m patched
+(.github/workflows/kit86-userland.yml, two jobs, git checkout <sha> -- tree + one file from kit86-src/). The GPU
+drop pack carries ONLY the two changed binaries: libs21eagl 4b4f87bb3350aae1c3bba369cb061b08ea3c32b6a64a0f56560737c948794938
+(mesa job) and RedwoodMetal 055aa657826bcc5ca1f4b077ddae4ccb6e5f85923780946637950c5531227f85 (metal job); the other
+eleven /usr/bin files keep the kit83 bytes. Boot: kernel artifact of run 47847385863 (commit e0f5b62, THUMB86 verified
+in the binary), kernel SHA256 bfd78a66dc67bf73cbb1cc1207401c36ef17e44790dbbd9e83e510e6490f20c6, payload rebuilt with
+mkpayload over the kit85 ADT (12960 bytes) and the same 605-byte command line (s21drop=54743040, s21postertrace=1,
+sweetmetal=3 s21metal=2 s21previewmetal=1 intact), payload 17003888 bytes 06cf3dfce8428b20..., boot image
+4a6f547b8d83769c351a9c3b7886144a5a8184f23379f18fb398ca0b51cc01f1 (64 MiB, same shim 249856, AVB tail verbatim;
+rebuild procedure proven byte-identical against kit85's own boot). kit86-userland run 47851864601 SUCCESS after one
+verify fix (codesign --verify on a copy outside the bundle; first run 47847386105 failed only there). Kit ZIP
+768d058197e9fcb0ef670908264b0d9765fbe2e73066fede96ceaff4fe265c48 (11875407 bytes), SHA256SUMS verified. Reads for the
+next log: THUMB86 (identity of the thumbnail source), S21SHR86 (did the use count give an ID), "census: function 40"
+(what the refused sb3 draw had in place), and the success signal RWM69[268]: I PSO / PASS / submit with the card
+showing the star image.

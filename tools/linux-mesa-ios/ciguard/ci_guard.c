@@ -25,7 +25,14 @@
 #include <stdlib.h>
 #include <string.h>
 #ifndef S21CI_HOST
+#include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOKitLib.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <sys/sysctl.h>
+#include <unistd.h>
+#include <execinfo.h>
+#include <dlfcn.h>
 #endif
 
 #define S21_LOG 5               /* SweetMali's log selector (shim/s21_iokit.h) */
@@ -95,8 +102,264 @@ swap(const char *when)
 	}
 }
 
+#ifndef S21CI_HOST
+/* Diagnostic only: preserve the actual exception, do not fabricate a nil object. */
+static atomic_uint poster_nil_reports;
+static id (*poster_dict_orig)(id, SEL, const id *, const id *, uintptr_t);
+static void (*poster_array_orig)(id, SEL, id, uintptr_t);
+
+static bool poster_diag_enabled(void)
+{
+    const char *name = getprogname();
+    return name && (!strcmp(name, "AegirPoster") || !strcmp(name, "PosterBoard"));
+}
+
+static bool poster_diag_report(const char *kind, uintptr_t index, uintptr_t count)
+{
+    if (atomic_fetch_add(&poster_nil_reports, 1) >= 2) return false;
+    say("S21DIAG69: %s[%d] %s nil index=%lu count=%lu", getprogname(), getpid(), kind,
+        (unsigned long)index, (unsigned long)count);
+    void *stack[14];
+    int n = backtrace(stack, (int)(sizeof(stack)/sizeof(stack[0])));
+    for (int i = 2; i < n; i++) {
+        Dl_info info = {0};
+        if (dladdr(stack[i], &info) && info.dli_fname && info.dli_fbase) {
+            const char *name = strrchr(info.dli_fname, '/');
+            say("S21DIAG69: %s[%d] frame %d %.48s+0x%lx %.38s", getprogname(), getpid(),
+                i, name ? name+1 : info.dli_fname,
+                (unsigned long)((uintptr_t)stack[i] - (uintptr_t)info.dli_fbase),
+                info.dli_sname ? info.dli_sname : "-");
+        }
+    }
+    return true;
+}
+
+static id poster_dict(id self, SEL cmd, const id *objects, const id *keys, uintptr_t n)
+{
+    if (objects && keys && n > 0 && n <= 64) {
+        bool has_nil = false;
+        for (uintptr_t i = 0; i < n; i++) {
+            if (!objects[i] || !keys[i]) {
+                has_nil = true;
+                if (poster_diag_report(!objects[i] ? "dictionary value" : "dictionary key", i, n)
+                    && keys[i]) {
+                    say("S21DIAG69: %s key class %.60s", getprogname(), object_getClassName(keys[i]));
+                    /* Only literal dictionary keys, never user strings or values. */
+                    for (uintptr_t k = 0; k < n && k < 8; k++) {
+                        if (!keys[k] || strcmp(object_getClassName(keys[k]), "__NSCFConstantString"))
+                            continue;
+                        SEL sel = sel_registerName("UTF8String");
+                        IMP imp = class_getMethodImplementation(object_getClass(keys[k]), sel);
+                        const char *key = imp ? ((const char *(*)(id, SEL))imp)(keys[k], sel) : NULL;
+                        if (key) say("S21DIAG71: %s key[%lu]=%.64s value=%s",
+                            getprogname(), (unsigned long)k, key, objects[k] ? "present" : "nil");
+                    }
+                }
+                break;
+            }
+        }
+        /* S21PBD108: PosterBoard builds @{ kCARendererColorSpace, kCARendererMetalCommandQueue: nil,
+         * kCARendererFlags } when Metal is absent and crashes with NSInvalidArgumentException (sig 6),
+         * killing all poster extensions with sig 15. Strip the nil kCARendererMetalCommandQueue pair
+         * so CARenderer falls back cleanly to non-Metal snapshotting. */
+        if (has_nil && strcmp(getprogname(), "PosterBoard") == 0) {
+            id f_objs[64], f_keys[64];
+            uintptr_t fn = 0;
+            bool stripped_mcq = false;
+            SEL utf8 = sel_registerName("UTF8String");
+            for (uintptr_t k = 0; k < n; k++) {
+                if (objects[k] && keys[k]) {
+                    f_objs[fn] = objects[k];
+                    f_keys[fn] = keys[k];
+                    fn++;
+                } else if (!objects[k] && keys[k] &&
+                           strcmp(object_getClassName(keys[k]), "__NSCFConstantString") == 0) {
+                    IMP imp = class_getMethodImplementation(object_getClass(keys[k]), utf8);
+                    const char *kn = imp ? ((const char *(*)(id, SEL))imp)(keys[k], utf8) : NULL;
+                    if (kn && strcmp(kn, "kCARendererMetalCommandQueue") == 0) {
+                        stripped_mcq = true;
+                    }
+                }
+            }
+            if (stripped_mcq) {
+                static int strip_logged;
+                if (strip_logged++ < 8) {
+                    say("S21PBD108: PosterBoard stripped nil kCARendererMetalCommandQueue (%lu->%lu)",
+                        (unsigned long)n, (unsigned long)fn);
+                }
+                return poster_dict_orig(self, cmd, f_objs, f_keys, fn);
+            }
+        }
+    }
+    return poster_dict_orig(self, cmd, objects, keys, n);
+}
+
+static void poster_array(id self, SEL cmd, id object, uintptr_t index)
+{
+    if (!object) (void)poster_diag_report("array insert", index, 0);
+    poster_array_orig(self, cmd, object, index);
+}
+
+static bool poster_method_type(Method m, char result, unsigned nargs, const char *args)
+{
+    char enc[32];
+    if (!m || method_getNumberOfArguments(m) != nargs) return false;
+    method_getReturnType(m, enc, sizeof(enc));
+    if (enc[0] != result) return false;
+    for (unsigned i = 2; i < nargs; i++) {
+        method_getArgumentType(m, i, enc, sizeof(enc));
+        const char *p = enc;
+        while (*p && strchr("rnNoORV", *p)) p++;
+        if (*p != args[i-2]) return false;
+    }
+    return true;
+}
+static void poster_replace(Class c, Method m, IMP replacement)
+{
+    if (!class_addMethod(c, method_getName(m), replacement, method_getTypeEncoding(m)))
+        method_setImplementation(m, replacement);
+}
+static void poster_diag_install(void)
+{
+    if (!poster_diag_enabled()) return;
+    (void)dlopen("/System/Library/Frameworks/Foundation.framework/Foundation", RTLD_NOW | RTLD_LOCAL);
+    Class d = objc_getClass("__NSPlaceholderDictionary");
+    Class a = objc_getClass("__NSArrayM");
+    Method dm = d ? class_getInstanceMethod(d, sel_registerName("initWithObjects:forKeys:count:")) : NULL;
+    Method am = a ? class_getInstanceMethod(a, sel_registerName("insertObject:atIndex:")) : NULL;
+    bool dict = poster_method_type(dm, '@', 5, "^^Q");
+    bool array = poster_method_type(am, 'v', 4, "@Q");
+    if (dict) {
+        poster_dict_orig = (id (*)(id, SEL, const id *, const id *, uintptr_t))method_getImplementation(dm);
+        poster_replace(d, dm, (IMP)poster_dict);
+    }
+    if (array) {
+        poster_array_orig = (void (*)(id, SEL, id, uintptr_t))method_getImplementation(am);
+        poster_replace(a, am, (IMP)poster_array);
+    }
+    say("S21DIAG69: %s[%d] dictionary=%d array=%d", getprogname(), getpid(), dict, array);
+}
+typedef struct {
+    float minimum;
+    float maximum;
+    float preferred;
+} s21_fps_range;
+
+static void (*s21_orig_fluid_fps)(id, SEL, s21_fps_range, unsigned);
+static void (*s21_orig_anim_fps)(id, SEL, s21_fps_range, unsigned);
+
+static s21_fps_range s21_raise_fps(s21_fps_range r)
+{
+    if (r.maximum > 0.0f && r.maximum < 120.0f) {
+        r.maximum = 120.0f;
+        r.preferred = 120.0f;
+    }
+    return r;
+}
+
+static void s21_fluid_fps(id self, SEL cmd, s21_fps_range r, unsigned reason)
+{
+    s21_orig_fluid_fps(self, cmd, s21_raise_fps(r), reason);
+}
+
+static void s21_anim_fps(id self, SEL cmd, s21_fps_range r, unsigned reason)
+{
+    s21_orig_anim_fps(self, cmd, s21_raise_fps(r), reason);
+}
+
+static void s21_120hz_unlock(void)
+{
+    char args[1024] = "";
+    size_t sz = sizeof(args) - 1;
+    const char *at;
+    if (sysctlbyname("kern.bootargs", args, &sz, NULL, 0) != 0) return;
+    at = strstr(args, "sweet120=1");
+    if (!at || (at != args && at[-1] != ' ')) return;
+
+    /* 1. Unlock 120 Hz in apps via CADisableMinimumFrameDurationOnPhone */
+    CFBundleRef bundle = CFBundleGetMainBundle();
+    CFDictionaryRef info = bundle ? CFBundleGetInfoDictionary(bundle) : NULL;
+    CFStringRef key = CFSTR("CADisableMinimumFrameDurationOnPhone");
+    if (info && CFDictionaryGetValue(info, key) == NULL &&
+        strcmp(object_getClassName((id)info), "__NSDictionaryM") == 0) {
+        CFDictionarySetValue((CFMutableDictionaryRef)info, key, kCFBooleanTrue);
+    }
+
+    /* 2. Lift SpringBoard's 20-30 fps animation caps to 120 fps */
+    if (strcmp(getprogname(), "SpringBoard") == 0) {
+        SEL sel = sel_registerName("setFrameRateRange:highFrameRateReason:");
+        Class cf = objc_getClass("SBFFluidBehaviorSettings");
+        Class ca = objc_getClass("SBFAnimationSettings");
+        Method mf = cf ? class_getInstanceMethod(cf, sel) : NULL;
+        Method ma = ca ? class_getInstanceMethod(ca, sel) : NULL;
+        if (mf) {
+            s21_orig_fluid_fps = (void (*)(id, SEL, s21_fps_range, unsigned))method_getImplementation(mf);
+            poster_replace(cf, mf, (IMP)s21_fluid_fps);
+        }
+        if (ma) {
+            s21_orig_anim_fps = (void (*)(id, SEL, s21_fps_range, unsigned))method_getImplementation(ma);
+            poster_replace(ca, ma, (IMP)s21_anim_fps);
+        }
+        say("S21FPS120: SpringBoard 120Hz unlock fluid=%d anim=%d", mf != NULL, ma != NULL);
+    }
+}
+
+static unsigned long s21_trust_state_for_app(id self, SEL cmd, id app)
+{
+    (void)self; (void)cmd; (void)app;
+    return 8UL; /* FBSApplicationTrustStateTrusted */
+}
+
+static unsigned long s21_trust_state_unauth(id self, SEL cmd)
+{
+    (void)self; (void)cmd;
+    return 8UL;
+}
+
+static bool s21_sig_ver_supported(id self, SEL cmd)
+{
+    (void)self; (void)cmd;
+    return true;
+}
+
+static void s21_app_trust_install(void)
+{
+    if (strcmp(getprogname(), "SpringBoard") != 0) return;
+    if (objc_getClass("FBSApplicationTrustFacade") == NULL) {
+        (void)dlopen("/System/Library/PrivateFrameworks/FrontBoardServices.framework/FrontBoardServices", RTLD_LAZY);
+    }
+    static const struct {
+        const char *cls;
+        const char *sel;
+        IMP rep;
+    } hooks[] = {
+        { "FBSApplicationTrustFacade", "trustStateForApplication:", (IMP)s21_trust_state_for_app },
+        { "FBSSignatureValidationService", "trustStateForApplication:", (IMP)s21_trust_state_for_app },
+        { "FBSLegacySignatureValidationService", "trustStateForApplication:", (IMP)s21_trust_state_for_app },
+        { "FBSApplicationInfo", "unauthoritativeTrustState", (IMP)s21_trust_state_unauth },
+        { "FBSApplicationInfo", "isSignatureVersionSupported", (IMP)s21_sig_ver_supported },
+    };
+    int ok = 0;
+    for (unsigned i = 0; i < sizeof(hooks) / sizeof(hooks[0]); i++) {
+        Class c = objc_getClass(hooks[i].cls);
+        Method m = c ? class_getInstanceMethod(c, sel_registerName(hooks[i].sel)) : NULL;
+        if (m) {
+            poster_replace(c, m, hooks[i].rep);
+            ok++;
+        }
+    }
+    say("S21TRUST102: SpringBoard app trust hooks=%d/5", ok);
+}
+#endif
+
 static void __attribute__((constructor))
 install(void)
 {
 	swap("at start");
+#ifndef S21CI_HOST
+	poster_diag_install();
+	s21_120hz_unlock();
+	s21_app_trust_install();
+#endif
 }
+

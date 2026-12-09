@@ -60,6 +60,22 @@ mkdir -p "$MESA"
 tar xf "$TARBALL" -C "$MESA" --strip-components=1
 python3 "$HERE/patch_mesa_ios.py" "$MESA"
 python3 "$HERE/patch_mesa_g78.py" "$MESA"
+# S21_AIR=1: Jesvi-iOS's AIR frontend (Metal shaders -> NIR) and libredwoodair, built after
+# everything else and never fatal while it is being ported to Mesa 26.2 (air/NOTICE.md).
+if [[ "${S21_AIR:-0}" == 1 ]]; then
+   rm -rf "$MESA/src/compiler/air"
+   mkdir -p "$MESA/src/compiler/air"
+   cp "$HERE"/air/*.c "$HERE"/air/*.h "$HERE"/air/meson.build "$MESA/src/compiler/air/"
+   python3 - "$MESA" <<'PY'
+import sys
+m = sys.argv[1] + "/src/compiler/meson.build"
+s = open(m).read()
+assert "subdir('spirv')\n" in s, "no subdir('spirv') in src/compiler/meson.build"
+s = s.replace("subdir('spirv')\n", "subdir('spirv')\nsubdir('air')\n", 1)
+open(m, "w").write(s)
+PY
+   cat "$HERE/air/panfrost-s21.meson" >> "$MESA/src/gallium/drivers/panfrost/meson.build"
+fi
 
 # Host-model test must pass before an iOS build is attempted.
 CC=${CC:-cc} MESA_DIR="$MESA" "$HERE/shim/build-host-test.sh"
@@ -237,7 +253,7 @@ xcrun -sdk macosx clang -O2 -Wall -Werror "$CIG/host_test.c" -lobjc -o "$CIG_HOS
 "$CIG_HOST/host_test" "$CIG_HOST/libs21ci.dylib" "$CIG_HOST/libfakeci.dylib"
 xcrun clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min="$IOS_MIN" \
    -O2 -Wall -Werror -dynamiclib "$CIG/ci_guard.c" -install_name /usr/bin/libs21ci.dylib \
-   -framework IOKit -lobjc -Wl,-undefined,error -o "$OUT_DIR/libs21ci.dylib"
+   -framework IOKit -framework CoreFoundation -lobjc -Wl,-undefined,error -o "$OUT_DIR/libs21ci.dylib"
 codesign -f -s - "$OUT_DIR/libs21ci.dylib"
 
 # One-process GLES smoke test. It prints and writes the clear colour.
@@ -246,6 +262,80 @@ xcrun clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min="$IOS_MIN" \
    -L"$OUT_DIR" -lEGL -lGLESv2 -ls21drm -Wl,-rpath,@executable_path \
    "$HERE/test/s21_gpu_test.c" -o "$OUT_DIR/s21-gpu-test"
 codesign -f -s - "$OUT_DIR/s21-gpu-test"
+
+if [[ "${S21_AIR:-0}" == 1 ]]; then
+   echo "::group::S21_AIR: what this Mesa calls things (for the port of the frontend)"
+   grep -n "exact\|fp_math\|fp_fast" "$MESA/src/compiler/nir/nir_builder.h" | head -20 || true
+   grep -n "fp_math_ctrl\|nir_fp_" "$MESA/src/compiler/nir/nir.h" | head -20 || true
+   grep -n "stage_name\|_mesa_shader_stage_to\|mesa_shader_stage_name" "$MESA/src/compiler/shader_enums.h" | head || true
+   ls "$MESA/src/gallium/winsys/sw" || true
+   grep -n "parent_instr\|^nir_def_instr\|nir_def_instr(" "$MESA/src/compiler/nir/nir.h" | head -6 || true
+   grep -n "nir_metadata_preserve\|^nir_progress\|nir_progress(" "$MESA/src/compiler/nir/nir.h" | head -6 || true
+   grep -n "compute_caps\|nir_options\|get_compiler_options\|create_surface\|surface_destroy" "$MESA/src/gallium/include/pipe/p_screen.h" "$MESA/src/gallium/include/pipe/p_context.h" | head -12 || true
+   grep -n "max_threads_per_block\|subgroup_sizes" "$MESA/src/gallium/include/pipe/p_defines.h" | head || true
+   grep -n -B2 -A12 "^pipe_surface_reference\|pipe_surface_reference(" "$MESA/src/gallium/auxiliary/util/u_inlines.h" | head -30 || true
+   grep -n -A4 "^driParseConfigFiles\|driParseConfigFiles(" "$MESA/src/util/xmlconfig.h" | head -12 || true
+   grep -n -A16 "^struct pipe_framebuffer_state" "$MESA/src/gallium/include/pipe/p_state.h" || true
+   grep -n -A24 "^struct pipe_surface$" "$MESA/src/gallium/include/pipe/p_state.h" || true
+   grep -n -B2 -A10 "(\*clear)(" "$MESA/src/gallium/include/pipe/p_context.h" || true
+   grep -n -B2 -A14 "driConfigFileParseParams" "$MESA/src/util/xmlconfig.h" | head -40 || true
+   grep -rn "driParseConfigFiles(" "$MESA/src/gallium" | head -5 || true
+   echo "::endgroup::"
+   set +e
+   ninja -C "$BUILD" -k 0 src/gallium/drivers/panfrost/libredwoodair.dylib > "$WORK_DIR/air-ninja.log" 2>&1
+   air_rc=$?
+   set -e
+   echo "::group::libredwoodair (S21_AIR=1): ninja exit $air_rc, errors"
+   grep -E "error:|FAILED:|undefined symbol" "$WORK_DIR/air-ninja.log" | head -200 || true
+   grep -A80 "Undefined symbols" "$WORK_DIR/air-ninja.log" | grep -E "^  \"|Undefined" | head -120 || true
+   echo "::endgroup::"
+   grep -c "error:" "$WORK_DIR/air-ninja.log" | sed 's/^/libredwoodair errors: /' || true
+   cp "$WORK_DIR/air-ninja.log" "$OUT_DIR/air-ninja.log.txt"
+   if [[ $air_rc == 0 ]]; then
+      cp "$BUILD/src/gallium/drivers/panfrost/libredwoodair.dylib" "$OUT_DIR/"
+      install_name_fix "$OUT_DIR/libredwoodair.dylib"
+      install_name_tool -add_rpath /usr/bin "$OUT_DIR/libredwoodair.dylib"
+      codesign -f -s - "$OUT_DIR/libredwoodair.dylib"
+      nm -gU "$OUT_DIR/libredwoodair.dylib" | grep -c " _rwa_" | sed 's/^/libredwoodair rwa_* functions: /'
+   fi
+   # RedwoodMetal.bundle: Jesvi-iOS's Metal driver (metal/redwood, MIT), which hands Metal's
+   # shaders to libredwoodair. The iOS SDK has no IOKit headers: the macOS SDK's, for the types.
+   RWM="$ROOT/metal/redwood"
+   RWM_INC="$WORK_DIR/rwm-inc"
+   mkdir -p "$RWM_INC"
+   ln -sfn "$(xcrun --sdk macosx --show-sdk-path)/System/Library/Frameworks/IOKit.framework/Headers" "$RWM_INC/IOKit"
+   mkdir -p "$OUT_DIR/RedwoodMetal.bundle"
+   set +e
+   xcrun clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min="$IOS_MIN" -O1 -fno-objc-arc -DS21 \
+      -I"$RWM" -I"$RWM_INC" -bundle -framework Foundation -framework IOKit -framework Metal -lobjc \
+      -Wl,-undefined,dynamic_lookup \
+      -o "$WORK_DIR/RedwoodMetal" "$RWM/redwoodmetal.m" "$RWM/redwooddrawable.m" \
+      > "$WORK_DIR/rwm.log" 2>&1
+   rwm_rc=$?
+   set -e
+   echo "::group::RedwoodMetal.bundle: clang exit $rwm_rc"
+   grep -E "error:|warning: .*undeclared|fatal" "$WORK_DIR/rwm.log" | head -120 || true
+   grep -c "error:" "$WORK_DIR/rwm.log" | sed 's/^/RedwoodMetal errors: /' || true
+   if [[ $rwm_rc == 0 ]]; then
+      # signed on its own, outside the bundle: no _CodeSignature/ directory to carry (the drop
+      # writes one level of bundle directory and nothing deeper)
+      codesign -f -s - "$WORK_DIR/RedwoodMetal"
+      cp "$WORK_DIR/RedwoodMetal" "$OUT_DIR/RedwoodMetal.bundle/RedwoodMetal"
+      cp "$RWM/Info.plist" "$OUT_DIR/RedwoodMetal.bundle/Info.plist"
+      echo "dynamic lookups left for load time:"
+      nm -u "$OUT_DIR/RedwoodMetal.bundle/RedwoodMetal" | grep -E "OBJC_CLASS|OBJC_METACLASS|_rw|_s21" | head -40 || true
+   else
+      rm -rf "$OUT_DIR/RedwoodMetal.bundle"
+   fi
+   echo "::endgroup::"
+   cp "$WORK_DIR/rwm.log" "$OUT_DIR/rwm.log.txt"
+   # libs21metalon: the per-process switch (metal/s21metalon.c), inserted by the kernel (s21metal=1)
+   xcrun clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min="$IOS_MIN" -O2 -Wall -Werror -dynamiclib \
+      "$ROOT/metal/s21metalon.c" -install_name /usr/bin/libs21metalon.dylib \
+      -framework CoreFoundation -framework IOKit -lobjc -Wl,-undefined,error -o "$OUT_DIR/libs21metalon.dylib" &&
+      codesign -f -s - "$OUT_DIR/libs21metalon.dylib" ||
+      echo "libs21metalon: build failed"
+fi
 
 echo "iOS Mesa artifacts in $OUT_DIR:"
 ls -lh "$OUT_DIR"
