@@ -125,6 +125,7 @@ s21_surf_release(struct pipe_surface **p)
 #ifdef __APPLE__
 #include <sys/sysctl.h>
 #endif
+#include <dlfcn.h>
 static bool
 s21_msaa_off(void)
 {
@@ -137,10 +138,20 @@ s21_msaa_off(void)
       size_t len = sizeof(args) - 1;
       const char *name = getprogname();
 
-      if (name && !strncmp(name, "PridePoster", 11) &&
-          sysctlbyname("kern.bootargs", args, &len, NULL, 0) == 0) {
-         args[len < sizeof(args) ? len : sizeof(args) - 1] = '\0';
-         on = strstr(args, "s21msaa=0") != NULL;
+      if (name && !strncmp(name, "PridePoster", 11)) {
+         int rc = sysctlbyname("kern.bootargs", args, &len, NULL, 0);
+         void (*klog)(const char *) = (void (*)(const char *))dlsym(RTLD_DEFAULT, "s21_iokit_log");
+         char line[96];
+
+         if (rc == 0) {
+            args[len < sizeof(args) ? len : sizeof(args) - 1] = '\0';
+            on = strstr(args, "s21msaa=0") != NULL;
+         }
+         /* S21MSAA114: say whether the switch was read at all (a sandbox may refuse the sysctl) */
+         snprintf(line, sizeof(line), "S21MSAA113 %s: kern.bootargs %s, one sample %s", name,
+                  rc == 0 ? "read" : "refused", on == 1 ? "on" : "off");
+         if (klog)
+            klog(line);
       }
 #endif
    }
@@ -4312,12 +4323,66 @@ s21_air111_unbound(const struct air_shader_info *info, const struct rwa_bindings
       klog(line);
 }
 
+/*
+ * S21AIR114: what each PridePosterExtension function declares and what its draw binds, once per
+ * function. Logs 121-122: the particles are drawn where they belong and black, and both Pride
+ * pipelines take their colours from vertex buffer 2 (640 bytes for the particles, 768 at offsets
+ * 0/256/512 for the ribbons); the names and sizes the shader gives its arguments say which of
+ * them the colour comes through.
+ */
+static void
+s21_air114_map(const struct air_shader_info *info, const struct rwa_bindings *bindings,
+               const char *name)
+{
+   static void (*klog)(const char *);
+   static unsigned told;
+   static char seen[12][48];
+   static int pride = -1;
+   char line[480];
+   int n;
+
+   if (pride < 0) {
+#ifdef __APPLE__
+      const char *p = getprogname();
+      pride = p && !strncmp(p, "PridePoster", 11);
+#else
+      pride = 0;
+#endif
+   }
+   if (!pride || told >= 12)
+      return;
+   for (unsigned i = 0; i < told; i++)
+      if (!strncmp(seen[i], name ? name : "?", sizeof(seen[i]) - 1))
+         return;
+   snprintf(seen[told++], sizeof(seen[0]), "%s", name ? name : "?");
+   if (!klog)
+      *(void **)&klog = dlsym(RTLD_DEFAULT, "s21_iokit_log");
+   n = snprintf(line, sizeof(line), "S21AIR114 %s wants", name ? name : "?");
+   for (unsigned r = 0; r < info->num_resources && n > 0 && n < (int)sizeof(line) - 40; r++) {
+      const struct air_resource *res = &info->resources[r];
+      char k = res->kind == AIR_RESOURCE_CONSTANT_BUFFER ? 'c' :
+               res->kind == AIR_RESOURCE_DEVICE_BUFFER ? 'd' :
+               res->kind == AIR_RESOURCE_TEXTURE ? 't' : '?';
+      n += snprintf(line + n, sizeof(line) - n, " %c%u:%u:%.12s:%.10s", k, res->index, res->size,
+                    res->name ? res->name : "-", res->type_name ? res->type_name : "-");
+   }
+   if (klog)
+      klog(line);
+   n = snprintf(line, sizeof(line), "S21AIR114 %s bound", name ? name : "?");
+   for (unsigned b = 0; b < bindings->buffer_count && n > 0 && n < (int)sizeof(line) - 24; b++)
+      if (bindings->buffers[b])
+         n += snprintf(line + n, sizeof(line) - n, " %u:%zu", b, (size_t)bindings->buffers[b]->size);
+   if (klog)
+      klog(line);
+}
+
 static int
 check_bindings(const struct air_shader_info *info, const struct rwa_slot *slots,
                const struct rwa_bindings *bindings,
                const struct rwa_buffer_bind *table, unsigned table_count,
                const char *name, char *why, size_t why_size)
 {
+   s21_air114_map(info, bindings, name);
    for (unsigned i = 0; i < info->num_resources; i++) {
       const struct air_resource *r = &info->resources[i];
 
