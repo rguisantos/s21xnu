@@ -114,6 +114,38 @@ s21_surf_release(struct pipe_surface **p)
 #include "util/u_inlines.h"
 #include "util/u_sampler.h"
 #include "util/u_debug.h"
+
+/*
+ * S21MSAA113: one sample per pixel for PridePosterExtension when the boot line says s21msaa=0.
+ * Logs 119-121: both Pride posters render through 4x MSAA and a resolve, and both come out black
+ * (ribbons all black, particles visible but black). Rendering them with one sample answers
+ * whether the multisample path or the shaders' inputs are what loses the colour. Only that
+ * process, only with the boot argument; every other process keeps its sample counts.
+ */
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+#endif
+static bool
+s21_msaa_off(void)
+{
+   static int on = -1;
+
+   if (on < 0) {
+      on = 0;
+#ifdef __APPLE__
+      char args[1024];
+      size_t len = sizeof(args) - 1;
+      const char *name = getprogname();
+
+      if (name && !strncmp(name, "PridePoster", 11) &&
+          sysctlbyname("kern.bootargs", args, &len, NULL, 0) == 0) {
+         args[len < sizeof(args) ? len : sizeof(args) - 1] = '\0';
+         on = strstr(args, "s21msaa=0") != NULL;
+      }
+#endif
+   }
+   return on == 1;
+}
 #include "util/set.h"
 
 /* the Metal driver keeps its own copy of this struct (userland/src/redwoodmetal.m) */
@@ -1463,6 +1495,9 @@ texture_of_shape(struct rwa_device *device, const struct rwa_texture_shape *shap
    unsigned layers = shape->array_length ? shape->array_length : 1;
    unsigned mips = shape->mip_levels ? shape->mip_levels : 1;
    unsigned samples = shape->sample_count ? shape->sample_count : 1;
+   bool s21_one_sample = samples > 1 && s21_msaa_off();   /* S21MSAA113 */
+   if (s21_one_sample)
+      samples = 1;
 
    const char *type_name = texture_type_name(shape->type);
    if (!type_name) {
@@ -1473,8 +1508,8 @@ texture_of_shape(struct rwa_device *device, const struct rwa_texture_shape *shap
     * and the two have to be made to agree in both directions (below, and in
     * attachment_shape_fits for a pass). This is the Metal side of that.
     */
-   bool multisample = shape->type == RWA_TYPE_2D_MULTISAMPLE ||
-                      shape->type == RWA_TYPE_2D_MULTISAMPLE_ARRAY;
+   bool multisample = !s21_one_sample && (shape->type == RWA_TYPE_2D_MULTISAMPLE ||
+                                           shape->type == RWA_TYPE_2D_MULTISAMPLE_ARRAY);
 
    /*
     * What an imported surface can be, and every one of these is a refusal rather than a
@@ -1777,6 +1812,8 @@ texture_of_shape(struct rwa_device *device, const struct rwa_texture_shape *shap
    texture->device = device;
    texture->shape = *shape;
    texture->shape.sample_count = samples;
+   if (s21_one_sample)   /* S21MSAA113: a 2D texture of one sample from here on */
+      texture->shape.type = shape->type == RWA_TYPE_2D_MULTISAMPLE ? RWA_TYPE_2D : RWA_TYPE_2D_ARRAY;
    texture->format_name = fmt->name;
    texture->layers = array_size;
    texture->shader_read = read;
@@ -7576,6 +7613,8 @@ rwa_render_create(struct rwa_device *device,
     * read.
     */
    unsigned samples = shape->sample_count ? shape->sample_count : 1;
+   if (samples > 1 && s21_msaa_off())   /* S21MSAA113: the pipeline matches its one-sample targets */
+      samples = 1;
    /*
     * The depth/stencil attachment's format. Metal's pipeline descriptor has two
     * properties and one texture behind them (air_metal.h), so the two have to name the
