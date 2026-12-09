@@ -4336,9 +4336,11 @@ s21_air114_map(const struct air_shader_info *info, const struct rwa_bindings *bi
 {
    static void (*klog)(const char *);
    static unsigned told;
-   static char seen[12][48];
+   static char seen[24][48];
+   static unsigned calls[24];
    static int pride = -1;
    char line[480];
+   unsigned slot = ~0u;
    int n;
 
    if (pride < 0) {
@@ -4349,31 +4351,60 @@ s21_air114_map(const struct air_shader_info *info, const struct rwa_bindings *bi
       pride = 0;
 #endif
    }
-   if (!pride || told >= 12)
+   if (!pride)
       return;
    for (unsigned i = 0; i < told; i++)
       if (!strncmp(seen[i], name ? name : "?", sizeof(seen[i]) - 1))
+         slot = i;
+   if (slot == ~0u) {
+      if (told >= 24)
          return;
-   snprintf(seen[told++], sizeof(seen[0]), "%s", name ? name : "?");
+      slot = told++;
+      snprintf(seen[slot], sizeof(seen[0]), "%s", name ? name : "?");
+   }
+   calls[slot]++;
    if (!klog)
       *(void **)&klog = dlsym(RTLD_DEFAULT, "s21_iokit_log");
-   n = snprintf(line, sizeof(line), "S21AIR114 %s wants", name ? name : "?");
-   for (unsigned r = 0; r < info->num_resources && n > 0 && n < (int)sizeof(line) - 40; r++) {
-      const struct air_resource *res = &info->resources[r];
-      char k = res->kind == AIR_RESOURCE_CONSTANT_BUFFER ? 'c' :
-               res->kind == AIR_RESOURCE_DEVICE_BUFFER ? 'd' :
-               res->kind == AIR_RESOURCE_TEXTURE ? 't' : '?';
-      n += snprintf(line + n, sizeof(line) - n, " %c%u:%u:%.12s:%.10s", k, res->index, res->size,
-                    res->name ? res->name : "-", res->type_name ? res->type_name : "-");
+   if (!klog)
+      return;
+   if (calls[slot] == 1) {
+      n = snprintf(line, sizeof(line), "S21AIR114 %s wants", name ? name : "?");
+      for (unsigned r = 0; r < info->num_resources && n > 0 && n < (int)sizeof(line) - 40; r++) {
+         const struct air_resource *res = &info->resources[r];
+         char k = res->kind == AIR_RESOURCE_CONSTANT_BUFFER ? 'c' :
+                  res->kind == AIR_RESOURCE_DEVICE_BUFFER ? 'd' :
+                  res->kind == AIR_RESOURCE_TEXTURE ? 't' : '?';
+         n += snprintf(line + n, sizeof(line) - n, " %c%u:%u:%.12s:%.10s", k, res->index, res->size,
+                       res->name ? res->name : "-", res->type_name ? res->type_name : "-");
+      }
+      klog(line);
+      n = snprintf(line, sizeof(line), "S21AIR114 %s bound", name ? name : "?");
+      for (unsigned b = 0; b < bindings->buffer_count && n > 0 && n < (int)sizeof(line) - 24; b++)
+         if (bindings->buffers[b])
+            n += snprintf(line + n, sizeof(line) - n, " %u:%zu", b, (size_t)bindings->buffers[b]->size);
+      klog(line);
    }
-   if (klog)
-      klog(line);
-   n = snprintf(line, sizeof(line), "S21AIR114 %s bound", name ? name : "?");
-   for (unsigned b = 0; b < bindings->buffer_count && n > 0 && n < (int)sizeof(line) - 24; b++)
-      if (bindings->buffers[b])
-         n += snprintf(line + n, sizeof(line) - n, " %u:%zu", b, (size_t)bindings->buffers[b]->size);
-   if (klog)
-      klog(line);
+   /*
+    * S21AIR116: and what is IN them, once, after 90 draws or dispatches of the function, when
+    * earlier frames' compute passes have written their outputs: the first 32 bytes of each
+    * bound buffer as words. Log 123: the particles draw where they should and black, their
+    * per-particle state (ParticleRenderState, 32 bytes each) written by updateParticles.
+    */
+   if (calls[slot] == 90) {
+      for (unsigned b = 0; b < bindings->buffer_count && b < 6; b++) {
+         const struct rwa_buffer *buf = bindings->buffers[b];
+         const uint32_t *w;
+
+         if (!buf || !buf->map)
+            continue;
+         w = (const uint32_t *)buf->map;
+         n = snprintf(line, sizeof(line), "S21AIR116 %.24s buf %u (%zu B):", name ? name : "?", b,
+                      (size_t)buf->size);
+         for (unsigned k = 0; k < 8 && (size_t)(k + 1) * 4 <= buf->size; k++)
+            n += snprintf(line + n, sizeof(line) - n, " %08x", w[k]);
+         klog(line);
+      }
+   }
 }
 
 static int
