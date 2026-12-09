@@ -1,0 +1,149 @@
+0238: Bluetooth patchram at 115200 by default with per-record diagnostics and retries (S21BT112),
+and the scaler's request line for every CollectionsPoster tile with a source checksum.
+
+1) s21_bt.c. Log 120 (kit 111): after 0xfc18 to 1,000,000 baud the HCI_Reset at the new rate got
+   34 bytes and no event, which is what 115200 frames look like to a 1 Mbaud receiver: the
+   controller had not switched. The 115200 fallback then had 0xfc2e (minidriver) answered and the
+   first 0xfc4c record unanswered. Now: bt_baud= defaults to 115200 (no fc18 at all), and each
+   patchram record that gets no answer is logged with what came back (first 16 bytes), how much of
+   it went out, UFSTAT/UMSTAT/UERSTAT/UMCON, then sent again after 300 ms (3 s timeout), the third
+   time with CTS flow control off. A RAM write is idempotent.
+
+2) SweetMali.cpp (scaler stand-in). 0237 raised the CollectionsPoster budget of the "xfer" line but
+   the "req" line (where each tile goes) kept its own limit of 2. Every CollectionsPoster request is
+   now printed, starting with a 64-point FNV checksum of the source rect and the destination size:
+   equal checksums on different tiles mean the decoder surface was read before it was refilled;
+   different ones in wrong places mean the rects.
+
+diff --git a/bsd/dev/s21_bt.c b/bsd/dev/s21_bt.c
+index 905d38b..2fa6369 100644
+--- a/bsd/dev/s21_bt.c
++++ b/bsd/dev/s21_bt.c
+@@ -86,7 +86,13 @@ void s21_bt_init(void);
+ #define FIFO_SIZE           256U
+ 
+ #define BT_SLOW             115200U
+-#define BT_DEFAULT_FAST     1000000U /* exact 26 MHz / 26 = 1,000,000 baud (0.000% err) */
++/*
++ * S21BT112: 115200 unless bt_baud= asks for more. Log 120 (kit 111): after 0xfc18 to 1,000,000
++ * the HCI_Reset at the new rate got 34 bytes and no event -- about five bytes for each of the
++ * seven the controller sends, which is what a frame at 115200 looks like to a receiver at 1 Mbaud:
++ * the controller had not switched. Until that is understood the fast rate only costs a power cycle.
++ */
++#define BT_DEFAULT_FAST     BT_SLOW
+ #define BT_UART_CLK_HZ      26000000U
+ #define BT_CTL_NAME         "com.apple.uart.bluetooth"
+ #define BT_HCD_PATH         "/usr/bin/bcm4389.hcd"
+@@ -613,6 +619,54 @@ bt_hci_cmd(uint16_t opcode, const uint8_t *params, uint8_t len, uint8_t *reply,
+ 	return -1;
+ }
+ 
++/*
++ * S21BT112: one patchram record, said and tried again when it gets no answer. Log 120 (kit 111):
++ * at 115200, 0xfc2e (minidriver) answered and the very first 0xfc4c (a 255-byte RAM write) did
++ * not ("rec 0 op=fc4c failed st=-1"). What the controller sent back, whether the transmitter
++ * still held bytes (CTS) and the UART's error bits say which of "not heard", "answered something
++ * else" and "answered late" it was. A RAM write is idempotent, so the same record goes again:
++ * after 300 ms, and the last time with CTS flow control off (UMCON 0), as HCI_Reset already does.
++ */
++static int
++bt_patchram_rec(uint32_t rec, uint16_t op, const uint8_t *params, uint8_t len)
++{
++	int st = -1;
++
++	for (int attempt = 0; attempt < 3; attempt++) {
++		uint32_t h0 = bt_ring_head;
++		uint64_t tx0 = bt_tx_bytes, rx0 = bt_rx_bytes;
++
++		st = bt_hci_cmd(op, params, len, NULL, 0, attempt == 0 ? 1000 : 3000);
++		if (st == 0 || op == 0xfc4e) {
++			if (attempt > 0) {
++				bt_log("bt: S21BT112 rec %u op=%04x answered on attempt %d", rec, op, attempt + 1);
++			}
++			return st;
++		}
++		if (attempt < 1 || rec < 2) {
++			char hex[3 * 16 + 1];
++			uint32_t n = bt_ring_head - h0, k;
++			int L = 0;
++
++			hex[0] = '\0';
++			for (k = 0; k < n && k < 16; k++) {
++				L += snprintf(hex + L, sizeof(hex) - (size_t)L, " %02x", bt_ring[(h0 + k) % BT_RING_SIZE]);
++			}
++			bt_log("bt: S21BT112 rec %u op=%04x len %u attempt %d st=%d: tx +%llu of %u, rx +%llu "
++			    "(ring +%u:%s) ufstat=%08x umstat=%02x uerstat=%02x umcon=%x",
++			    rec, op, len, attempt + 1, st, bt_tx_bytes - tx0, 4U + len, bt_rx_bytes - rx0, n, hex,
++			    bt_rd(UFSTAT), bt_rd(UMSTAT) & 0xffU, bt_rd(UERSTAT) & 0xffU, bt_rd(UMCON));
++		}
++		bt_msleep(300);
++		(void)bt_uart_drain();
++		bt_ring_tail = bt_ring_head;
++		if (attempt == 1) {
++			bt_wr(UMCON, 0U);
++		}
++	}
++	return st;
++}
++
+ static bool
+ bt_set_speed(uint32_t baud)
+ {
+@@ -799,7 +853,7 @@ bt_bringup_once(bool allow_fast)
+ 			if (at + 3U + len > bt_hcd_len) {
+ 				break;
+ 			}
+-			st = bt_hci_cmd(op, bt_hcd_buf + at + 3, len, NULL, 0, 1000);
++			st = bt_patchram_rec(records, op, bt_hcd_buf + at + 3, len);
+ 			if (op == 0xfc4e) {
+ 				records++;
+ 				break;
+diff --git a/iokit/Kernel/arm/SweetMali.cpp b/iokit/Kernel/arm/SweetMali.cpp
+index 0b3c38d..1997ce1 100644
+--- a/iokit/Kernel/arm/SweetMali.cpp
++++ b/iokit/Kernel/arm/SweetMali.cpp
+@@ -210,6 +210,8 @@ sc_thumb_report(const char *caller, uint32_t sid, uint32_t did,
+ 	sweet_mali_log_str(line);
+ }
+ 
++static uint32_t sc_last_sum, sc_last_dw, sc_last_dh;
++
+ static int
+ sc_transfer(uint32_t sid, uint32_t did, const uint32_t *req, uint32_t req_sz, const char *caller, char *why, size_t whylen)
+ {
+@@ -247,6 +249,21 @@ sc_transfer(uint32_t sid, uint32_t did, const uint32_t *req, uint32_t req_sz, co
+ 				sh = (sry + srh <= sp[0].h) ? srh : (sp[0].h - sry);
+ 			}
+ 		}
++		/* 0238: 64 points of the source rect, so the request line can say whether two tiles were
++		 * the same pixels (a decoder surface read before it was refilled) or only put in the
++		 * wrong place */
++		{
++			uint32_t bpe = SC_ONE_PLANE(sk) ? 4U : 1U, sum = 2166136261U;
++			for (uint32_t gy = 0; gy < 8; gy++) {
++				for (uint32_t gx = 0; gx < 8; gx++) {
++					uint32_t x = sx0 + (sw > 1 ? (sw - 1) * gx / 7 : 0), y = sy0 + (sh > 1 ? (sh - 1) * gy / 7 : 0);
++					sum = (sum ^ sp[0].p[(uint64_t)y * sp[0].bpr + (uint64_t)x * bpe]) * 16777619U;
++				}
++			}
++			sc_last_sum = sum;
++			sc_last_dw = dp[0].w;
++			sc_last_dh = dp[0].h;
++		}
+ 		uint32_t xs = (uint32_t)(((uint64_t)sw << 16) / (dw ? dw : 1)), ys = (uint32_t)(((uint64_t)sh << 16) / (dh ? dh : 1));
+ 		struct sc_thumb_grid thumb;
+ 		struct sc_thumb_grid source;
+@@ -429,9 +446,11 @@ AppleM2ScalerCSCDriverUserClient::externalMethod(uint32_t selector, IOExternalMe
+ 			snprintf(line, sizeof(line), "fb scaler xfer %u %.12s: %u -> %u %s (%s) %llu us, %u failed, flags %x", nt, pn, w[0], w[1], r ? "FAILED" : "done", why, ns / 1000, nfail,
+ 			    args->structureInputSize >= 0x24 ? w[8] : 0);
+ 			sweet_mali_log_str(line);
+-			if (say && pcount[slot] <= 2) {
++			/* 0238: 0237 raised the CollectionsPoster budget of the xfer line and not this one */
++			if (say && (pcount[slot] <= 2 || strncmp(pn, "CollectionsP", 12) == 0)) {
+ 				/* every non-zero word of the request (rects, options) */
+-				int L = snprintf(line, sizeof(line), "fb scaler req %.12s:", pn);
++				int L = snprintf(line, sizeof(line), "fb scaler req %.12s: src#%08x dst %ux%u", pn,
++				    r ? 0U : sc_last_sum, sc_last_dw, sc_last_dh);
+ 				for (uint32_t o = 8; o + 4 <= args->structureInputSize; o += 4) {
+ 					uint32_t v = w[o / 4];
+ 					if (!v) {
