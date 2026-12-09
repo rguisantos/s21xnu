@@ -4233,6 +4233,48 @@ argbuf_mask_of(const struct air_shader_info *info, const char *name, unsigned *m
  * shorter than it declares writes past the end of it, and on this GPU that is not a
  * fault but another shader's memory.
  */
+
+/*
+ * S21AIR111: a shader's buffer that the encoder left empty, told once per function and index.
+ * The line goes to the kernel log through libs21drm (s21_iokit_log), next to the driver's own.
+ */
+static void
+s21_air111_unbound(const struct air_shader_info *info, const struct rwa_bindings *bindings,
+                   const char *name, unsigned index)
+{
+   static void (*klog)(const char *);
+   static unsigned told;
+   static char seen[8][48];
+   char line[480];
+   int n;
+
+   for (unsigned i = 0; i < 8 && i < told; i++)
+      if (!strncmp(seen[i], name ? name : "?", sizeof(seen[i]) - 1))
+         return;
+   if (told >= 8)
+      return;
+   snprintf(seen[told++], sizeof(seen[0]), "%s", name ? name : "?");
+   if (!klog)
+      *(void **)&klog = dlsym(RTLD_DEFAULT, "s21_iokit_log");
+   n = snprintf(line, sizeof(line), "S21AIR111 %s: constant buffer %u unbound; bound:", name ? name : "?",
+                index);
+   for (unsigned b = 0; b < bindings->buffer_count && n > 0 && n < (int)sizeof(line) - 24; b++)
+      if (bindings->buffers[b])
+         n += snprintf(line + n, sizeof(line) - n, " %u:%zu", b, (size_t)bindings->buffers[b]->size);
+   if (n > 0 && n < (int)sizeof(line) - 24)
+      n += snprintf(line + n, sizeof(line) - n, "; wants:");
+   for (unsigned r = 0; r < info->num_resources && n > 0 && n < (int)sizeof(line) - 24; r++) {
+      const struct air_resource *res = &info->resources[r];
+      char k = res->kind == AIR_RESOURCE_CONSTANT_BUFFER ? 'c' :
+               res->kind == AIR_RESOURCE_DEVICE_BUFFER ? 'd' :
+               res->kind == AIR_RESOURCE_TEXTURE ? 't' : '?';
+      n += snprintf(line + n, sizeof(line) - n, " %c%u%s", k, res->index,
+                    res->argbuf_set != ~0u ? "(arg)" : "");
+   }
+   if (klog)
+      klog(line);
+}
+
 static int
 check_bindings(const struct air_shader_info *info, const struct rwa_slot *slots,
                const struct rwa_bindings *bindings,
@@ -4270,6 +4312,10 @@ check_bindings(const struct air_shader_info *info, const struct rwa_slot *slots,
                if (r->kind == AIR_RESOURCE_CONSTANT_BUFFER) {
                   /* S21AIR108: PridePosterExtension's ribbonFragment leaves constant buffer 0
                    * unbound; bind_stage serves a zero-padded UBO rather than failing the draw. */
+                  /* S21AIR111: but zeros are a colour too -- black ribbons on black (log 119: the
+                   * Pride drawable resolved to rgb 0 at all 25 points). Say what the shader wants
+                   * and what the application did bind, so the index can be mapped right. */
+                  s21_air111_unbound(info, bindings, name, r->index);
                   break;
                }
                say(why, why_size, "%s reads buffer %u and %u buffer%s bound", name,
