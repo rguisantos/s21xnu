@@ -127,6 +127,20 @@ s21_surf_release(struct pipe_surface **p)
 #endif
 #include <dlfcn.h>
 static bool
+s21_is_pride(void)
+{
+   static int pride = -1;
+   if (pride < 0) {
+#ifdef __APPLE__
+      const char *n = getprogname();
+      pride = n && !strncmp(n, "PridePoster", 11);
+#else
+      pride = 0;
+#endif
+   }
+   return pride == 1;
+}
+static bool
 s21_msaa_off(void)
 {
    static int on = -1;
@@ -4847,6 +4861,18 @@ bind_stage(struct rwa_device *device, enum pipe_shader_type stage,
                if (b && left > 0)
                   memcpy(*p, (const char *)b->map + boffset, left);
                memset(*p + left, 0, can_read - left);
+               /*
+                * S21PRIDE117: Pride's ribbonFragment reads `constant float &brightness
+                * [[buffer(0)]]` (log 124, S21AIR114: c0:4:brightness:float) and its draws bind
+                * no fragment buffer at all (P112), so S21AIR108's zeros made every ribbon
+                * brightness 0 -- black. A multiplier left unbound is 1 here; only that one
+                * named 4-byte float, only in PridePoster.
+                */
+               if (!b && left == 0 && r->size == 4 && r->name && !strcmp(r->name, "brightness") &&
+                   can_read >= 4 && s21_is_pride()) {
+                  const float one = 1.0f;
+                  memcpy(*p, &one, sizeof(one));
+               }
                p_atomic_inc(&rwa_ubo_copied);
                p_atomic_add(&rwa_ubo_copied_bytes, (uint64_t)can_read);
                cb.buffer = NULL;
