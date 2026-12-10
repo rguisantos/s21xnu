@@ -4404,7 +4404,7 @@ s21_air114_map(const struct air_shader_info *info, const struct rwa_bindings *bi
     * bound buffer as words. Log 123: the particles draw where they should and black, their
     * per-particle state (ParticleRenderState, 32 bytes each) written by updateParticles.
     */
-   if (calls[slot] == 90) {
+   if (calls[slot] == 10) {   /* S21AIR118: 10, the particles never reached 90 in logs 124-125 */
       for (unsigned b = 0; b < bindings->buffer_count && b < 6; b++) {
          const struct rwa_buffer *buf = bindings->buffers[b];
          const uint32_t *w;
