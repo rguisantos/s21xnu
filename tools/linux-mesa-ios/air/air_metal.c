@@ -4392,6 +4392,22 @@ s21_air114_map(const struct air_shader_info *info, const struct rwa_bindings *bi
                        res->name ? res->name : "-", res->type_name ? res->type_name : "-");
       }
       klog(line);
+      /*
+       * S21AIR118: the stage's varyings (vertex outputs or fragment inputs) by AIR name and the
+       * slot this translator gave each. The particles' fragment function binds nothing and the
+       * ribbons' colour does not come from its one constant (kit 117: brightness 1, still
+       * black), so their colour arrives through varyings; a name or slot that does not line up
+       * between the two stages reads as zero.
+       */
+      n = snprintf(line, sizeof(line), "S21AIR118 %s rt %u io", name ? name : "?",
+                   info->num_render_targets);
+      for (unsigned v = 0; v < info->num_varyings && n > 0 && n < (int)sizeof(line) - 40; v++) {
+         const struct air_varying *vr = &info->varyings[v];
+         n += snprintf(line + n, sizeof(line) - n, " %.18s@%u/%u%s%s", vr->name ? vr->name : "-",
+                       vr->slot, vr->components, vr->flat ? "f" : "",
+                       vr->no_perspective ? "n" : "");
+      }
+      klog(line);
       n = snprintf(line, sizeof(line), "S21AIR114 %s bound", name ? name : "?");
       for (unsigned b = 0; b < bindings->buffer_count && n > 0 && n < (int)sizeof(line) - 24; b++)
          if (bindings->buffers[b])
