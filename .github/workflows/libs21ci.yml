@@ -3,6 +3,9 @@ name: libs21ci
 # Xcode's clang is all it needs, so it runs on the Intel runners, which have no Homebrew bottles any more.
 on:
   workflow_dispatch:
+  push:
+    branches: [claude/kit111]
+    paths: ['.github/workflows/libs21ci.yml', 'tools/linux-mesa-ios/ciguard/**']
 
 permissions:
   contents: read
