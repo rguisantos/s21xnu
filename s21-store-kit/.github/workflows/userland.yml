@@ -1,0 +1,119 @@
+name: userland
+on:
+  push: { paths: ['store/**','tools/**','.github/workflows/userland.yml'] }
+  workflow_dispatch:
+env:
+  ONEIOS_REPO: https://github.com/akshaynexus/OneiOS.git
+  ONEIOS_SHA: db6f53a2b25aa56e9be4c324885f64a3c51335ec
+  UNICORN_VERSION: 2.1.4
+  UNICORN_SHA256: ea8863f095a0136388694e5a6063afd9bb7650e30243dd6251af59c5ce5601f4
+jobs:
+  build-userland:
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+      - run: echo "SDK=$(xcrun --sdk iphoneos --show-sdk-path)" >> $GITHUB_ENV
+      - uses: actions/upload-artifact@v4
+        with: { name: userland, path: out/ }
+  build-store-mescal:
+    runs-on: macos-14
+    needs: [build-userland]
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          echo "SDK=$(xcrun --sdk iphoneos --show-sdk-path)" >> $GITHUB_ENV
+          echo "CC=$(xcrun --sdk iphoneos -f clang)" >> $GITHUB_ENV
+      - run: |
+          mkdir -p out/store
+          "$CC" -arch arm64 -miphoneos-version-min=16.0 -isysroot "$SDK" \
+            -dynamiclib -fobjc-arc -O2 store/libmescal.m \
+            -framework Foundation -framework Security -lz \
+            -o out/store/libmescal.dylib
+          codesign -f -s - out/store/libmescal.dylib
+      - run: |
+          for f in accountsd-wrap-mescal appstored-wrap-mescal sapd-wrap; do
+            "$CC" -arch arm64 -miphoneos-version-min=16.0 -isysroot "$SDK" \
+              -O2 -o "out/store/$f" "store/$f.c"
+            codesign -f -s - "out/store/$f"
+          done
+      - run: |
+          "$CC" -arch arm64 -miphoneos-version-min=16.0 -isysroot "$SDK" \
+            -fobjc-arc -O2 store/openapp-env.m -framework Foundation \
+            -o out/store/openapp-env
+          codesign -f -s - --entitlements store/openapp-env.ent out/store/openapp-env
+      - uses: actions/upload-artifact@v4
+        with: { name: store-mescal, path: out/store/ }
+  build-sapd-ios:
+    runs-on: macos-14
+    needs: [build-userland]
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          rustup target add aarch64-apple-ios
+          brew install ninja cmake
+          echo "SDK=$(xcrun --sdk iphoneos --show-sdk-path)" >> $GITHUB_ENV
+          echo "JOBS=$(sysctl -n hw.ncpu)" >> $GITHUB_ENV
+      - uses: actions/cache@v4
+        with:
+          path: |
+            out/unicorn/ios-build
+            out/cargo-ios
+          key: sapd-${{ env.ONEIOS_SHA }}-${{ hashFiles('store/unicorn-ios.patch') }}
+      - run: |
+          git clone "$ONEIOS_REPO" oneios
+          cd oneios && git checkout "$ONEIOS_SHA"
+      - name: Verify patch targets
+        run: |
+          S=oneios/tools/sapd/src
+          grep -q "pub fn open_file" "$S/xar.rs"
+          grep -q "PayloadSeek::new" "$S/assets.rs"
+          grep -q "pub fn oneios() -> Config" "$S/signer.rs"
+      - env: { SAPD_SRC: "${{ github.workspace }}/oneios/tools/sapd" }
+        run: python3 tools/patch-hwid.py && python3 tools/patch-seek.py
+      - run: |
+          mkdir -p out/unicorn-src out/unicorn/ios-build out/unicorn/ios-bin
+          TAR=out/unicorn-$UNICORN_VERSION.tar.gz
+          curl -fsSLo "$TAR" "https://github.com/unicorn-engine/unicorn/archive/refs/tags/$UNICORN_VERSION.tar.gz"
+          echo "$UNICORN_SHA256  $TAR" | shasum -a 256 -c
+          tar -xzf "$TAR" -C out/unicorn-src
+          patch -d out/unicorn-src/unicorn-$UNICORN_VERSION -p1 < store/unicorn-ios.patch
+          printf '#!/bin/sh\nexec xcrun --sdk iphoneos clang -target arm64-apple-ios16.0 "$@"\n' > out/unicorn/ios-bin/cc
+          printf '#!/bin/sh\nexec xcrun --sdk iphoneos clang++ -target arm64-apple-ios16.0 "$@"\n' > out/unicorn/ios-bin/cxx
+          chmod +x out/unicorn/ios-bin/cc out/unicorn/ios-bin/cxx
+          cmake -S out/unicorn-src/unicorn-$UNICORN_VERSION -B out/unicorn/ios-build -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF -DUNICORN_ARCH=x86 \
+            -DUNICORN_BUILD_TESTS=OFF -DUNICORN_INSTALL=OFF \
+            -DCMAKE_SYSTEM_NAME=Darwin -DCMAKE_SYSTEM_PROCESSOR=arm64 \
+            -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_OSX_SYSROOT="$SDK" \
+            -DCMAKE_OSX_DEPLOYMENT_TARGET=16.0 \
+            -DCMAKE_C_COMPILER="$PWD/out/unicorn/ios-bin/cc" \
+            -DCMAKE_CXX_COMPILER="$PWD/out/unicorn/ios-bin/cxx"
+          cmake --build out/unicorn/ios-build --parallel "$JOBS"
+      - env:
+          SAPD_SRC: "${{ github.workspace }}/oneios/tools/sapd"
+          CARGO_TARGET_AARCH64_APPLE_IOS_LINKER: "${{ github.workspace }}/out/unicorn/ios-bin/cc"
+          SAPD_UNICORN_LIB: "${{ github.workspace }}/out/unicorn/ios-build/libunicorn.a"
+          IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+        run: |
+          cd "$SAPD_SRC"
+          cargo build --release --target aarch64-apple-ios --target-dir "$GITHUB_WORKSPACE/out/cargo-ios" -j "$JOBS"
+          mkdir -p "$GITHUB_WORKSPACE/out/store"
+          cp "$GITHUB_WORKSPACE/out/cargo-ios/aarch64-apple-ios/release/sapd" "$GITHUB_WORKSPACE/out/store/sapd-ios"
+          codesign -f -s - --entitlements "$GITHUB_WORKSPACE/store/sapd-ent.plist" "$GITHUB_WORKSPACE/out/store/sapd-ios"
+          codesign -d --entitlements :- "$GITHUB_WORKSPACE/out/store/sapd-ios" | grep -q dynamic-codesigning
+      - uses: actions/upload-artifact@v4
+        with: { name: sapd-ios, path: out/store/ }
+  bundle-store:
+    runs-on: ubuntu-latest
+    needs: [build-store-mescal, build-sapd-ios]
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { name: store-mescal, path: bundle/store }
+      - uses: actions/download-artifact@v4
+        with: { name: sapd-ios,     path: bundle/store }
+      - run: |
+          mkdir -p bundle/boot bundle/tools
+          cp store/org.s21xnu.sapd.plist bundle/boot/
+          cp tools/patch-*.py bundle/tools/
+      - uses: actions/upload-artifact@v4
+        with: { name: s21xnu-store-kit, path: bundle/ }
