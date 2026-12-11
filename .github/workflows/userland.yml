@@ -88,6 +88,9 @@ jobs:
           CARGO_TARGET_AARCH64_APPLE_IOS_LINKER: "${{ github.workspace }}/out/unicorn/ios-bin/cc"
           SAPD_UNICORN_LIB: "${{ github.workspace }}/out/unicorn/ios-build/libunicorn.a"
           IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+          SDKROOT: "${{ env.SDK }}"
+          CC_aarch64_apple_ios: "${{ github.workspace }}/out/unicorn/ios-bin/cc"
+          CC_aarch64-apple-ios: "${{ github.workspace }}/out/unicorn/ios-bin/cc"
         run: |
           cd "$SAPD_SRC"
           cargo build --release --target aarch64-apple-ios --target-dir "$GITHUB_WORKSPACE/out/cargo-ios" -j "$JOBS"
