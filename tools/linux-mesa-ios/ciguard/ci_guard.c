@@ -505,9 +505,38 @@ static void s21_haptics_list(const char *cls)
     free(ms);
 }
 
+/*
+ * S21HAP122: log 130 shows _feedbackSupportLevel now 2 and still no pulse: UIFeedbackGenerator on
+ * iOS 16.7 has no _playFeedback:atLocation: (its method list in that log), so that hook never went
+ * in. Every UIKit feedback reaches -[_UIFeedbackEngine _playFeedback:atTime:withCompletionBlock:]
+ * (same list); hook that, checked by its type, and log the first call in each process.
+ */
+static void (*s21_orig_engine_play)(id, SEL, id, double, id);
+static _Atomic int s21_engine_told;
+
+static void s21_engine_play(id self, SEL cmd, id feedback, double when, id done)
+{
+    if (atomic_exchange(&s21_engine_told, 1) == 0)
+        say("haptic: S21HAP122 %s first UIKit feedback through _UIFeedbackEngine", getprogname());
+    s21_fire_haptic(20, 80);
+    if (s21_orig_engine_play) s21_orig_engine_play(self, cmd, feedback, when, done);
+}
+
 static void s21_haptics_install(void)
 {
     int ok = 0;
+    Class ce = objc_getClass("_UIFeedbackEngine");
+    if (ce) {
+        Method me = class_getInstanceMethod(ce, sel_registerName("_playFeedback:atTime:withCompletionBlock:"));
+        const char *te = me ? method_getTypeEncoding(me) : NULL;
+        if (me && te && strstr(te, "@16d24@?32")) {
+            s21_orig_engine_play = (void (*)(id, SEL, id, double, id))method_getImplementation(me);
+            poster_replace(ce, me, (IMP)s21_engine_play);
+            ok++;
+        } else if (!strcmp(getprogname(), "SpringBoard")) {
+            say("haptic: S21HAP122 _UIFeedbackEngine play %s", me ? (te ? te : "?") : "absent");
+        }
+    }
     Class cg = objc_getClass("UIFeedbackGenerator");
     if (cg) {
         Method m0 = class_getInstanceMethod(cg, sel_registerName("_playFeedback:atLocation:"));
@@ -596,7 +625,7 @@ static void s21_haptics_install(void)
         }
     }
     if (strcmp(getprogname(), "SpringBoard") == 0) {
-        say("haptic: S21HAP120 SpringBoard UIKit haptics wired hooks=%d/9", ok);
+        say("haptic: S21HAP120 SpringBoard UIKit haptics wired hooks=%d/10", ok);
     }
 }
 
