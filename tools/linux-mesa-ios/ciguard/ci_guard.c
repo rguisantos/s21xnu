@@ -30,6 +30,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <sys/sysctl.h>
+#include <time.h>
 #include <unistd.h>
 #include <execinfo.h>
 #include <dlfcn.h>
@@ -379,10 +380,18 @@ static void s21_fire_haptic(uint64_t dur_ms, uint64_t level_pct)
         }
     }
     if (s21_hap_conn != IO_OBJECT_NULL) {
+        /* S21HAP120: a public generator call reaches UIFeedbackGenerator's own _playFeedback: too;
+           one pulse for both (they come within microseconds of each other) */
+        static _Atomic uint64_t last;
+        uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        uint64_t before = atomic_exchange(&last, now);
+        if (before != 0 && now - before < 40000000ull) {
+            return;
+        }
         uint64_t in[2] = { dur_ms, level_pct };
         kern_return_t rc = IOConnectCallScalarMethod(s21_hap_conn, S21_HAPTIC_PULSE, in, 2, NULL, NULL);
         if (atomic_exchange(&s21_hap_logged, 1) == 0) {
-            say("S21HAP110: %s first haptic pulse rc=0x%x", getprogname(), (unsigned)rc);
+            say("haptic: S21HAP110 %s first haptic pulse rc=0x%x", getprogname(), (unsigned)rc);
         }
     }
 }
@@ -434,9 +443,71 @@ static void s21_btn_end(id self, SEL cmd)
     s21_fire_haptic(12, 60);
 }
 
+/*
+ * S21HAP120: only the unlock buzzed. The hooks above cover the public generator calls, and most of
+ * iOS's own feedback (switches, long presses, pickers, Control Center, the keyboard) goes through
+ * UIKit's private generator subclasses, which never call them: they reach UIFeedbackGenerator's
+ * _playFeedback:atLocation:. That one is hooked too (by its type, a feedback and a CGPoint), and
+ * the _play... methods UIKit has are written down once (SpringBoard, Settings) for the next round.
+ */
+typedef struct { double x, y; } s21_point;   /* a CGPoint, without CoreGraphics */
+static void (*s21_orig_play_at)(id, SEL, id, s21_point);
+
+static void s21_play_at(id self, SEL cmd, id feedback, s21_point where)
+{
+    if (s21_orig_play_at) s21_orig_play_at(self, cmd, feedback, where);
+    s21_fire_haptic(12, 60);
+}
+
+static void s21_haptics_list(const char *cls)
+{
+    Class c = objc_getClass(cls);
+    if (!c) {
+        say("haptic: S21HAP120 %s: %s absent", getprogname(), cls);
+        return;
+    }
+    unsigned n = 0;
+    Method *ms = class_copyMethodList(c, &n);
+    char line[140];
+    size_t used = 0;
+    line[0] = 0;
+    for (unsigned i = 0; ms && i < n; i++) {
+        const char *name = sel_getName(method_getName(ms[i]));
+        if (strncmp(name, "_play", 5) && strncmp(name, "play", 4) && strncmp(name, "_internal_play", 14))
+            continue;
+        size_t len = strlen(name);
+        if (used + len + 2 > 100) {
+            say("haptic: S21HAP120 %.14s %.24s %s", getprogname(), cls, line);
+            used = 0;
+            line[0] = 0;
+        }
+        used += (size_t)snprintf(line + used, sizeof(line) - used, " %s", name);
+    }
+    if (used)
+        say("haptic: S21HAP120 %.14s %.24s %s", getprogname(), cls, line);
+    free(ms);
+}
+
 static void s21_haptics_install(void)
 {
     int ok = 0;
+    Class cg = objc_getClass("UIFeedbackGenerator");
+    if (cg) {
+        Method m0 = class_getInstanceMethod(cg, sel_registerName("_playFeedback:atLocation:"));
+        if (m0 && !strcmp(method_getTypeEncoding(m0) ? method_getTypeEncoding(m0) : "", "v40@0:8@16{CGPoint=dd}24")) {
+            s21_orig_play_at = (void (*)(id, SEL, id, s21_point))method_getImplementation(m0);
+            poster_replace(cg, m0, (IMP)s21_play_at);
+            ok++;
+        } else if (m0) {
+            say("haptic: S21HAP120 %s _playFeedback:atLocation: type %.60s not hooked", getprogname(),
+                method_getTypeEncoding(m0) ? method_getTypeEncoding(m0) : "?");
+        }
+    }
+    if (!strcmp(getprogname(), "SpringBoard") || !strcmp(getprogname(), "Preferences")) {
+        s21_haptics_list("UIFeedbackGenerator");
+        s21_haptics_list("_UIFeedbackEngine");
+        s21_haptics_list("_UIFeedbackCoreHapticsEngine");
+    }
     Class ci = objc_getClass("UIImpactFeedbackGenerator");
     if (ci) {
         Method m1 = class_getInstanceMethod(ci, sel_registerName("impactOccurred"));
@@ -495,7 +566,7 @@ static void s21_haptics_install(void)
         }
     }
     if (strcmp(getprogname(), "SpringBoard") == 0) {
-        say("S21HAP110: SpringBoard UIKit haptics wired hooks=%d/7", ok);
+        say("haptic: S21HAP120 SpringBoard UIKit haptics wired hooks=%d/8", ok);
     }
 }
 
