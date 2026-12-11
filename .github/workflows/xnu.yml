@@ -37,7 +37,7 @@ jobs:
     # Use the Intel macOS 15 pool: the arm64 macOS 15 hosted pool repeatedly
     # failed to acquire a runner during the early-fault diagnostic build.
     # Xcode 16.0 is still selected below, preserving the known-good toolchain.
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
