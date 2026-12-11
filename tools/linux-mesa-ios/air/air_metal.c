@@ -4408,6 +4408,12 @@ s21_air114_map(const struct air_shader_info *info, const struct rwa_bindings *bi
                        vr->no_perspective ? "n" : "");
       }
       klog(line);
+      /* S21AIR119: the program-scope tables seeded from their initializers (air_to_nir.c) */
+      for (unsigned t = 0; t < info->num_notes; t++)
+         if (info->notes[t] && !strncmp(info->notes[t], "S21AIR119", 9)) {
+            snprintf(line, sizeof(line), "%s %.40s", info->notes[t], name ? name : "?");
+            klog(line);
+         }
       n = snprintf(line, sizeof(line), "S21AIR114 %s bound", name ? name : "?");
       for (unsigned b = 0; b < bindings->buffer_count && n > 0 && n < (int)sizeof(line) - 24; b++)
          if (bindings->buffers[b])
