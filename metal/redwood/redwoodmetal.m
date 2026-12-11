@@ -685,6 +685,26 @@ mesa_available(void)
 	} while (0)
 
 /*
+ * S21PRIDE112: what PridePosterExtension's encoder is actually told, call by call, for the first
+ * 64 calls. Logs 119 and 120 (kits 110, 111): ribbonFragment declares constant buffer 0, the
+ * texture 0 and a sampler, and every ribbon draw arrives with 3 vertex buffers and 0 fragment
+ * buffers ("0 fbuf"); the picture is black. Either the application binds that buffer through a
+ * call this encoder does not see as one, or the buffer it binds is lost on the way (a
+ * -setFragmentBytes: whose copy could not be made). The trace says which.
+ */
+static int rw_pride_on = -1;
+static unsigned rw_pride_lines;
+#define RW_PRIDE(...)							\
+	do {								\
+		if (rw_pride_on < 0)					\
+			rw_pride_on = strncmp(getprogname(), "PridePoster", 11) == 0; \
+		if (rw_pride_on && rw_pride_lines < 64) {		\
+			rw_pride_lines++;				\
+			m2m_log('I', "P112", __VA_ARGS__);		\
+		}							\
+	} while (0)
+
+/*
  * A sentence that is true every time it is reached and says nothing new after the first: a
  * record the first time, then only on powers of two, each carrying the count ("[repeat N]").
  * The window server asked for a two-plane YCbCr drawable 862 times in one boot; 862 identical
@@ -2658,6 +2678,7 @@ rw_fc_collect(id function, struct rwa_function_constant *out, unsigned max, NSMu
 	float clearColors[8][4]; /* and its clear colour */
 	BOOL clearOnly;          /* a pass with a load action of Clear and no draw */
 	BOOL (^blit)(char *why, size_t size);   /* a blit encoder's command (copied; released below) */
+	id blitDest;             /* S21BLIT109: destination texture of resolve/blit for IOSurface write-back */
 	BOOL retained;           /* the objects below are retained (-redwoodRetainReferences) */
 	char *note;              /* (rwm_trace) what a blit does, in words */
 	unsigned pass;           /* (rwm_trace) which render pass recorded it */
@@ -5929,6 +5950,7 @@ rw_work_objects(RedwoodMetalWork *w, void (^each)(id *))
 {
 	each((id *)&w->pipeline);
 	each((id *)&w->render);
+	each(&w->blitDest);
 	for (unsigned i = 0; i < 8; i++) {
 		each(&w->color[i]);
 	}
@@ -6975,6 +6997,12 @@ rw_commit_report(uint64_t draws, uint64_t commit_ns, uint64_t wait_ns,
 	NSMutableArray *writeBacks = nil;
 	for (RedwoodMetalWork *w in _work) {
 		if (w->blit != nil) {
+			id t = w->blitDest;
+			if ([t isKindOfClass:[RedwoodMetalTexture class]] && [t redwoodIsCopy]) {
+				if (writeBacks == nil) writeBacks = [NSMutableArray array];
+				if (![writeBacks containsObject:t]) [writeBacks addObject:t];
+				RW_ONCE('I', "SURF", "S21BLIT109 write-back queued for blit/resolve target\n");
+			}
 			continue;
 		}
 		if (w->render != nil || w->clearOnly) {
@@ -8337,7 +8365,11 @@ rw_replace_render_binding(id *slot, id value)
 
 - (id)device { return [_commandBuffer device]; }
 
-- (void)setRenderPipelineState:(id)state { rw_replace_render_binding((id *)&_pipeline, state); }
+- (void)setRenderPipelineState:(id)state
+{
+	rw_replace_render_binding((id *)&_pipeline, state);
+	RW_PRIDE("enc %p setRenderPipelineState %p\n", self, state);
+}
 
 /*
  * One table, two meanings, and the offset is no longer thrown away.
@@ -8363,6 +8395,8 @@ rw_replace_render_binding(id *slot, id value)
 	if (index + 1 > _vertexBufferCount) {
 		_vertexBufferCount = (unsigned)index + 1;
 	}
+	RW_PRIDE("enc %p setVertexBuffer %s %lu B +%lu at %lu\n", self, buffer != nil ? "buf" : "nil",
+	    buffer != nil ? (unsigned long)[buffer length] : 0UL, (unsigned long)offset, (unsigned long)index);
 }
 
 /*
@@ -8390,6 +8424,8 @@ rw_replace_render_binding(id *slot, id value)
 	if (index + 1 > _fragmentBufferCount) {
 		_fragmentBufferCount = (unsigned)index + 1;
 	}
+	RW_PRIDE("enc %p setFragmentBuffer %s %lu B +%lu at %lu\n", self, buffer != nil ? "buf" : "nil",
+	    buffer != nil ? (unsigned long)[buffer length] : 0UL, (unsigned long)offset, (unsigned long)index);
 }
 
 - (void)setVertexBytes:(const void *)bytes length:(NSUInteger)length atIndex:(NSUInteger)index
@@ -8406,6 +8442,12 @@ rw_replace_render_binding(id *slot, id value)
 {
 	id buffer = [[self device] newBufferWithBytes:bytes length:length options:0];
 
+	RW_PRIDE("enc %p setFragmentBytes %lu B at %lu -> %s\n", self, (unsigned long)length,
+	    (unsigned long)index, buffer != nil ? "copied" : "NO BUFFER");
+	if (buffer == nil) {
+		RW_ONCE('E', "ENC", "-setFragmentBytes: %lu bytes at %lu: no buffer could be made, the "
+		    "draw sees nothing bound there\n", (unsigned long)length, (unsigned long)index);
+	}
 	if (buffer != nil) {
 		[self setFragmentBuffer:buffer offset:0 atIndex:index];
 		[buffer release];
@@ -8439,6 +8481,8 @@ rw_replace_render_binding(id *slot, id value)
 	if (index + 1 > _fragmentTextureCount) {
 		_fragmentTextureCount = (unsigned)index + 1;
 	}
+	RW_PRIDE("enc %p setFragmentTexture %s at %lu\n", self, texture != nil ? "tex" : "nil",
+	    (unsigned long)index);
 }
 
 - (void)setFragmentSamplerState:(id)sampler atIndex:(NSUInteger)index
@@ -8450,6 +8494,8 @@ rw_replace_render_binding(id *slot, id value)
 	if (index + 1 > _fragmentSamplerCount) {
 		_fragmentSamplerCount = (unsigned)index + 1;
 	}
+	RW_PRIDE("enc %p setFragmentSamplerState %s at %lu\n", self, sampler != nil ? "smp" : "nil",
+	    (unsigned long)index);
 }
 
 /*
@@ -8528,6 +8574,7 @@ rw_replace_render_binding(id *slot, id value)
 	}
 	RW_ONCE('W', "ENC", "render encoder: %s %llu dropped (not implemented by this driver)\n",
 	    sel_getName([invocation selector]), value);
+	RW_PRIDE("enc %p DROPPED %s %llu\n", self, sel_getName([invocation selector]), value);
 }
 
 /* The depth/stencil state, recorded like the pipeline state: nothing runs at encode time,
@@ -8653,6 +8700,10 @@ rw_replace_render_binding(id *slot, id value)
 		work->vertexBuffers[i] = _vertexBuffers[i];
 		work->vertexBufferOffsets[i] = (size_t)_vertexBufferOffsets[i];
 	}
+	RW_PRIDE("enc %p draw prim %lu count %lu x%lu: %u vbuf, %u fbuf, %u tex, %u smp, pipeline %p\n",
+	    self, (unsigned long)primitive, (unsigned long)count, (unsigned long)instances,
+	    _vertexBufferCount, _fragmentBufferCount, _fragmentTextureCount, _fragmentSamplerCount,
+	    _pipeline);
 	work->count = _fragmentBufferCount;
 	for (unsigned i = 0; i < _fragmentBufferCount; i++) {
 		work->buffers[i] = _fragmentBuffers[i];
@@ -9696,6 +9747,7 @@ controlPointIndexBufferOffset:(NSUInteger)controlPointOffset
 		});
 		work->note = strdup("multisample resolve");
 		work->pass = _pass;
+		work->blitDest = to;
 		[_commandBuffer recordWork:work];
 		[work release];
 	}
@@ -9728,15 +9780,21 @@ controlPointIndexBufferOffset:(NSUInteger)controlPointOffset
 
 - (void)record:(BOOL (^)(char *why, size_t size))step
 {
-	[self record:step note:NULL];
+	[self record:step note:NULL dest:nil];
 }
 
 - (void)record:(BOOL (^)(char *why, size_t size))step note:(const char *)note
+{
+	[self record:step note:note dest:nil];
+}
+
+- (void)record:(BOOL (^)(char *why, size_t size))step note:(const char *)note dest:(id)dest
 {
 	RedwoodMetalWork *work = [[RedwoodMetalWork alloc] init];
 
 	work->note = note != NULL ? strdup(note) : NULL;
 	work->blit = Block_copy(step);
+	work->blitDest = dest;
 	[_commandBuffer recordWork:work];
 	[work release];
 }
@@ -9771,7 +9829,7 @@ controlPointIndexBufferOffset:(NSUInteger)controlPointOffset
 		return mesa.texture_copy([destination mesaTexture], (unsigned)destinationLevel,
 		    (unsigned)destinationSlice, to, [source mesaTexture], (unsigned)sourceLevel,
 		    (unsigned)sourceSlice, from, extent, why, size) == 0;
-	} note:note];
+	} note:note dest:destination];
 }
 
 - (void)copyFromTexture:(id)source sourceSlice:(NSUInteger)sourceSlice
@@ -9838,7 +9896,7 @@ controlPointIndexBufferOffset:(NSUInteger)controlPointOffset
 		return mesa.texture_write([destination mesaTexture], (unsigned)destinationLevel,
 		    (unsigned)destinationSlice, to, extent,
 		    (const char *)[source contents] + sourceOffset, sourceBytesPerRow, why, n) == 0;
-	} note:"buffer to texture"];
+	} note:"buffer to texture" dest:destination];
 }
 
 - (void)copyFromBuffer:(id)source sourceOffset:(NSUInteger)sourceOffset

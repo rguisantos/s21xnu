@@ -70,7 +70,9 @@ static bool m2m_s21_record(char sev, const char *cat, const char *rec)
 {
     if (!s21_poster_sdr_process(getprogname()) || sev == 'F') return false;
     /* The one-shot Aegir coverage and Kit 87 diagnostics have their own bounded records. */
-    if (strcmp(cat, "DIAG82") && strcmp(cat, "DIAG87")) {
+    /* P112 (S21PRIDE112) is bounded where it is written (64 lines, PridePoster only); log 121 lost all of it
+     * to this filter, which passes only DEV/PSO/SURF/RES/DRAW/SUM records and 14 of them */
+    if (strcmp(cat, "DIAG82") && strcmp(cat, "DIAG87") && strcmp(cat, "P112")) {
         if (sev == 'E' || sev == 'W') {
             if (atomic_fetch_add(&m2m_s21_errors, 1) >= 20) return true;
         } else {

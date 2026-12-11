@@ -1,0 +1,20 @@
+0242: 80 CollectionsPoster scaler transfers in the log instead of 40.
+
+Kit 115 put the clownfish right (photo): the HEIC tiles now come out of four rotating surfaces
+(76-79) once 0241 told the library which ones are in use. What is left is a black band at the
+bottom, where the 1380x1812 image's fourth row of tiles (y 1536, 276 rows) goes; the log
+stopped at the 40th transfer, before that row. 80 covers it.
+
+diff --git a/iokit/Kernel/arm/SweetMali.cpp b/iokit/Kernel/arm/SweetMali.cpp
+index 1997ce1..5d3158b 100644
+--- a/iokit/Kernel/arm/SweetMali.cpp
++++ b/iokit/Kernel/arm/SweetMali.cpp
+@@ -438,7 +438,7 @@ AppleM2ScalerCSCDriverUserClient::externalMethod(uint32_t selector, IOExternalMe
+ 		}
+ 		/* 0237: every CollectionsPoster tile (the clownfish comes out as a scrambled puzzle of
+ 		 * 512x512 HEIC tiles, kit 110): where each one is put is only in its request */
+-		bool say = slot >= 0 && ++pcount[slot] <= (strncmp(pn, "CollectionsP", 12) == 0 ? 40U : 2U);
++		bool say = slot >= 0 && ++pcount[slot] <= (strncmp(pn, "CollectionsP", 12) == 0 ? 80U : 2U);   /* 0242: 80, the fourth row of 1380x1812 */
+ 		if (say || (r && nfail <= 12) || (nt % 1000) == 0) {
+ 			uint64_t ns = 0;
+ 			absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);

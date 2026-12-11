@@ -37,7 +37,7 @@ jobs:
     # Use the Intel macOS 15 pool: the arm64 macOS 15 hosted pool repeatedly
     # failed to acquire a runner during the early-fault diagnostic build.
     # Xcode 16.0 is still selected below, preserving the known-good toolchain.
-    runs-on: macos-15-intel
+    runs-on: macos-15
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -71,6 +71,12 @@ jobs:
           ls dxb/patches
 
       - name: Deps
+        timeout-minutes: 25
+        env:
+          HOMEBREW_NO_AUTO_UPDATE: '1'
+          HOMEBREW_NO_INSTALL_CLEANUP: '1'
+          HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
+          HOMEBREW_NO_ANALYTICS: '1'
         run: |
           brew install jq gum bash cmake ninja
           # build.sh only checks that xcodes exists (Xcode is preinstalled); no bottle on macOS 14

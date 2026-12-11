@@ -30,9 +30,11 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <sys/sysctl.h>
+#include <time.h>
 #include <unistd.h>
 #include <execinfo.h>
 #include <dlfcn.h>
+#include <dispatch/dispatch.h>
 #endif
 
 #define S21_LOG 5               /* SweetMali's log selector (shim/s21_iokit.h) */
@@ -350,16 +352,362 @@ static void s21_app_trust_install(void)
     }
     say("S21TRUST102: SpringBoard app trust hooks=%d/5", ok);
 }
+
+#define S21_HAPTIC_PULSE 17     /* SweetMali kSMHapticPulse -> s21_cs40_pulse() (0235) */
+
+static io_connect_t s21_hap_conn = IO_OBJECT_NULL;
+static atomic_int s21_hap_init;
+static atomic_int s21_hap_logged;
+
+static void (*s21_orig_impact)(id, SEL);
+static void (*s21_orig_impact_int)(id, SEL, double);
+static void (*s21_orig_selection)(id, SEL);
+static void (*s21_orig_notif)(id, SEL, long);
+static void (*s21_orig_taptic)(id, SEL, int);
+static void (*s21_orig_btn_start)(id, SEL);
+static void (*s21_orig_btn_end)(id, SEL);
+
+static void s21_fire_haptic(uint64_t dur_ms, uint64_t level_pct)
+{
+    if (atomic_load(&s21_hap_init) == 0 && atomic_exchange(&s21_hap_init, 1) == 0) {
+        io_service_t svc = IOServiceGetMatchingService(kIOMainPortDefault, IOServiceMatching("SweetMali"));
+        if (svc != IO_OBJECT_NULL) {
+            io_connect_t c = IO_OBJECT_NULL;
+            if (IOServiceOpen(svc, mach_task_self(), 0, &c) == KERN_SUCCESS) {
+                s21_hap_conn = c;
+            }
+            IOObjectRelease(svc);
+        }
+    }
+    if (s21_hap_conn != IO_OBJECT_NULL) {
+        /* S21HAP120: a public generator call reaches UIFeedbackGenerator's own _playFeedback: too;
+           one pulse for both (they come within microseconds of each other) */
+        static _Atomic uint64_t last;
+        uint64_t now = clock_gettime_nsec_np(CLOCK_UPTIME_RAW);
+        uint64_t before = atomic_exchange(&last, now);
+        if (before != 0 && now - before < 40000000ull) {
+            return;
+        }
+        uint64_t in[2] = { dur_ms, level_pct };
+        kern_return_t rc = IOConnectCallScalarMethod(s21_hap_conn, S21_HAPTIC_PULSE, in, 2, NULL, NULL);
+        if (atomic_exchange(&s21_hap_logged, 1) == 0) {
+            say("haptic: S21HAP110 %s first haptic pulse rc=0x%x", getprogname(), (unsigned)rc);
+        }
+    }
+}
+
+static void s21_impact_occurred(id self, SEL cmd)
+{
+    if (s21_orig_impact) s21_orig_impact(self, cmd);
+    s21_fire_haptic(25, 90);
+}
+
+static void s21_impact_intensity(id self, SEL cmd, double intensity)
+{
+    if (s21_orig_impact_int) s21_orig_impact_int(self, cmd, intensity);
+    if (intensity > 0.0) {
+        uint64_t pct = (uint64_t)(intensity * 100.0);
+        if (pct < 25) pct = 25;
+        if (pct > 100) pct = 100;
+        s21_fire_haptic(25, pct < 60 ? 60 : pct);
+    }
+}
+
+static void s21_selection_changed(id self, SEL cmd)
+{
+    if (s21_orig_selection) s21_orig_selection(self, cmd);
+    s21_fire_haptic(15, 70);
+}
+
+static void s21_notif_occurred(id self, SEL cmd, long type)
+{
+    if (s21_orig_notif) s21_orig_notif(self, cmd, type);
+    s21_fire_haptic(35, 100);
+}
+
+static void s21_taptic_actuate(id self, SEL cmd, int feedback)
+{
+    if (s21_orig_taptic) s21_orig_taptic(self, cmd, feedback);
+    s21_fire_haptic(25, 90);
+}
+
+static void s21_btn_start(id self, SEL cmd)
+{
+    if (s21_orig_btn_start) s21_orig_btn_start(self, cmd);
+    s21_fire_haptic(15, 70);
+}
+
+static void s21_btn_end(id self, SEL cmd)
+{
+    if (s21_orig_btn_end) s21_orig_btn_end(self, cmd);
+    s21_fire_haptic(15, 70);
+}
+
+/*
+ * S21HAP120: only the unlock buzzed. The hooks above cover the public generator calls, and most of
+ * iOS's own feedback (switches, long presses, pickers, Control Center, the keyboard) goes through
+ * UIKit's private generator subclasses, which never call them: they reach UIFeedbackGenerator's
+ * _playFeedback:atLocation:. That one is hooked too (by its type, a feedback and a CGPoint), and
+ * the _play... methods UIKit has are written down once (SpringBoard, Settings) for the next round.
+ */
+typedef struct { double x, y; } s21_point;   /* a CGPoint, without CoreGraphics */
+static void (*s21_orig_play_at)(id, SEL, id, s21_point);
+
+static void s21_play_at(id self, SEL cmd, id feedback, s21_point where)
+{
+    if (s21_orig_play_at) s21_orig_play_at(self, cmd, feedback, where);
+    s21_fire_haptic(20, 80);
+}
+
+/*
+ * S21HAP121: log 129 had one pulse in a whole session (Settings, a public impactOccurred). UIKit
+ * asks UIDevice how much feedback this phone supports before its own generators play anything;
+ * this one has no Taptic Engine as far as iOS can tell, so the answer is none and the switches,
+ * long presses and Control Center never reach a generator. Answer 2 (full feedback), so they do.
+ */
+static long (*s21_orig_support)(id, SEL);
+static _Atomic int s21_support_told;
+
+static long s21_feedback_support(id self, SEL cmd)
+{
+    long was = s21_orig_support ? s21_orig_support(self, cmd) : -1;
+    if (atomic_exchange(&s21_support_told, 1) == 0)
+        say("haptic: S21HAP121 %s _feedbackSupportLevel %ld -> 2", getprogname(), was);
+    return 2;
+}
+
+static void s21_haptics_list(const char *cls)
+{
+    Class c = objc_getClass(cls);
+    if (!c) {
+        say("haptic: S21HAP120 %s: %s absent", getprogname(), cls);
+        return;
+    }
+    unsigned n = 0;
+    Method *ms = class_copyMethodList(c, &n);
+    char line[140];
+    size_t used = 0;
+    line[0] = 0;
+    for (unsigned i = 0; ms && i < n; i++) {
+        const char *name = sel_getName(method_getName(ms[i]));
+        if (strncmp(name, "_play", 5) && strncmp(name, "play", 4) && !strstr(name, "eedback") && !strstr(name, "aptic"))
+            continue;
+        size_t len = strlen(name);
+        if (used + len + 2 > 100) {
+            say("haptic: S21HAP120 %.14s %.24s %s", getprogname(), cls, line);
+            used = 0;
+            line[0] = 0;
+        }
+        used += (size_t)snprintf(line + used, sizeof(line) - used, " %s", name);
+    }
+    if (used)
+        say("haptic: S21HAP120 %.14s %.24s %s", getprogname(), cls, line);
+    free(ms);
+}
+
+static void s21_haptics_install(void)
+{
+    int ok = 0;
+    Class cg = objc_getClass("UIFeedbackGenerator");
+    if (cg) {
+        Method m0 = class_getInstanceMethod(cg, sel_registerName("_playFeedback:atLocation:"));
+        if (m0 && !strcmp(method_getTypeEncoding(m0) ? method_getTypeEncoding(m0) : "", "v40@0:8@16{CGPoint=dd}24")) {
+            s21_orig_play_at = (void (*)(id, SEL, id, s21_point))method_getImplementation(m0);
+            poster_replace(cg, m0, (IMP)s21_play_at);
+            ok++;
+        } else if (m0) {
+            say("haptic: S21HAP120 %s _playFeedback:atLocation: type %.60s not hooked", getprogname(),
+                method_getTypeEncoding(m0) ? method_getTypeEncoding(m0) : "?");
+        }
+    }
+    Class cd = objc_getClass("UIDevice");
+    if (cd) {
+        Method m9 = class_getInstanceMethod(cd, sel_registerName("_feedbackSupportLevel"));
+        const char *ty = m9 ? method_getTypeEncoding(m9) : NULL;
+        if (m9 && ty && ty[0] == 'q') {
+            s21_orig_support = (long (*)(id, SEL))method_getImplementation(m9);
+            poster_replace(cd, m9, (IMP)s21_feedback_support);
+            ok++;
+        } else if (!strcmp(getprogname(), "SpringBoard")) {
+            say("haptic: S21HAP121 UIDevice _feedbackSupportLevel %s", m9 ? (ty ? ty : "?") : "absent");
+        }
+    }
+    if (!strcmp(getprogname(), "SpringBoard") || !strcmp(getprogname(), "Preferences")) {
+        s21_haptics_list("UIDevice");
+        s21_haptics_list("UIFeedbackGenerator");
+        s21_haptics_list("_UIFeedbackEngine");
+        s21_haptics_list("_UIFeedbackCoreHapticsEngine");
+    }
+    Class ci = objc_getClass("UIImpactFeedbackGenerator");
+    if (ci) {
+        Method m1 = class_getInstanceMethod(ci, sel_registerName("impactOccurred"));
+        if (m1) {
+            s21_orig_impact = (void (*)(id, SEL))method_getImplementation(m1);
+            poster_replace(ci, m1, (IMP)s21_impact_occurred);
+            ok++;
+        }
+        Method m2 = class_getInstanceMethod(ci, sel_registerName("impactOccurredWithIntensity:"));
+        if (m2) {
+            s21_orig_impact_int = (void (*)(id, SEL, double))method_getImplementation(m2);
+            poster_replace(ci, m2, (IMP)s21_impact_intensity);
+            ok++;
+        }
+    }
+    Class cs = objc_getClass("UISelectionFeedbackGenerator");
+    if (cs) {
+        Method m3 = class_getInstanceMethod(cs, sel_registerName("selectionChanged"));
+        if (m3) {
+            s21_orig_selection = (void (*)(id, SEL))method_getImplementation(m3);
+            poster_replace(cs, m3, (IMP)s21_selection_changed);
+            ok++;
+        }
+    }
+    Class cn = objc_getClass("UINotificationFeedbackGenerator");
+    if (cn) {
+        Method m4 = class_getInstanceMethod(cn, sel_registerName("notificationOccurred:"));
+        if (m4) {
+            s21_orig_notif = (void (*)(id, SEL, long))method_getImplementation(m4);
+            poster_replace(cn, m4, (IMP)s21_notif_occurred);
+            ok++;
+        }
+    }
+    Class ct = objc_getClass("UITapticEngine");
+    if (ct) {
+        Method m5 = class_getInstanceMethod(ct, sel_registerName("actuateFeedback:"));
+        if (m5) {
+            s21_orig_taptic = (void (*)(id, SEL, int))method_getImplementation(m5);
+            poster_replace(ct, m5, (IMP)s21_taptic_actuate);
+            ok++;
+        }
+    }
+    Class cb = objc_getClass("_UIButtonFeedbackGenerator");
+    if (cb) {
+        Method m6 = class_getInstanceMethod(cb, sel_registerName("userInteractionStarted"));
+        if (m6) {
+            s21_orig_btn_start = (void (*)(id, SEL))method_getImplementation(m6);
+            poster_replace(cb, m6, (IMP)s21_btn_start);
+            ok++;
+        }
+        Method m7 = class_getInstanceMethod(cb, sel_registerName("userInteractionEnded"));
+        if (m7) {
+            s21_orig_btn_end = (void (*)(id, SEL))method_getImplementation(m7);
+            poster_replace(cb, m7, (IMP)s21_btn_end);
+            ok++;
+        }
+    }
+    if (strcmp(getprogname(), "SpringBoard") == 0) {
+        say("haptic: S21HAP120 SpringBoard UIKit haptics wired hooks=%d/9", ok);
+    }
+}
+
+/* S21BT110: In-process com.apple.BlueTool XPC stub (MIT, adapted from z3sios bluetool_stub.c).
+ * Kernel patch 0236 injects libs21ci.dylib into /usr/sbin/BlueTool when sweetbt>=2.
+ * Taking over the Mach listener before main() prevents Apple's BlueTool from trying to
+ * flash iPhone firmware onto the S21 Ultra's BCM4389 while answering bluetoothd's
+ * RunBuiltinScript/RunCommand XPC requests cleanly with zero changes to /System/Library. */
+typedef void *s21_xpc_object_t;
+typedef s21_xpc_object_t s21_xpc_connection_t;
+typedef const void *s21_xpc_type_t;
+typedef void (^s21_xpc_handler_t)(s21_xpc_object_t);
+
+static void s21_bluetool_stub_if_needed(void)
+{
+    const char *prog = getprogname();
+    if (!prog || strcmp(prog, "BlueTool") != 0) return;
+
+    s21_xpc_connection_t (*fn_create)(const char *, dispatch_queue_t, uint64_t) =
+        dlsym(RTLD_DEFAULT, "xpc_connection_create_mach_service");
+    void (*fn_set_handler)(s21_xpc_connection_t, s21_xpc_handler_t) =
+        dlsym(RTLD_DEFAULT, "xpc_connection_set_event_handler");
+    void (*fn_resume)(s21_xpc_connection_t) =
+        dlsym(RTLD_DEFAULT, "xpc_connection_resume");
+    void (*fn_send)(s21_xpc_connection_t, s21_xpc_object_t) =
+        dlsym(RTLD_DEFAULT, "xpc_connection_send_message");
+    s21_xpc_type_t (*fn_get_type)(s21_xpc_object_t) =
+        dlsym(RTLD_DEFAULT, "xpc_get_type");
+    s21_xpc_object_t (*fn_create_reply)(s21_xpc_object_t) =
+        dlsym(RTLD_DEFAULT, "xpc_dictionary_create_reply");
+    s21_xpc_object_t (*fn_get_val)(s21_xpc_object_t, const char *) =
+        dlsym(RTLD_DEFAULT, "xpc_dictionary_get_value");
+    const char *(*fn_get_str)(s21_xpc_object_t, const char *) =
+        dlsym(RTLD_DEFAULT, "xpc_dictionary_get_string");
+    s21_xpc_connection_t (*fn_get_remote)(s21_xpc_object_t) =
+        dlsym(RTLD_DEFAULT, "xpc_dictionary_get_remote_connection");
+    void (*fn_set_i64)(s21_xpc_object_t, const char *, int64_t) =
+        dlsym(RTLD_DEFAULT, "xpc_dictionary_set_int64");
+    void (*fn_set_str)(s21_xpc_object_t, const char *, const char *) =
+        dlsym(RTLD_DEFAULT, "xpc_dictionary_set_string");
+    s21_xpc_object_t (*fn_retain)(s21_xpc_object_t) =
+        dlsym(RTLD_DEFAULT, "xpc_retain");
+    void (*fn_release)(s21_xpc_object_t) =
+        dlsym(RTLD_DEFAULT, "xpc_release");
+    s21_xpc_type_t type_conn = dlsym(RTLD_DEFAULT, "_xpc_type_connection");
+    s21_xpc_type_t type_dict = dlsym(RTLD_DEFAULT, "_xpc_type_dictionary");
+    s21_xpc_type_t type_err  = dlsym(RTLD_DEFAULT, "_xpc_type_error");
+
+    if (!fn_create || !fn_set_handler || !fn_resume || !fn_send || !fn_get_type ||
+        !fn_create_reply || !fn_get_val || !fn_get_str || !fn_get_remote ||
+        !fn_set_i64 || !fn_set_str || !fn_retain || !fn_release ||
+        !type_conn || !type_dict || !type_err) {
+        say("bt: S21BT110 BlueTool missing xpc symbols");
+        return;
+    }
+
+    s21_xpc_connection_t listener = fn_create("com.apple.BlueTool",
+        dispatch_get_main_queue(), 1ULL /* XPC_CONNECTION_MACH_SERVICE_LISTENER */);
+    if (!listener) {
+        say("bt: S21BT110 BlueTool mach listener failed");
+        return;
+    }
+    fn_set_handler(listener, ^(s21_xpc_object_t peer) {
+        if (fn_get_type(peer) != type_conn) return;
+        fn_retain(peer);
+        fn_set_handler(peer, ^(s21_xpc_object_t message) {
+            s21_xpc_type_t mt = fn_get_type(message);
+            if (mt == type_dict) {
+                const char *id_str = fn_get_str(message, "kMsgId");
+                s21_xpc_object_t args = fn_get_val(message, "kMsgArgs");
+                const char *script = (args && fn_get_type(args) == type_dict)
+                    ? fn_get_str(args, "script") : NULL;
+                s21_xpc_object_t reply = fn_create_reply(message);
+                say("bt: S21BT110 BlueTool %s%s%s -> ok",
+                    id_str ? id_str : "(none)",
+                    script ? " script=" : "", script ? script : "");
+                if (reply) {
+                    fn_set_i64(reply, "result", 0);
+                    if (id_str && strcmp(id_str, "RunCommand") == 0) {
+                        fn_set_str(reply, "output", "");
+                    } else {
+                        fn_set_i64(reply, "manufacturer", 15);
+                        fn_set_str(reply, "firmware", "BCM4389C1 bcm4389C1_semco.hcd (kernel)");
+                    }
+                    fn_send(fn_get_remote(message), reply);
+                    fn_release(reply);
+                }
+            } else if (mt == type_err) {
+                fn_release(peer);
+            }
+        });
+        fn_resume(peer);
+    });
+    fn_resume(listener);
+    say("bt: S21BT110 BlueTool XPC stub active (pid=%d)", getpid());
+    dispatch_main();
+}
 #endif
 
 static void __attribute__((constructor))
 install(void)
 {
+#ifndef S21CI_HOST
+	s21_bluetool_stub_if_needed();
+#endif
 	swap("at start");
 #ifndef S21CI_HOST
 	poster_diag_install();
 	s21_120hz_unlock();
 	s21_app_trust_install();
+	s21_haptics_install();
 #endif
 }
 

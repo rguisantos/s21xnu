@@ -1,0 +1,39 @@
+name: libs21ci
+# libs21ci alone (tools/linux-mesa-ios/ciguard), the same commands as build-ios-mesa.sh, with no Homebrew:
+# Xcode's clang is all it needs, so it runs on the Intel runners, which have no Homebrew bottles any more.
+on:
+  workflow_dispatch:
+  push:
+    branches: [claude/kit111]
+    paths: ['.github/workflows/libs21ci.yml', 'tools/linux-mesa-ios/ciguard/**']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test libs21ci
+        run: |
+          set -euo pipefail
+          CIG=tools/linux-mesa-ios/ciguard
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          mkdir -p host out
+          xcrun -sdk macosx clang -O2 -Wall -Werror -dynamiclib -DS21CI_HOST "$CIG/ci_guard.c" -lobjc -o host/libs21ci.dylib
+          xcrun -sdk macosx clang -O2 -Wall -Werror -dynamiclib "$CIG/fake_ci.m" -lobjc -o host/libfakeci.dylib
+          xcrun -sdk macosx clang -O2 -Wall -Werror "$CIG/host_test.c" -lobjc -o host/host_test
+          host/host_test host/libs21ci.dylib host/libfakeci.dylib
+          xcrun clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min=16.0 \
+             -O2 -Wall -Werror -fblocks -dynamiclib "$CIG/ci_guard.c" -install_name /usr/bin/libs21ci.dylib \
+             -framework IOKit -framework CoreFoundation -lobjc -Wl,-undefined,error -o out/libs21ci.dylib
+          codesign -f -s - out/libs21ci.dylib
+          test "$(xcrun lipo out/libs21ci.dylib -archs)" = arm64
+          strings out/libs21ci.dylib | grep -F S21HAP121
+          shasum -a 256 out/libs21ci.dylib
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libs21ci
+          path: out/libs21ci.dylib

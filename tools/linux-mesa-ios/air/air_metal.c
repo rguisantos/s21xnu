@@ -114,6 +114,63 @@ s21_surf_release(struct pipe_surface **p)
 #include "util/u_inlines.h"
 #include "util/u_sampler.h"
 #include "util/u_debug.h"
+
+/*
+ * S21MSAA113: one sample per pixel for PridePosterExtension when the boot line says s21msaa=0.
+ * Logs 119-121: both Pride posters render through 4x MSAA and a resolve, and both come out black
+ * (ribbons all black, particles visible but black). Rendering them with one sample answers
+ * whether the multisample path or the shaders' inputs are what loses the colour. Only that
+ * process, only with the boot argument; every other process keeps its sample counts.
+ */
+#ifdef __APPLE__
+#include <sys/sysctl.h>
+#endif
+#include <dlfcn.h>
+static bool
+s21_is_pride(void)
+{
+   static int pride = -1;
+   if (pride < 0) {
+#ifdef __APPLE__
+      const char *n = getprogname();
+      pride = n && !strncmp(n, "PridePoster", 11);
+#else
+      pride = 0;
+#endif
+   }
+   return pride == 1;
+}
+static bool
+s21_msaa_off(void)
+{
+   static int on = -1;
+
+   if (on < 0) {
+      on = 0;
+#ifdef __APPLE__
+      char args[1024];
+      size_t len = sizeof(args) - 1;
+      const char *name = getprogname();
+
+      if (name && !strncmp(name, "PridePoster", 11)) {
+         int rc = sysctlbyname("kern.bootargs", args, &len, NULL, 0);
+         void (*klog)(const char *) = (void (*)(const char *))dlsym(RTLD_DEFAULT, "s21_iokit_log");
+         char line[96];
+
+         if (rc == 0) {
+            args[len < sizeof(args) ? len : sizeof(args) - 1] = '\0';
+            on = strstr(args, "s21msaa=0") != NULL;
+         }
+         /* S21MSAA114: say whether the switch was read at all (a sandbox may refuse the sysctl) */
+         snprintf(line, sizeof(line), "S21MSAA113 %s: kern.bootargs %s, one sample %s", name,
+                  rc == 0 ? "read" : "refused", on == 1 ? "on" : "off");
+         if (klog)
+            klog(line);
+      }
+#endif
+   }
+   return on == 1;
+}
 #include "util/set.h"
 
 /* the Metal driver keeps its own copy of this struct (userland/src/redwoodmetal.m) */
@@ -1463,6 +1520,9 @@ texture_of_shape(struct rwa_device *device, const struct rwa_texture_shape *shap
    unsigned layers = shape->array_length ? shape->array_length : 1;
    unsigned mips = shape->mip_levels ? shape->mip_levels : 1;
    unsigned samples = shape->sample_count ? shape->sample_count : 1;
+   bool s21_one_sample = samples > 1 && s21_msaa_off();   /* S21MSAA113 */
+   if (s21_one_sample)
+      samples = 1;
 
    const char *type_name = texture_type_name(shape->type);
    if (!type_name) {
@@ -1473,8 +1533,8 @@ texture_of_shape(struct rwa_device *device, const struct rwa_texture_shape *shap
     * and the two have to be made to agree in both directions (below, and in
     * attachment_shape_fits for a pass). This is the Metal side of that.
     */
-   bool multisample = shape->type == RWA_TYPE_2D_MULTISAMPLE ||
-                      shape->type == RWA_TYPE_2D_MULTISAMPLE_ARRAY;
+   bool multisample = !s21_one_sample && (shape->type == RWA_TYPE_2D_MULTISAMPLE ||
+                                           shape->type == RWA_TYPE_2D_MULTISAMPLE_ARRAY);
 
    /*
     * What an imported surface can be, and every one of these is a refusal rather than a
@@ -1730,7 +1790,22 @@ texture_of_shape(struct rwa_device *device, const struct rwa_texture_shape *shap
     * non-multisample texture is zero samples to both the query and resource_create,
     * and a multisample one is its own count to both.
     */
+   /* S21AIR109: Mali-G78 Panfrost supports 4x MSAA (not 2x). Promote 2 -> 4 consistently
+    * across texture creation and pipeline creation when 2x is unsupported and 4x is supported. */
+   if (samples == 2 &&
+       !device->screen->is_format_supported(device->screen, fmt->pipe, target, 2, 2, bind) &&
+       device->screen->is_format_supported(device->screen, fmt->pipe, target, 4, 4, bind)) {
+      samples = 4;
+   }
    unsigned query_samples = samples > 1 ? samples : 0;
+   /* S21RES110: MSAA color render targets are resolved via pipe->blit (which samples src);
+    * include PIPE_BIND_SAMPLER_VIEW when supported so Panfrost picks a samplable layout. */
+   if (multisample && !depth_stencil && !(bind & PIPE_BIND_SAMPLER_VIEW) &&
+       device->screen->is_format_supported(device->screen, fmt->pipe, target,
+                                           query_samples, query_samples,
+                                           bind | PIPE_BIND_SAMPLER_VIEW)) {
+      bind |= PIPE_BIND_SAMPLER_VIEW;
+   }
 
    /* Asked before it is allocated, so that a format the driver does not do for this
     * binding is a sentence naming both rather than a NULL from resource_create naming
@@ -1761,6 +1836,9 @@ texture_of_shape(struct rwa_device *device, const struct rwa_texture_shape *shap
    }
    texture->device = device;
    texture->shape = *shape;
+   texture->shape.sample_count = samples;
+   if (s21_one_sample)   /* S21MSAA113: a 2D texture of one sample from here on */
+      texture->shape.type = shape->type == RWA_TYPE_2D_MULTISAMPLE ? RWA_TYPE_2D : RWA_TYPE_2D_ARRAY;
    texture->format_name = fmt->name;
    texture->layers = array_size;
    texture->shader_read = read;
@@ -1772,7 +1850,8 @@ texture_of_shape(struct rwa_device *device, const struct rwa_texture_shape *shap
    struct pipe_resource templ = {
       .target = target, .format = fmt->pipe,
       .width0 = width, .height0 = height, .depth0 = depth,
-      .array_size = array_size, .last_level = mips - 1, .nr_samples = query_samples,
+      .array_size = array_size, .last_level = mips - 1,
+      .nr_samples = query_samples, .nr_storage_samples = query_samples,
       .bind = bind, .usage = PIPE_USAGE_DEFAULT };
 
    if (import) {
@@ -4216,12 +4295,161 @@ argbuf_mask_of(const struct air_shader_info *info, const char *name, unsigned *m
  * shorter than it declares writes past the end of it, and on this GPU that is not a
  * fault but another shader's memory.
  */
+
+/*
+ * S21AIR111: a shader's buffer that the encoder left empty, told once per function and index.
+ * The line goes to the kernel log through libs21drm (s21_iokit_log), next to the driver's own.
+ */
+static void
+s21_air111_unbound(const struct air_shader_info *info, const struct rwa_bindings *bindings,
+                   const char *name, unsigned index)
+{
+   static void (*klog)(const char *);
+   static unsigned told;
+   static char seen[8][48];
+   char line[480];
+   int n;
+
+   for (unsigned i = 0; i < 8 && i < told; i++)
+      if (!strncmp(seen[i], name ? name : "?", sizeof(seen[i]) - 1))
+         return;
+   if (told >= 8)
+      return;
+   snprintf(seen[told++], sizeof(seen[0]), "%s", name ? name : "?");
+   if (!klog)
+      *(void **)&klog = dlsym(RTLD_DEFAULT, "s21_iokit_log");
+   n = snprintf(line, sizeof(line), "S21AIR111 %s: constant buffer %u unbound; bound:", name ? name : "?",
+                index);
+   for (unsigned b = 0; b < bindings->buffer_count && n > 0 && n < (int)sizeof(line) - 24; b++)
+      if (bindings->buffers[b])
+         n += snprintf(line + n, sizeof(line) - n, " %u:%zu", b, (size_t)bindings->buffers[b]->size);
+   if (n > 0 && n < (int)sizeof(line) - 24)
+      n += snprintf(line + n, sizeof(line) - n, "; wants:");
+   for (unsigned r = 0; r < info->num_resources && n > 0 && n < (int)sizeof(line) - 24; r++) {
+      const struct air_resource *res = &info->resources[r];
+      char k = res->kind == AIR_RESOURCE_CONSTANT_BUFFER ? 'c' :
+               res->kind == AIR_RESOURCE_DEVICE_BUFFER ? 'd' :
+               res->kind == AIR_RESOURCE_TEXTURE ? 't' : '?';
+      n += snprintf(line + n, sizeof(line) - n, " %c%u%s", k, res->index,
+                    res->argbuf_set != ~0u ? "(arg)" : "");
+   }
+   if (klog)
+      klog(line);
+}
+
+/*
+ * S21AIR114: what each PridePosterExtension function declares and what its draw binds, once per
+ * function. Logs 121-122: the particles are drawn where they belong and black, and both Pride
+ * pipelines take their colours from vertex buffer 2 (640 bytes for the particles, 768 at offsets
+ * 0/256/512 for the ribbons); the names and sizes the shader gives its arguments say which of
+ * them the colour comes through.
+ */
+static void
+s21_air114_map(const struct air_shader_info *info, const struct rwa_bindings *bindings,
+               const char *name)
+{
+   static void (*klog)(const char *);
+   static unsigned told;
+   static char seen[24][48];
+   static unsigned calls[24];
+   static int pride = -1;
+   char line[480];
+   unsigned slot = ~0u;
+   int n;
+
+   if (pride < 0) {
+#ifdef __APPLE__
+      const char *p = getprogname();
+      pride = p && !strncmp(p, "PridePoster", 11);
+#else
+      pride = 0;
+#endif
+   }
+   if (!pride)
+      return;
+   for (unsigned i = 0; i < told; i++)
+      if (!strncmp(seen[i], name ? name : "?", sizeof(seen[i]) - 1))
+         slot = i;
+   if (slot == ~0u) {
+      if (told >= 24)
+         return;
+      slot = told++;
+      snprintf(seen[slot], sizeof(seen[0]), "%s", name ? name : "?");
+   }
+   calls[slot]++;
+   if (!klog)
+      *(void **)&klog = dlsym(RTLD_DEFAULT, "s21_iokit_log");
+   if (!klog)
+      return;
+   if (calls[slot] == 1) {
+      n = snprintf(line, sizeof(line), "S21AIR114 %s wants", name ? name : "?");
+      for (unsigned r = 0; r < info->num_resources && n > 0 && n < (int)sizeof(line) - 40; r++) {
+         const struct air_resource *res = &info->resources[r];
+         char k = res->kind == AIR_RESOURCE_CONSTANT_BUFFER ? 'c' :
+                  res->kind == AIR_RESOURCE_DEVICE_BUFFER ? 'd' :
+                  res->kind == AIR_RESOURCE_TEXTURE ? 't' : '?';
+         n += snprintf(line + n, sizeof(line) - n, " %c%u:%u:%.12s:%.10s", k, res->index, res->size,
+                       res->name ? res->name : "-", res->type_name ? res->type_name : "-");
+      }
+      klog(line);
+      /*
+       * S21AIR118: the stage's varyings (vertex outputs or fragment inputs) by AIR name and the
+       * slot this translator gave each. The particles' fragment function binds nothing and the
+       * ribbons' colour does not come from its one constant (kit 117: brightness 1, still
+       * black), so their colour arrives through varyings; a name or slot that does not line up
+       * between the two stages reads as zero.
+       */
+      n = snprintf(line, sizeof(line), "S21AIR118 %s rt %u io", name ? name : "?",
+                   info->num_render_targets);
+      for (unsigned v = 0; v < info->num_varyings && n > 0 && n < (int)sizeof(line) - 40; v++) {
+         const struct air_varying *vr = &info->varyings[v];
+         n += snprintf(line + n, sizeof(line) - n, " %.18s@%u/%u%s%s", vr->name ? vr->name : "-",
+                       vr->slot, vr->components, vr->flat ? "f" : "",
+                       vr->no_perspective ? "n" : "");
+      }
+      klog(line);
+      /* S21AIR119: the program-scope tables seeded from their initializers (air_to_nir.c) */
+      for (unsigned t = 0; t < info->num_notes; t++)
+         if (info->notes[t] && !strncmp(info->notes[t], "S21AIR119", 9)) {
+            snprintf(line, sizeof(line), "%s %.40s", info->notes[t], name ? name : "?");
+            klog(line);
+         }
+      n = snprintf(line, sizeof(line), "S21AIR114 %s bound", name ? name : "?");
+      for (unsigned b = 0; b < bindings->buffer_count && n > 0 && n < (int)sizeof(line) - 24; b++)
+         if (bindings->buffers[b])
+            n += snprintf(line + n, sizeof(line) - n, " %u:%zu", b, (size_t)bindings->buffers[b]->size);
+      klog(line);
+   }
+   /*
+    * S21AIR116: and what is IN them, once, after 90 draws or dispatches of the function, when
+    * earlier frames' compute passes have written their outputs: the first 32 bytes of each
+    * bound buffer as words. Log 123: the particles draw where they should and black, their
+    * per-particle state (ParticleRenderState, 32 bytes each) written by updateParticles.
+    */
+   if (calls[slot] == 10) {   /* S21AIR118: 10, the particles never reached 90 in logs 124-125 */
+      for (unsigned b = 0; b < bindings->buffer_count && b < 6; b++) {
+         const struct rwa_buffer *buf = bindings->buffers[b];
+         const uint32_t *w;
+
+         if (!buf || !buf->map)
+            continue;
+         w = (const uint32_t *)buf->map;
+         n = snprintf(line, sizeof(line), "S21AIR116 %.24s buf %u (%zu B):", name ? name : "?", b,
+                      (size_t)buf->size);
+         for (unsigned k = 0; k < 8 && (size_t)(k + 1) * 4 <= buf->size; k++)
+            n += snprintf(line + n, sizeof(line) - n, " %08x", w[k]);
+         klog(line);
+      }
+   }
+}
+
 static int
 check_bindings(const struct air_shader_info *info, const struct rwa_slot *slots,
                const struct rwa_bindings *bindings,
                const struct rwa_buffer_bind *table, unsigned table_count,
                const char *name, char *why, size_t why_size)
 {
+   s21_air114_map(info, bindings, name);
    for (unsigned i = 0; i < info->num_resources; i++) {
       const struct air_resource *r = &info->resources[i];
 
@@ -4253,6 +4481,10 @@ check_bindings(const struct air_shader_info *info, const struct rwa_slot *slots,
                if (r->kind == AIR_RESOURCE_CONSTANT_BUFFER) {
                   /* S21AIR108: PridePosterExtension's ribbonFragment leaves constant buffer 0
                    * unbound; bind_stage serves a zero-padded UBO rather than failing the draw. */
+                  /* S21AIR111: but zeros are a colour too -- black ribbons on black (log 119: the
+                   * Pride drawable resolved to rgb 0 at all 25 points). Say what the shader wants
+                   * and what the application did bind, so the index can be mapped right. */
+                  s21_air111_unbound(info, bindings, name, r->index);
                   break;
                }
                say(why, why_size, "%s reads buffer %u and %u buffer%s bound", name,
@@ -4651,6 +4883,18 @@ bind_stage(struct rwa_device *device, enum pipe_shader_type stage,
                if (b && left > 0)
                   memcpy(*p, (const char *)b->map + boffset, left);
                memset(*p + left, 0, can_read - left);
+               /*
+                * S21PRIDE117: Pride's ribbonFragment reads `constant float &brightness
+                * [[buffer(0)]]` (log 124, S21AIR114: c0:4:brightness:float) and its draws bind
+                * no fragment buffer at all (P112), so S21AIR108's zeros made every ribbon
+                * brightness 0 -- black. A multiplier left unbound is 1 here; only that one
+                * named 4-byte float, only in PridePoster.
+                */
+               if (!b && left == 0 && r->size == 4 && r->name && !strcmp(r->name, "brightness") &&
+                   can_read >= 4 && s21_is_pride()) {
+                  const float one = 1.0f;
+                  memcpy(*p, &one, sizeof(one));
+               }
                p_atomic_inc(&rwa_ubo_copied);
                p_atomic_add(&rwa_ubo_copied_bytes, (uint64_t)can_read);
                cb.buffer = NULL;
@@ -6366,14 +6610,20 @@ rwa_texture_copy(struct rwa_texture *dst, unsigned dst_level, unsigned dst_slice
    /* the resources' levels from here (texture_box has put the slices into the boxes) */
    src_level += src->base_level;
    dst_level += dst->base_level;
-   if (f == dst->format && util_format_get_num_planes(f) == 1 &&
+   bool is_msaa_resolve = (src->res->nr_samples > 1 && dst->res->nr_samples <= 1);
+   bool compat_fmt = (f == dst->format ||
+                      util_format_linear(f) == util_format_linear(dst->format));
+   unsigned dst_ss = dst->res->nr_storage_samples ? dst->res->nr_storage_samples : dst->res->nr_samples;
+   unsigned src_ss = src->res->nr_storage_samples ? src->res->nr_storage_samples : src->res->nr_samples;
+   if (compat_fmt && util_format_get_num_planes(f) == 1 &&
        !util_format_is_depth_or_stencil(f) &&
-       screen->is_format_supported(screen, f, dst->res->target, dst->res->nr_samples,
-                                   dst->res->nr_storage_samples, PIPE_BIND_RENDER_TARGET) &&
-       screen->is_format_supported(screen, f, src->res->target, src->res->nr_samples,
-                                   src->res->nr_storage_samples, PIPE_BIND_SAMPLER_VIEW)) {
+       (is_msaa_resolve ||
+        (screen->is_format_supported(screen, dst->format, dst->res->target, dst->res->nr_samples,
+                                     dst_ss, PIPE_BIND_RENDER_TARGET) &&
+         screen->is_format_supported(screen, f, src->res->target, src->res->nr_samples,
+                                     src_ss, PIPE_BIND_SAMPLER_VIEW)))) {
       struct pipe_blit_info blit = {
-         .dst = { .resource = dst->res, .level = dst_level, .box = dbox, .format = f },
+         .dst = { .resource = dst->res, .level = dst_level, .box = dbox, .format = dst->format },
          .src = { .resource = src->res, .level = src_level, .box = sbox, .format = f },
          .mask = PIPE_MASK_RGBA,
          .filter = PIPE_TEX_FILTER_NEAREST,
@@ -6382,7 +6632,7 @@ rwa_texture_copy(struct rwa_texture *dst, unsigned dst_level, unsigned dst_slice
       return 0;
    }
    if (util_format_get_blocksize(f) != util_format_get_blocksize(dst->format)) {
-      say(why, why_size, "a copy from %s to %s, whose texels are not the same size",
+      say(why, why_size, "S21RES110 a copy from %s to %s, whose texels are not the same size",
           src->format_name, dst->format_name);
       return -1;
    }
@@ -7507,6 +7757,8 @@ rwa_render_create(struct rwa_device *device,
     * read.
     */
    unsigned samples = shape->sample_count ? shape->sample_count : 1;
+   if (samples > 1 && s21_msaa_off())   /* S21MSAA113: the pipeline matches its one-sample targets */
+      samples = 1;
    /*
     * The depth/stencil attachment's format. Metal's pipeline descriptor has two
     * properties and one texture behind them (air_metal.h), so the two have to name the
@@ -7554,13 +7806,20 @@ rwa_render_create(struct rwa_device *device,
              fmt->name);
          return NULL;
       }
+      if (samples == 2 &&
+          !device->screen->is_format_supported(device->screen, fmt->pipe, PIPE_TEXTURE_2D,
+                                               2, 2, PIPE_BIND_DEPTH_STENCIL) &&
+          device->screen->is_format_supported(device->screen, fmt->pipe, PIPE_TEXTURE_2D,
+                                              4, 4, PIPE_BIND_DEPTH_STENCIL)) {
+         samples = 4;
+      }
       unsigned q = samples > 1 ? samples : 0;
       if (!device->screen->is_format_supported(device->screen, fmt->pipe, PIPE_TEXTURE_2D,
                                                q, q, PIPE_BIND_DEPTH_STENCIL)) {
          char ms[48] = "";
          if (q)
             snprintf(ms, sizeof(ms), " of %u samples per pixel", q);
-         say(why, why_size, "%s cannot use %s%s as a depth/stencil attachment",
+         say(why, why_size, "S21AIR109 %s cannot use %s%s as a depth/stencil attachment",
              rwa_device_name(device), fmt->name, ms);
          return NULL;
       }
@@ -7591,6 +7850,13 @@ rwa_render_create(struct rwa_device *device,
                             "the colours", i, fmt->name);
          return NULL;
       }
+      if (samples == 2 &&
+          !device->screen->is_format_supported(device->screen, fmt->pipe, PIPE_TEXTURE_2D,
+                                               2, 2, PIPE_BIND_RENDER_TARGET) &&
+          device->screen->is_format_supported(device->screen, fmt->pipe, PIPE_TEXTURE_2D,
+                                              4, 4, PIPE_BIND_RENDER_TARGET)) {
+         samples = 4;
+      }
       unsigned q = samples > 1 ? samples : 0;
       if (!device->screen->is_format_supported(device->screen, fmt->pipe,
                                                PIPE_TEXTURE_2D, q, q,
@@ -7612,6 +7878,7 @@ rwa_render_create(struct rwa_device *device,
    render->device = device;
    render->mem_ctx = ralloc_context(NULL);
    render->shape = *shape;
+   render->shape.sample_count = samples;
    /* the caller's arrays: read during creation only, never kept */
    render->shape.vertex_constants = render->shape.fragment_constants = NULL;
    render->shape.vertex_constant_count = render->shape.fragment_constant_count = 0;

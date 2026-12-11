@@ -1,0 +1,145 @@
+S21 Ultra (p3s), kit 111 (log 119 of kit 110):
+
+1) Bluetooth (S21BT111, bsd/dev/s21_bt.c): HCI_Reset and Read_Local_Version answered at 115200,
+   0xfc18 (to bt_baud, 1,000,000) answered, and the next command, 0xfc2e (download minidriver),
+   got nothing ("0xfc2e minidriver failed st=-1", "bring-up failed: no Bluetooth"). After the
+   switch the host now asks Read_Local_Version at the new rate; when that, 0xfc2e or a patchram
+   record fails at the fast rate, the chip is powered down and the whole bring-up runs again at
+   115200 (the patchram takes about 30 s, in the bring-up thread). The UART error status and the
+   received byte count go into the failure lines.
+
+2) Scaler (AppleM2ScalerCSCDriver stand-in, SweetMali.cpp): CollectionsPoster's transfers are all
+   logged (first 40), not only the first two: the clownfish wallpaper is drawn as a scrambled puzzle
+   out of 512x512 HEIC tiles, and only the requests say where each tile was put.
+
+diff --git a/bsd/dev/s21_bt.c b/bsd/dev/s21_bt.c
+--- a/bsd/dev/s21_bt.c
++++ b/bsd/dev/s21_bt.c
+@@ -719,8 +719,15 @@ bt_load_hcd_once(void)
+ 	kfree_data(buf, BT_HCD_MAX);
+ }
+ 
+-static bool
+-bt_bringup(void)
++/*
++ * S21BT111: one bring-up, at the fast baud for the patchram download or not. Log 119 (kit 110):
++ * HCI_Reset and Read_Local_Version answered at 115200, 0xfc18 (to 1,000,000) answered, and the
++ * very next command, 0xfc2e, got nothing back ("0xfc2e minidriver failed st=-1"): the controller
++ * switched and the host did not hear it at the new rate. -2 says "the fast rate failed, the
++ * chip may be mid-way, power it down and go again at 115200"; -1 is anything else.
++ */
++static int
++bt_bringup_once(bool allow_fast)
+ {
+ 	uint8_t reply[64];
+ 	uint64_t t0 = mach_absolute_time(), ns = 0;
+@@ -747,7 +754,7 @@ bt_bringup(void)
+ 	if (st != 0) {
+ 		bt_log("bt: S21BT110 HCI_Reset failed st=%d rx=%llu ufstat=%08x umstat=%02x",
+ 		    st, bt_rx_bytes, bt_rd(UFSTAT), bt_rd(UMSTAT) & 0xffU);
+-		return false;
++		return -1;
+ 	}
+ 	bzero(reply, sizeof(reply));
+ 	if (bt_hci_cmd(0x1001, NULL, 0, reply, sizeof(reply), 500) == 0) {
+@@ -759,16 +766,31 @@ bt_bringup(void)
+ 
+ 	if (bt_hcd_buf != NULL && bt_hcd_len >= 3U) {
+ 		uint32_t records = 0, at = 0;
+-		if (!bt_set_speed(bt_fast)) {
+-			if (bt_fast != 921600U && bt_set_speed(921600U)) {
+-				bt_fast = 921600U;
+-			} else {
+-				bt_log("bt: S21BT110 downloading patchram at %u baud", BT_SLOW);
++		if (allow_fast && bt_fast != BT_SLOW) {
++			if (!bt_set_speed(bt_fast)) {
++				if (bt_fast != 921600U && bt_set_speed(921600U)) {
++					bt_fast = 921600U;
++				}
++			}
++			if (bt_speed != BT_SLOW) {
++				/* S21BT111: is anyone there at the new rate? */
++				bzero(reply, sizeof(reply));
++				st = bt_hci_cmd(0x1001, NULL, 0, reply, sizeof(reply), 300);
++				if (st != 0) {
++					bt_log("bt: S21BT111 no answer at %u baud (st=%d rx=%llu overruns=%llu uerstat=%02x ufstat=%08x)",
++					    bt_speed, st, bt_rx_bytes, bt_rx_overruns, bt_rd(UERSTAT) & 0xffU, bt_rd(UFSTAT));
++					return -2;
++				}
++				bt_log("bt: S21BT111 answering at %u baud", bt_speed);
+ 			}
+ 		}
++		if (bt_speed == BT_SLOW) {
++			bt_log("bt: S21BT111 downloading patchram at %u baud (about 30 s)", BT_SLOW);
++		}
+ 		if ((st = bt_hci_cmd(0xfc2e, NULL, 0, NULL, 0, 1000)) != 0) {
+-			bt_log("bt: S21BT110 0xfc2e minidriver failed st=%d", st);
+-			return false;
++			bt_log("bt: S21BT110 0xfc2e minidriver failed st=%d (baud %u rx=%llu uerstat=%02x)",
++			    st, bt_speed, bt_rx_bytes, bt_rd(UERSTAT) & 0xffU);
++			return bt_speed != BT_SLOW ? -2 : -1;
+ 		}
+ 		bt_msleep(50);
+ 		while (at + 3U <= bt_hcd_len) {
+@@ -783,8 +805,8 @@ bt_bringup(void)
+ 				break;
+ 			}
+ 			if (st != 0) {
+-				bt_log("bt: S21BT110 patchram rec %u op=%04x failed st=%d", records, op, st);
+-				return false;
++				bt_log("bt: S21BT110 patchram rec %u op=%04x failed st=%d (baud %u)", records, op, st, bt_speed);
++				return bt_speed != BT_SLOW ? -2 : -1;
+ 			}
+ 			records++;
+ 			at += 3U + len;
+@@ -797,11 +819,11 @@ bt_bringup(void)
+ 		bt_log("bt: S21BT110 patchram %u records launched (%llu ms)", records, ns / NSEC_PER_MSEC);
+ 		if ((st = bt_hci_cmd(0x0c03, NULL, 0, NULL, 0, 1000)) != 0) {
+ 			bt_log("bt: S21BT110 post-patch HCI_Reset failed st=%d", st);
+-			return false;
++			return -1;
+ 		}
+ 	}
+ 
+-	if (!bt_set_speed(bt_fast)) {
++	if (allow_fast && bt_fast != BT_SLOW && !bt_set_speed(bt_fast)) {
+ 		bt_uart_baud(BT_SLOW);
+ 	}
+ 	{
+@@ -830,7 +852,21 @@ bt_bringup(void)
+ 		bt_log("bt: S21BT110 BD_ADDR %02x:%02x:%02x:%02x:%02x:%02x",
+ 		    reply[5], reply[4], reply[3], reply[2], reply[1], reply[0]);
+ 	}
+-	return true;
++	return 0;
++}
++
++static bool
++bt_bringup(void)
++{
++	int r = bt_bringup_once(true);
++
++	if (r == -2) {
++		/* S21BT111: power the chip down and do it all again at 115200 */
++		bt_log("bt: S21BT111 fast baud %u failed: again at %u", bt_fast, BT_SLOW);
++		bt_fast = BT_SLOW;
++		r = bt_bringup_once(false);
++	}
++	return r == 0;
+ }
+ 
+ static errno_t
+diff --git a/iokit/Kernel/arm/SweetMali.cpp b/iokit/Kernel/arm/SweetMali.cpp
+--- a/iokit/Kernel/arm/SweetMali.cpp
++++ b/iokit/Kernel/arm/SweetMali.cpp
+@@ -419,7 +419,9 @@
+ 				break;
+ 			}
+ 		}
+-		bool say = slot >= 0 && ++pcount[slot] <= 2;
++		/* 0237: every CollectionsPoster tile (the clownfish comes out as a scrambled puzzle of
++		 * 512x512 HEIC tiles, kit 110): where each one is put is only in its request */
++		bool say = slot >= 0 && ++pcount[slot] <= (strncmp(pn, "CollectionsP", 12) == 0 ? 40U : 2U);
+ 		if (say || (r && nfail <= 12) || (nt % 1000) == 0) {
+ 			uint64_t ns = 0;
+ 			absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);

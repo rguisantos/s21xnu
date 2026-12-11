@@ -1,0 +1,85 @@
+0239: Bluetooth, what the controller does after the minidriver command (S21BT113).
+
+Log 121 (kit 112): at 115200, HCI_Reset and Read_Local_Version answered, 0xfc2e (download
+minidriver) answered, and patchram record 0 (0xfc4c, 12 bytes, all sent with CTS asserted)
+got not one byte back in three tries, the third without flow control; UMSTAT showed a CTS
+change during the first. After that first silence, Read_Local_Version is now asked at
+115200, at each rate the 26 MHz UART clock can make (1625000 down to 9600), and at 115200
+again with BT_WAKE (gpp14) low, each answer or the first bytes of noise logged. Then the
+record is tried twice more as in 0238.
+
+diff --git a/bsd/dev/s21_bt.c b/bsd/dev/s21_bt.c
+index 2fa6369..8b60dcf 100644
+--- a/bsd/dev/s21_bt.c
++++ b/bsd/dev/s21_bt.c
+@@ -627,6 +627,60 @@ bt_hci_cmd(uint16_t opcode, const uint8_t *params, uint8_t len, uint8_t *reply,
+  * else" and "answered late" it was. A RAM write is idempotent, so the same record goes again:
+  * after 300 ms, and the last time with CTS flow control off (UMCON 0), as HCI_Reset already does.
+  */
++/*
++ * S21BT113: is the controller still there after 0xfc2e, and at which rate. Log 121 (kit 112): at
++ * 115200 the minidriver command answered, then record 0 (0xfc4c, 12 bytes, all sent, CTS asserted)
++ * got not one byte back, three times. Read_Local_Version (0x1001) is asked at 115200 first, then
++ * at every rate the 26 MHz clock can make, then at 115200 again with BT_WAKE (gpp14) low instead of
++ * high, in case the minidriver sleeps on that line where the ROM did not. Each line says what came
++ * back: the event when one is understood, or the first bytes when only noise is.
++ */
++static void
++bt_probe_minidriver(void)
++{
++	static const uint32_t rates[] = { 115200U, 1625000U, 1000000U, 921600U, 460800U, 230400U,
++	    57600U, 38400U, 19200U, 9600U };
++	uint8_t reply[16];
++
++	for (unsigned w = 0; w < 2; w++) {
++		if (w == 1) {
++			bt_gpio_out(bt_gpp14, 0, 0);
++			bt_msleep(100);
++		}
++		for (unsigned i = 0; i < (w == 0 ? sizeof(rates) / sizeof(rates[0]) : 1U); i++) {
++			char hex[3 * 12 + 1];
++			uint32_t h0, n, k;
++			uint64_t rx0;
++			int st, L = 0;
++
++			bt_uart_baud(rates[i]);
++			bt_msleep(20);
++			(void)bt_uart_drain();
++			bt_ring_tail = bt_ring_head;
++			h0 = bt_ring_head;
++			rx0 = bt_rx_bytes;
++			bzero(reply, sizeof(reply));
++			st = bt_hci_cmd(0x1001, NULL, 0, reply, sizeof(reply), 300);
++			bt_msleep(50);
++			(void)bt_uart_drain();
++			n = bt_ring_head - h0;
++			hex[0] = '\0';
++			for (k = 0; k < n && k < 12; k++) {
++				L += snprintf(hex + L, sizeof(hex) - (size_t)L, " %02x", bt_ring[(h0 + k) % BT_RING_SIZE]);
++			}
++			bt_log("bt: S21BT113 after fc2e, %u baud, BT_WAKE %s: 0x1001 st=%d rx +%llu (%u:%s) uerstat=%02x umstat=%02x",
++			    rates[i], w ? "low" : "high", st, bt_rx_bytes - rx0, n, hex,
++			    bt_rd(UERSTAT) & 0xffU, bt_rd(UMSTAT) & 0xffU);
++			bt_ring_tail = bt_ring_head;
++		}
++	}
++	bt_gpio_out(bt_gpp14, 0, 1);
++	bt_uart_baud(BT_SLOW);
++	bt_msleep(20);
++	(void)bt_uart_drain();
++	bt_ring_tail = bt_ring_head;
++}
++
+ static int
+ bt_patchram_rec(uint32_t rec, uint16_t op, const uint8_t *params, uint8_t len)
+ {
+@@ -657,6 +711,9 @@ bt_patchram_rec(uint32_t rec, uint16_t op, const uint8_t *params, uint8_t len)
+ 			    rec, op, len, attempt + 1, st, bt_tx_bytes - tx0, 4U + len, bt_rx_bytes - rx0, n, hex,
+ 			    bt_rd(UFSTAT), bt_rd(UMSTAT) & 0xffU, bt_rd(UERSTAT) & 0xffU, bt_rd(UMCON));
+ 		}
++		if (attempt == 0 && rec == 0) {
++			bt_probe_minidriver();
++		}
+ 		bt_msleep(300);
+ 		(void)bt_uart_drain();
+ 		bt_ring_tail = bt_ring_head;

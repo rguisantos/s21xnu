@@ -1,0 +1,207 @@
+0240: Bluetooth bring-up again after Wi-Fi settles (S21BT114), and IOSurface use counts.
+
+1) s21_bt.c. Log 122 (kit 113): after 0xfc2e (download minidriver) the controller answered
+   nothing at any rate from 1625000 to 9600 baud, with BT_WAKE high or low; CTS moved once.
+   The BCM4389 is one chip for Wi-Fi and Bluetooth and the Wi-Fi side is brought up (firmware
+   written, its ARM core reset) at about the same time. When the 115200 bring-up fails, it is
+   done again twice, Bluetooth powered down and up each time, 15 s and then 30 s later. Each
+   round says its time since boot and the first patchram record (opcode, length); the rate
+   probe runs only in the first round.
+
+2) SweetSurface.cpp. The use-count traps (0 and 1) counted nothing and every selector this
+   file does not know answered zeros, so a surface was never "in use". A CVPixelBufferPool gives
+   such a buffer to the next decode: CollectionsPoster's HEIC tiles all come out of one surface
+   (75, 144, 271 in log 122) and the clownfish is drawn as a puzzle of tiles in the wrong places
+   (photo, kit 113). The count is kept per surface, across tasks; the first 48 changes are said
+   ("surf use ..."); selector 16 (s_get_surface_use_count where a user client has one) answers
+   it when called with a scalar id and a scalar out; every other unknown selector's shape is said
+   once ("surf sel ...") so the one the library uses can be named.
+
+diff --git a/bsd/dev/s21_bt.c b/bsd/dev/s21_bt.c
+index 8b60dcf..6e9ca85 100644
+--- a/bsd/dev/s21_bt.c
++++ b/bsd/dev/s21_bt.c
+@@ -711,7 +711,9 @@ bt_patchram_rec(uint32_t rec, uint16_t op, const uint8_t *params, uint8_t len)
+ 			    rec, op, len, attempt + 1, st, bt_tx_bytes - tx0, 4U + len, bt_rx_bytes - rx0, n, hex,
+ 			    bt_rd(UFSTAT), bt_rd(UMSTAT) & 0xffU, bt_rd(UERSTAT) & 0xffU, bt_rd(UMCON));
+ 		}
+-		if (attempt == 0 && rec == 0) {
++		static int probed;     /* S21BT114: the rate probe once, not every round */
++		if (attempt == 0 && rec == 0 && !probed) {
++			probed = 1;
+ 			bt_probe_minidriver();
+ 		}
+ 		bt_msleep(300);
+@@ -896,7 +898,13 @@ bt_bringup_once(bool allow_fast)
+ 			}
+ 		}
+ 		if (bt_speed == BT_SLOW) {
+-			bt_log("bt: S21BT111 downloading patchram at %u baud (about 30 s)", BT_SLOW);
++			uint64_t now_ns = 0;
++
++			absolutetime_to_nanoseconds(mach_absolute_time(), &now_ns);
++			bt_log("bt: S21BT111 downloading patchram at %u baud (about 30 s), %llu s since boot; "
++			    "first record %04x len %u", BT_SLOW, now_ns / NSEC_PER_SEC,
++			    bt_hcd_len >= 3 ? ((uint32_t)bt_hcd_buf[0] | ((uint32_t)bt_hcd_buf[1] << 8)) : 0U,
++			    bt_hcd_len >= 3 ? bt_hcd_buf[2] : 0U);
+ 		}
+ 		if ((st = bt_hci_cmd(0xfc2e, NULL, 0, NULL, 0, 1000)) != 0) {
+ 			bt_log("bt: S21BT110 0xfc2e minidriver failed st=%d (baud %u rx=%llu uerstat=%02x)",
+@@ -977,6 +985,22 @@ bt_bringup(void)
+ 		bt_fast = BT_SLOW;
+ 		r = bt_bringup_once(false);
+ 	}
++	/*
++	 * S21BT114: the BCM4389 is one chip for Wi-Fi and Bluetooth, and the Wi-Fi side is brought up
++	 * (firmware written, ARM core reset) at about the same time as this. Log 122 (kit 113): after
++	 * 0xfc2e the controller answered nothing at any rate, with BT_WAKE high or low, and CTS moved
++	 * once -- what a reset of the chip under the download looks like. Two more rounds, each one
++	 * powering Bluetooth down and up again, 15 s and then 30 s later, when Wi-Fi has settled.
++	 */
++	for (int round = 1; r != 0 && round <= 2; round++) {
++		uint64_t ns = 0;
++
++		absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
++		bt_log("bt: S21BT114 round %d failed at %llu s since boot; again in %d s", round,
++		    ns / NSEC_PER_SEC, round == 1 ? 15 : 30);
++		bt_msleep(round == 1 ? 15000U : 30000U);
++		r = bt_bringup_once(false);
++	}
+ 	return r == 0;
+ }
+ 
+diff --git a/iokit/Kernel/arm/SweetSurface.cpp b/iokit/Kernel/arm/SweetSurface.cpp
+index 02a646b..631daae 100644
+--- a/iokit/Kernel/arm/SweetSurface.cpp
++++ b/iokit/Kernel/arm/SweetSurface.cpp
+@@ -465,6 +465,7 @@ public:
+ 	IOExternalTrap *getTargetAndTrapForIndex(IOService **targetP, UInt32 index) APPLE_KEXT_OVERRIDE;
+ 
+ 	IOReturn trapUseCount(void *id, void *category, void *, void *, void *, void *);
++	IOReturn trapUseDown(void *id, void *category, void *, void *, void *, void *);
+ 	IOReturn trapLock(void *id, void *options, void *seedOut, void *, void *, void *);
+ 	IOReturn trapUnlock(void *id, void *options, void *seedOut, void *, void *, void *);
+ 	IOReturn trapRelease(void *id, void *, void *, void *, void *, void *);
+@@ -871,8 +872,38 @@ IOSurfaceRootUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
+ 		 */
+ 		sweet_surf_log_once("sel", selector);
+ 		return kIOReturnUnsupported;
++	case 16:
++		/*
++		 * 0240: s_get_surface_use_count in the user clients that have one (scalar id in, the
++		 * count out). Answered only in that shape; any other shape goes on to the default.
++		 */
++		if (args->scalarInputCount >= 1 && args->scalarOutputCount >= 1 && args->structureInputSize == 0) {
++			SweetSurface *s = sweet_surface_copy((uint32_t)arg0);
++			if (s != NULL) {
++				args->scalarOutput[0] = (uint64_t)(s->useCount > 0 ? s->useCount : 0);
++				args->scalarOutputCount = 1;
++				s->release();
++				sweet_surf_log_once("sel", selector);
++				return kIOReturnSuccess;
++			}
++		}
++		OS_FALLTHROUGH;
+ 	default:
+ 		/* Values, notifications, ownership, timestamps...: accept and ignore. */
++		{
++			/* 0240: and say the shape of each one the first time, where it can be read */
++			static uint64_t said;
++			if (selector < 64 && !(said & (1ULL << selector))) {
++				char name[20] = "?", line[160];
++
++				said |= 1ULL << selector;
++				proc_selfname(name, sizeof(name));
++				snprintf(line, sizeof(line), "surf sel %u by %s: scalars %u in (first 0x%llx) %u out, struct %u in %u out",
++				    selector, name, args->scalarInputCount, (unsigned long long)arg0, args->scalarOutputCount,
++				    args->structureInputSize, args->structureOutputSize);
++				sweet_mali_log_str(line);
++			}
++		}
+ 		for (uint32_t i = 0; i < args->scalarOutputCount; i++) {
+ 			args->scalarOutput[i] = 0;
+ 		}
+@@ -884,11 +915,60 @@ IOSurfaceRootUserClient::externalMethod(uint32_t selector, IOExternalMethodArgum
+ 	}
+ }
+ 
++/*
++ * 0240: use counts. Both traps used to return success and count nothing, and every selector this
++ * file does not know answers zeros, so whatever the library asks about "in use" hears "no". A
++ * CVPixelBufferPool hands a buffer that is not in use to the next decode: CollectionsPoster's HEIC
++ * tiles all come out of one surface (75, 144, 271 in log 122) and the clownfish is drawn as a
++ * puzzle of tiles in the wrong places. The count is now kept per surface across tasks, said for the
++ * first 48 changes, and answered by the get-use-count selector when the library asks for it.
++ */
++static uint32_t sweet_use_logged;
++
++static IOReturn
++sweet_surface_use(uint32_t id, int delta)
++{
++	SweetSurface *s = sweet_surface_copy(id);
++	SInt32 now;
++
++	if (s == NULL) {
++		return kIOReturnNotFound;
++	}
++	if (delta > 0) {
++		now = OSIncrementAtomic(&s->useCount) + 1;
++	} else {
++		now = OSDecrementAtomic(&s->useCount) - 1;
++		if (now < 0) {
++			OSIncrementAtomic(&s->useCount);
++			now = 0;
++		}
++	}
++	if (sweet_use_logged < 48) {
++		char name[20] = "?", line[128];
++
++		sweet_use_logged++;
++		proc_selfname(name, sizeof(name));
++		snprintf(line, sizeof(line), "surf use %s id %u %ux%u %c%c%c%c: %c1 -> %d", name, id, s->width,
++		    s->height, (char)(s->pixelFormat >> 24), (char)(s->pixelFormat >> 16),
++		    (char)(s->pixelFormat >> 8), (char)s->pixelFormat, delta > 0 ? '+' : '-', (int)now);
++		sweet_mali_log_str(line);
++	}
++	s->release();
++	return kIOReturnSuccess;
++}
++
+ IOReturn
+-IOSurfaceRootUserClient::trapUseCount(__unused void *id, __unused void *category,
++IOSurfaceRootUserClient::trapUseCount(void *id, __unused void *category,
+     void *, void *, void *, void *)
+ {
+-	return kIOReturnSuccess;
++	return sweet_surface_use((uint32_t)(uintptr_t)id, +1);
++}
++
++IOReturn
++IOSurfaceRootUserClient::trapUseDown(void *id, __unused void *category,
++    void *, void *, void *, void *)
++{
++	return sweet_surface_use((uint32_t)(uintptr_t)id, -1);
+ }
+ 
+ static IOReturn
+@@ -962,7 +1042,7 @@ IOSurfaceRootUserClient::trapRelease(void *id, void *, void *, void *, void *, v
+ 
+ static IOExternalTrap sweet_surface_traps[] = {
+ 	[kSweetSurfaceTrapIncrementUse]  = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapUseCount },
+-	[kSweetSurfaceTrapDecrementUse]  = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapUseCount },
++	[kSweetSurfaceTrapDecrementUse]  = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapUseDown },
+ 	[kSweetSurfaceTrapLock]          = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapLock },
+ 	[kSweetSurfaceTrapUnlock]        = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapUnlock },
+ 	[kSweetSurfaceTrapRelease]       = { NULL, (IOTrap) & IOSurfaceRootUserClient::trapRelease },
+diff --git a/iokit/Kernel/arm/SweetSurface.h b/iokit/Kernel/arm/SweetSurface.h
+index fbcdfac..4f84973 100644
+--- a/iokit/Kernel/arm/SweetSurface.h
++++ b/iokit/Kernel/arm/SweetSurface.h
+@@ -39,6 +39,7 @@ public:
+ 	IOOptionBits              mapCache;     /* cache mode for user mappings */
+ 	IOBufferMemoryDescriptor *state;        /* shared state page, read-only for users */
+ 	IOMemoryMap              *kernelMap;    /* lazily created for kernel copies */
++	volatile SInt32           useCount;     /* 0240: IOSurfaceIncrement/DecrementUseCount, all tasks */
+ 
+ 	bool init() APPLE_KEXT_OVERRIDE { return OSObject::init(); }
+ 	void free() APPLE_KEXT_OVERRIDE;
