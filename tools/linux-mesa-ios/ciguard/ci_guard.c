@@ -19,6 +19,7 @@
  * may not open it just stays quiet.
  */
 #include <objc/runtime.h>
+#include <objc/message.h>
 #include <stdarg.h>
 #include <stdatomic.h>
 #include <stdio.h>
@@ -725,6 +726,44 @@ static void s21_bluetool_stub_if_needed(void)
 }
 #endif
 
+/*
+ * S21SCR122: the clownfish wallpaper ends in a straight black cut at ~71% of the screen, also in
+ * the gallery thumbnail, so CollectionsPoster lays its image out for a smaller area than the
+ * screen. Write down what UIScreen tells the poster processes (and SpringBoard, to compare):
+ * bounds, nativeBounds, scale and nativeScale, a few seconds after start.
+ */
+typedef struct { double x, y, w, h; } s21_rect;
+
+static void s21_screen_report(void *ctx)
+{
+    (void)ctx;
+    Class cs = objc_getClass("UIScreen");
+    if (!cs) {
+        say("S21POSTER: S21SCR122 %s: no UIScreen", getprogname());
+        return;
+    }
+    id main = ((id (*)(Class, SEL))objc_msgSend)(cs, sel_registerName("mainScreen"));
+    if (!main) {
+        say("S21POSTER: S21SCR122 %s: mainScreen nil", getprogname());
+        return;
+    }
+    s21_rect b = ((s21_rect (*)(id, SEL))objc_msgSend)(main, sel_registerName("bounds"));
+    s21_rect nb = ((s21_rect (*)(id, SEL))objc_msgSend)(main, sel_registerName("nativeBounds"));
+    double sc = ((double (*)(id, SEL))objc_msgSend)(main, sel_registerName("scale"));
+    double nsc = ((double (*)(id, SEL))objc_msgSend)(main, sel_registerName("nativeScale"));
+    say("S21POSTER: S21SCR122 %s bounds %.0fx%.0f native %.0fx%.0f scale %.2f native %.2f",
+        getprogname(), b.w, b.h, nb.w, nb.h, sc, nsc);
+}
+
+static void s21_screen_install(void)
+{
+    const char *n = getprogname();
+    if (strcmp(n, "CollectionsPoster") && strcmp(n, "PosterBoard") && strcmp(n, "SpringBoard"))
+        return;
+    dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC), dispatch_get_main_queue(),
+                     NULL, s21_screen_report);
+}
+
 static void __attribute__((constructor))
 install(void)
 {
@@ -737,6 +776,7 @@ install(void)
 	s21_120hz_unlock();
 	s21_app_trust_install();
 	s21_haptics_install();
+	s21_screen_install();
 #endif
 }
 
