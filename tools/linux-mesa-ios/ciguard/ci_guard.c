@@ -399,7 +399,7 @@ static void s21_fire_haptic(uint64_t dur_ms, uint64_t level_pct)
 static void s21_impact_occurred(id self, SEL cmd)
 {
     if (s21_orig_impact) s21_orig_impact(self, cmd);
-    s21_fire_haptic(15, 75);
+    s21_fire_haptic(25, 90);
 }
 
 static void s21_impact_intensity(id self, SEL cmd, double intensity)
@@ -409,38 +409,38 @@ static void s21_impact_intensity(id self, SEL cmd, double intensity)
         uint64_t pct = (uint64_t)(intensity * 100.0);
         if (pct < 25) pct = 25;
         if (pct > 100) pct = 100;
-        s21_fire_haptic(15, pct);
+        s21_fire_haptic(25, pct < 60 ? 60 : pct);
     }
 }
 
 static void s21_selection_changed(id self, SEL cmd)
 {
     if (s21_orig_selection) s21_orig_selection(self, cmd);
-    s21_fire_haptic(10, 45);
+    s21_fire_haptic(15, 70);
 }
 
 static void s21_notif_occurred(id self, SEL cmd, long type)
 {
     if (s21_orig_notif) s21_orig_notif(self, cmd, type);
-    s21_fire_haptic(22, 90);
+    s21_fire_haptic(35, 100);
 }
 
 static void s21_taptic_actuate(id self, SEL cmd, int feedback)
 {
     if (s21_orig_taptic) s21_orig_taptic(self, cmd, feedback);
-    s21_fire_haptic(14, 65);
+    s21_fire_haptic(25, 90);
 }
 
 static void s21_btn_start(id self, SEL cmd)
 {
     if (s21_orig_btn_start) s21_orig_btn_start(self, cmd);
-    s21_fire_haptic(10, 50);
+    s21_fire_haptic(15, 70);
 }
 
 static void s21_btn_end(id self, SEL cmd)
 {
     if (s21_orig_btn_end) s21_orig_btn_end(self, cmd);
-    s21_fire_haptic(12, 60);
+    s21_fire_haptic(15, 70);
 }
 
 /*
@@ -456,7 +456,24 @@ static void (*s21_orig_play_at)(id, SEL, id, s21_point);
 static void s21_play_at(id self, SEL cmd, id feedback, s21_point where)
 {
     if (s21_orig_play_at) s21_orig_play_at(self, cmd, feedback, where);
-    s21_fire_haptic(12, 60);
+    s21_fire_haptic(20, 80);
+}
+
+/*
+ * S21HAP121: log 129 had one pulse in a whole session (Settings, a public impactOccurred). UIKit
+ * asks UIDevice how much feedback this phone supports before its own generators play anything;
+ * this one has no Taptic Engine as far as iOS can tell, so the answer is none and the switches,
+ * long presses and Control Center never reach a generator. Answer 2 (full feedback), so they do.
+ */
+static long (*s21_orig_support)(id, SEL);
+static _Atomic int s21_support_told;
+
+static long s21_feedback_support(id self, SEL cmd)
+{
+    long was = s21_orig_support ? s21_orig_support(self, cmd) : -1;
+    if (atomic_exchange(&s21_support_told, 1) == 0)
+        say("haptic: S21HAP121 %s _feedbackSupportLevel %ld -> 2", getprogname(), was);
+    return 2;
 }
 
 static void s21_haptics_list(const char *cls)
@@ -473,7 +490,7 @@ static void s21_haptics_list(const char *cls)
     line[0] = 0;
     for (unsigned i = 0; ms && i < n; i++) {
         const char *name = sel_getName(method_getName(ms[i]));
-        if (strncmp(name, "_play", 5) && strncmp(name, "play", 4) && strncmp(name, "_internal_play", 14))
+        if (strncmp(name, "_play", 5) && strncmp(name, "play", 4) && !strstr(name, "eedback") && !strstr(name, "aptic"))
             continue;
         size_t len = strlen(name);
         if (used + len + 2 > 100) {
@@ -503,7 +520,20 @@ static void s21_haptics_install(void)
                 method_getTypeEncoding(m0) ? method_getTypeEncoding(m0) : "?");
         }
     }
+    Class cd = objc_getClass("UIDevice");
+    if (cd) {
+        Method m9 = class_getInstanceMethod(cd, sel_registerName("_feedbackSupportLevel"));
+        const char *ty = m9 ? method_getTypeEncoding(m9) : NULL;
+        if (m9 && ty && ty[0] == 'q') {
+            s21_orig_support = (long (*)(id, SEL))method_getImplementation(m9);
+            poster_replace(cd, m9, (IMP)s21_feedback_support);
+            ok++;
+        } else if (!strcmp(getprogname(), "SpringBoard")) {
+            say("haptic: S21HAP121 UIDevice _feedbackSupportLevel %s", m9 ? (ty ? ty : "?") : "absent");
+        }
+    }
     if (!strcmp(getprogname(), "SpringBoard") || !strcmp(getprogname(), "Preferences")) {
+        s21_haptics_list("UIDevice");
         s21_haptics_list("UIFeedbackGenerator");
         s21_haptics_list("_UIFeedbackEngine");
         s21_haptics_list("_UIFeedbackCoreHapticsEngine");
@@ -566,7 +596,7 @@ static void s21_haptics_install(void)
         }
     }
     if (strcmp(getprogname(), "SpringBoard") == 0) {
-        say("haptic: S21HAP120 SpringBoard UIKit haptics wired hooks=%d/8", ok);
+        say("haptic: S21HAP120 SpringBoard UIKit haptics wired hooks=%d/9", ok);
     }
 }
 
