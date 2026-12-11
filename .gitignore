@@ -8,3 +8,10 @@ shim/out/
 xnu/out/
 xnu/out-*/
 __pycache__/
+# App Store module assets (never commit)
+hwid.hex
+apple-assets-v2/
+CoreFP
+CoreFP.icxs
+CommerceCore
+CommerceKit
