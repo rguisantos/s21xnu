@@ -62,7 +62,7 @@ jobs:
           grep -q "pub fn open_file" "$S/xar.rs"
           grep -q "PayloadSeek::new" "$S/assets.rs"
           grep -q "pub fn oneios() -> Config" "$S/signer.rs"
-      - env: { SAPD_SRC: "${{ github.workspace }}/oneios/tools/sapd" }
+      - env: { SAPD_SRC: "${{ github.workspace }}/oneios" }
         run: python3 tools/patch-hwid.py && python3 tools/patch-seek.py
       - run: |
           mkdir -p out/unicorn-src out/unicorn/ios-build out/unicorn/ios-bin
