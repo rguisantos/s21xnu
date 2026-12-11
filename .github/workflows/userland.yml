@@ -2,6 +2,9 @@ name: userland
 on:
   push: { paths: ['store/**','tools/**','.github/workflows/userland.yml'] }
   workflow_dispatch:
+concurrency:
+  group: userland-${{ github.ref }}
+  cancel-in-progress: true
 env:
   ONEIOS_REPO: https://github.com/akshaynexus/OneiOS.git
   ONEIOS_SHA: db6f53a2b25aa56e9be4c324885f64a3c51335ec
