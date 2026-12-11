@@ -19,7 +19,7 @@ permissions:
 jobs:
   mesa:
     name: mesa libs (Kit 83/85 tree + function-40 census)
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -63,7 +63,7 @@ jobs:
 
   metal:
     name: metal stack (Kit 83/85 tree + S21SHR86 + S21DRAW86)
-    runs-on: macos-14
+    runs-on: macos-15
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
