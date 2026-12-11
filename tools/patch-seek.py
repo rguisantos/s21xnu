@@ -32,15 +32,19 @@ new_x = old_x + (
 patch(p_xar, old_x, new_x, "pub fn open_file_at")
 
 p_ass = os.path.join(src, "tools/sapd/src/assets.rs")
+# Actual file has: first line at col 0, blank line, then 2 comment lines indented by 4 spaces
 old_a = (
-    '    let mut raw = xar.open_file(&payload).context("open update payload")?;\n\n'
+    'let mut raw = xar.open_file(&payload).context("open update payload")?;\n\n'
     '    // The filesystem stream starts mid-payload; the reference prepends the\n'
+    '    // bzip2 magic that the stream at that offset lacks.\n'
     '    let mut seeker = PayloadSeek::new(&mut raw);\n'
     '    seeker.skip(PAYLOAD_BZ_OFFSET)?;'
 )
+# Replacement: use open_file_at, keep same indentation style (first line col 0)
 new_a = (
-    '    let mut raw = xar.open_file_at(&payload, PAYLOAD_BZ_OFFSET).context("open update payload")?;\n\n'
+    'let mut raw = xar.open_file_at(&payload, PAYLOAD_BZ_OFFSET).context("open update payload")?;\n\n'
     '    // The filesystem stream starts mid-payload; the reference prepends the\n'
+    '    // bzip2 magic that the stream at that offset lacks.\n'
     '    let seeker = PayloadSeek::new(&mut raw);'
 )
 patch(p_ass, old_a, new_a, "open_file_at")
