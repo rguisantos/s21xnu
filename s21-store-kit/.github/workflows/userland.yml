@@ -8,16 +8,8 @@ env:
   UNICORN_VERSION: 2.1.4
   UNICORN_SHA256: ea8863f095a0136388694e5a6063afd9bb7650e30243dd6251af59c5ce5601f4
 jobs:
-  build-userland:
-    runs-on: macos-14
-    steps:
-      - uses: actions/checkout@v4
-      - run: echo "SDK=$(xcrun --sdk iphoneos --show-sdk-path)" >> $GITHUB_ENV
-      - uses: actions/upload-artifact@v4
-        with: { name: userland, path: out/ }
   build-store-mescal:
     runs-on: macos-14
-    needs: [build-userland]
     steps:
       - uses: actions/checkout@v4
       - run: |
@@ -45,7 +37,6 @@ jobs:
         with: { name: store-mescal, path: out/store/ }
   build-sapd-ios:
     runs-on: macos-14
-    needs: [build-userland]
     steps:
       - uses: actions/checkout@v4
       - run: |
@@ -108,12 +99,12 @@ jobs:
     needs: [build-store-mescal, build-sapd-ios]
     steps:
       - uses: actions/download-artifact@v4
-        with: { name: store-mescal, path: bundle/store }
+        with: { name: store-mescal, path: bundle/ }
       - uses: actions/download-artifact@v4
-        with: { name: sapd-ios,     path: bundle/store }
+        with: { name: sapd-ios,     path: bundle/ }
       - run: |
           mkdir -p bundle/boot bundle/tools
-          cp store/org.s21xnu.sapd.plist bundle/boot/
+          cp boot/org.s21xnu.sapd.plist bundle/boot/
           cp tools/patch-*.py bundle/tools/
       - uses: actions/upload-artifact@v4
         with: { name: s21xnu-store-kit, path: bundle/ }
