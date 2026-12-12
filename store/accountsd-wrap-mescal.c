@@ -10,6 +10,7 @@
  *   - prepend_dyld() instead of setenv(overwrite=1).
  *   - If libmescal.dylib is missing, DYLD_INSERT_LIBRARIES is left untouched.
  */
+#include <errno.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>

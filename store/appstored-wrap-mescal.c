@@ -4,6 +4,7 @@
  * Stock moved to appstored.real; this wrapper execs the .real after injecting
  * libmescal.dylib. Same prepend semantics as accountsd-wrap-mescal.
  */
+#include <errno.h>
 #include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
