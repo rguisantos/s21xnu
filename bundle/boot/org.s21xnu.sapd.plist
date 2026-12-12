@@ -1,0 +1,34 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN"
+  "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>Label</key><string>org.s21xnu.sapd</string>
+    <key>ProgramArguments</key>
+    <array>
+        <string>/var/local/sapd/sapd-ios</string>
+        <string>serve</string>
+    </array>
+    <key>EnvironmentVariables</key>
+    <dict>
+        <key>SAPD_HOME</key>          <string>/var/local/sapd/sapd-home</string>
+        <key>HOME</key>               <string>/var/local/sapd</string>
+        <key>TMPDIR</key>             <string>/var/local/scratch/sapd/</string>
+        <key>SAP_HARDWARE_ID_FILE</key><string>/var/local/sapd/hwid.hex</string>
+    </dict>
+    <key>RunAtLoad</key><true/>
+    <key>KeepAlive</key>
+    <dict><key>SuccessfulExit</key><false/></dict>
+    <key>ThrottleInterval</key><integer>10</integer>
+    <key>ExitTimeOut</key><integer>20</integer>
+    <key>UserName</key><string>root</string>
+    <key>GroupName</key><string>wheel</string>
+    <key>ProcessType</key><string>Background</string>
+    <key>LowPriorityIO</key><true/>
+    <key>Nice</key><integer>5</integer>
+    <key>JetsamProperties</key>
+    <dict><key>JetsamMemoryLimit</key><integer>256</integer></dict>
+    <key>StandardOutPath</key>  <string>/var/local/scratch/sapd.out.log</string>
+    <key>StandardErrorPath</key><string>/var/local/scratch/sapd.err.log</string>
+</dict>
+</plist>
