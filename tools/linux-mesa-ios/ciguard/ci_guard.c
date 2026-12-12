@@ -726,6 +726,7 @@ static void s21_bluetool_stub_if_needed(void)
 }
 #endif
 
+#ifndef S21CI_HOST
 /*
  * S21SCR122: the clownfish wallpaper ends in a straight black cut at ~71% of the screen, also in
  * the gallery thumbnail, so CollectionsPoster lays its image out for a smaller area than the
@@ -763,6 +764,8 @@ static void s21_screen_install(void)
     dispatch_after_f(dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC), dispatch_get_main_queue(),
                      NULL, s21_screen_report);
 }
+
+#endif
 
 static void __attribute__((constructor))
 install(void)
