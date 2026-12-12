@@ -740,19 +740,19 @@ static void s21_screen_report(void *ctx)
     (void)ctx;
     Class cs = objc_getClass("UIScreen");
     if (!cs) {
-        say("S21POSTER: S21SCR122 %s: no UIScreen", getprogname());
+        say("haptic: S21SCR123 %s: no UIScreen", getprogname());
         return;
     }
     id main = ((id (*)(Class, SEL))objc_msgSend)(cs, sel_registerName("mainScreen"));
     if (!main) {
-        say("S21POSTER: S21SCR122 %s: mainScreen nil", getprogname());
+        say("haptic: S21SCR123 %s: mainScreen nil", getprogname());
         return;
     }
     s21_rect b = ((s21_rect (*)(id, SEL))objc_msgSend)(main, sel_registerName("bounds"));
     s21_rect nb = ((s21_rect (*)(id, SEL))objc_msgSend)(main, sel_registerName("nativeBounds"));
     double sc = ((double (*)(id, SEL))objc_msgSend)(main, sel_registerName("scale"));
     double nsc = ((double (*)(id, SEL))objc_msgSend)(main, sel_registerName("nativeScale"));
-    say("S21POSTER: S21SCR122 %s bounds %.0fx%.0f native %.0fx%.0f scale %.2f native %.2f",
+    say("haptic: S21SCR123 %s bounds %.0fx%.0f native %.0fx%.0f scale %.2f native %.2f",
         getprogname(), b.w, b.h, nb.w, nb.h, sc, nsc);
 }
 

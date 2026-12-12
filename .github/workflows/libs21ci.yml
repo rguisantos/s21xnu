@@ -31,7 +31,7 @@ jobs:
              -framework IOKit -framework CoreFoundation -lobjc -Wl,-undefined,error -o out/libs21ci.dylib
           codesign -f -s - out/libs21ci.dylib
           test "$(xcrun lipo out/libs21ci.dylib -archs)" = arm64
-          strings out/libs21ci.dylib | grep -F S21HAP122
+          strings out/libs21ci.dylib | grep -F S21SCR123
           shasum -a 256 out/libs21ci.dylib
       - uses: actions/upload-artifact@v4
         with:
