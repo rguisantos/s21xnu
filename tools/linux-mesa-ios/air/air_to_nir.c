@@ -3969,6 +3969,139 @@ materialise_globals(struct air_ctx *c)
    }
 }
 
+/*
+ * S21AIR119: a program-scope variable with an initializer -- a `constant float4 palette[]`
+ * table, say -- lives in scratch (plan_globals), and nothing wrote its initializer there: its
+ * loads read whatever the scratch held, zero on the Mali. Pride's particles carry a 1-component
+ * colour index through a flat varying and its ribbons a colour the vertex stage computes, and
+ * both came out black with every buffer and varying in place (logs 121-126), which is what a
+ * colour table read as zero draws. The initializer's bytes are laid out as the module's data
+ * layout says and stored at the top of the entry point, before the static initializers run.
+ */
+#define S21_INIT_MAX_BYTES 16384u
+
+static bool
+s21_init_bytes(struct air_ctx *c, const struct air_type *t, const struct air_value *v,
+               uint8_t *buf, uint64_t off, uint64_t size)
+{
+   if (!v || v->kind != AIR_VALUE_CONSTANT)
+      return false;
+   const struct air_constant *k = (const struct air_constant *)v;
+   switch (k->ckind) {
+   case AIR_CONST_NULL:
+   case AIR_CONST_UNDEF:
+   case AIR_CONST_POISON:
+      return true;   /* the buffer starts zeroed */
+   case AIR_CONST_INT:
+   case AIR_CONST_FLOAT: {
+      unsigned bytes = MAX2(1u, DIV_ROUND_UP(air_type_bit_size(t), 8));
+      if (bytes > 8 || off + bytes > size)
+         return false;
+      for (unsigned i = 0; i < bytes; i++)
+         buf[off + i] = (uint8_t)(k->u >> (8 * i));
+      return true;
+   }
+   case AIR_CONST_DATA: {
+      if (!t->elem)
+         return false;
+      unsigned bytes = MAX2(1u, DIV_ROUND_UP(air_type_bit_size(t->elem), 8));
+      uint64_t stride = t->kind == AIR_TYPE_ARRAY ? air_type_alloc_size(c->m, t->elem) : bytes;
+      for (unsigned e = 0; e < k->num_elems; e++) {
+         uint64_t o = off + e * stride;
+         if (bytes > 8 || o + bytes > size)
+            return false;
+         for (unsigned i = 0; i < bytes; i++)
+            buf[o + i] = (uint8_t)(k->data[e] >> (8 * i));
+      }
+      return true;
+   }
+   case AIR_CONST_AGGREGATE:
+      for (unsigned e = 0; e < k->num_elems; e++) {
+         const struct air_type *et;
+         uint64_t o;
+         if (t->kind == AIR_TYPE_STRUCT) {
+            if (e >= t->num_members)
+               return false;
+            et = t->members[e];
+            o = off + air_struct_member_offset(c->m, t, e);
+         } else if (t->kind == AIR_TYPE_ARRAY) {
+            et = t->elem;
+            o = off + e * air_type_alloc_size(c->m, et);
+         } else if (t->kind == AIR_TYPE_VECTOR) {
+            et = t->elem;
+            o = off + e * MAX2(1u, DIV_ROUND_UP(air_type_bit_size(et), 8));
+         } else {
+            return false;
+         }
+         if (!s21_init_bytes(c, et, k->elems[e], buf, o, size))
+            return false;
+      }
+      return true;
+   default:
+      return false;   /* a constant expression (an address): not data this can lay out */
+   }
+}
+
+static void
+seed_global_initializers(struct air_ctx *c)
+{
+   for (unsigned i = 0; i < c->m->num_globals; i++) {
+      const struct air_global_plan *pl = &c->global_plan[i];
+      const struct air_global *g = c->m->globals[i];
+      if (pl->skip || pl->class != AIR_PTR_SCRATCH || !pl->has_offset || !g->init ||
+          g->init->kind != AIR_VALUE_CONSTANT)
+         continue;
+      const struct air_constant *k = (const struct air_constant *)g->init;
+      if (k->ckind == AIR_CONST_UNDEF || k->ckind == AIR_CONST_POISON)
+         continue;
+      const char *name = g->base.name ? g->base.name : "?";
+      uint64_t size = air_type_alloc_size(c->m, g->value_type);
+      if (!size)
+         continue;
+      if (size > S21_INIT_MAX_BYTES) {
+         air_note(c, "S21AIR119 init %.40s %u bytes: too large, left unseeded", name,
+                  (unsigned)size);
+         continue;
+      }
+      uint8_t *buf = rzalloc_array(c->mem_ctx, uint8_t, ALIGN_POT(size, 4));
+      if (!s21_init_bytes(c, g->value_type, g->init, buf, 0, size)) {
+         air_note(c, "S21AIR119 init %.40s %u bytes: initializer not laid out", name,
+                  (unsigned)size);
+         continue;
+      }
+      /* words when the variable's offset allows it, bytes otherwise */
+      bool words = (pl->offset % 4) == 0;
+      uint64_t n = words ? ALIGN_POT(size, 4) : size;
+      for (uint64_t o = 0; o < n; ) {
+         if (words) {
+            unsigned comps = ((pl->offset + o) % 16 == 0 && o + 16 <= n) ? 4 : 1;
+            nir_def *w[4];
+            for (unsigned j = 0; j < comps; j++) {
+               uint32_t x;
+               memcpy(&x, buf + o + 4 * j, 4);
+               w[j] = nir_imm_int(&c->b, (int)x);
+            }
+            nir_store_scratch(&c->b, nir_vec(&c->b, w, comps),
+                              nir_imm_int(&c->b, (int)(pl->offset + o)),
+                              .align_mul = comps == 4 ? 16 : 4,
+                              .write_mask = BITFIELD_MASK(comps));
+            o += 4 * comps;
+         } else {
+            nir_store_scratch(&c->b, nir_imm_intN_t(&c->b, buf[o], 8),
+                              nir_imm_int(&c->b, (int)(pl->offset + o)),
+                              .align_mul = 1, .write_mask = 1);
+            o += 1;
+         }
+      }
+      uint32_t w0 = 0, w1 = 0;
+      memcpy(&w0, buf, MIN2(size, 4));
+      if (size > 4)
+         memcpy(&w1, buf + 4, MIN2(size - 4, 4));
+      air_note(c, "S21AIR119 init %.40s %u bytes at %u: %08x %08x", name, (unsigned)size,
+               pl->offset, w0, w1);
+   }
+}
+
 /* The functions of @llvm.global_ctors, inlined at the top of the entry point:
  * this is where a function constant turns into the program-scope variable the
  * body reads (AV1SW computes kPixelShift from kBitDepth that way).
@@ -4185,6 +4318,8 @@ air_to_nir(void *mem_ctx, const void *bitcode, size_t size, const char *entry_po
    }
    if (!c.error[0])
       materialise_globals(&c);
+   if (!c.error[0])
+      seed_global_initializers(&c);   /* S21AIR119 */
    if (!c.error[0])
       run_static_initializers(&c);
 

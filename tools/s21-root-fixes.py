@@ -157,6 +157,36 @@ def main(root):
         except PermissionError:
             pass
         print('safari: fraudulent website warning off')
+    staged_apps(root)
+
+
+def staged_apps(root):
+    """Removable Apple apps (Calculator, Weather, Maps, Files, ...) ship in /private/var/staged_system_apps and
+    DataMigration installs them on the first boot after a restore. sweet-root-tweaks.py sets LastSystemVersion so
+    DataMigration never runs here, and kit 118's /Applications listing (log 126, 143 entries) has none of them. They
+    go to /Applications instead, where LaunchServices registers system apps when it builds its database.
+    S21_STAGED_APPS=0 leaves them where they are."""
+    if os.environ.get('S21_STAGED_APPS') == '0':
+        print('staged apps: left in place (S21_STAGED_APPS=0)')
+        return
+    import shutil
+    src = os.path.join(root, 'private/var/staged_system_apps')
+    dst = os.path.join(root, 'Applications')
+    if not os.path.isdir(src) or not os.path.isdir(dst):
+        print('staged apps: none (%s)' % ('no staged_system_apps' if not os.path.isdir(src) else 'no /Applications'))
+        return
+    moved, kept = [], []
+    for name in sorted(os.listdir(src)):
+        if not name.endswith('.app'):
+            continue
+        if os.path.exists(os.path.join(dst, name)):
+            kept.append(name)
+            continue
+        shutil.move(os.path.join(src, name), os.path.join(dst, name))
+        moved.append(name[:-4])
+    print('staged apps moved to /Applications (%d):' % len(moved), ' '.join(moved) or '-')
+    if kept:
+        print('staged apps already in /Applications:', ' '.join(kept))
 
 
 if __name__ == '__main__':

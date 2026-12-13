@@ -1,5 +1,17 @@
 # iOS 16 on sweet (Redmi Note 10 Pro, SM7150) & Galaxy S21 Ultra (p3s, Exynos 2100) - working notes
 
+## Kits 109–121 / logs 117–129 (2026-12-09 to 2026-12-11, branch claude/kit111, PR #11)
+- Hardware-confirmed (SM-G998B):
+  - Clownfish (CollectionsPoster) no longer a tile puzzle since Kit 115: `0241` writes the IOSurface use count at +0x18 of the shared state page, where iOS 16.7 `IOSurfaceClientIsInUse` reads it (log 124, photos).
+  - Pride wallpapers have colour since Kit 119 (user, 2026-12-11): `air_to_nir.c` never stored a program-scope variable's initializer in its scratch slot, so constant colour tables read as zero; `S21AIR119` lays the initializer out per the data layout and stores it at the top of the entry point.
+  - Removable Apple apps (Calculator, Weather, Maps, Files and 28 more) are in `/Applications` (log 127: 175 entries, was 143). They live in `/private/var/staged_system_apps` and only DataMigration installs them, which never runs here (`sweet-root-tweaks.py` presets LastSystemVersion). `tools/s21-root-fixes.py` (d489d77) moves them; root rebuilt by S21-baremetal `ios-root.yml` on branch `claude/raiz-apps` (run 48689818412, image sha256 bae326c5…) and written with `ios_root_write.py` (verified readback). That root resets the iOS settings.
+- Open:
+  - Clownfish black band: straight cut at ~71% of the screen height, also in the gallery thumbnail, so it comes from the poster's own layout, not the compositor. The image (1380x1812) is drawn too small and cropped at the right. Kit 121 traces the draws on a left-edge strip (`gltrace_at=90 gltrace_frames=30 gltrace_place=4,1760,24,1900`).
+  - Haptics: log 129 shows one pulse in a whole session (public impactOccurred, 15 ms, not felt). Kit 121 (`S21HAP121`) answers `-[UIDevice _feedbackSupportLevel]` with 2, hooks `UIFeedbackGenerator _playFeedback:atLocation:` (`S21HAP120`), lengthens pulses, and `0245` keeps the `user: haptic:` lines. Not confirmed on the phone yet.
+  - Bluetooth BCM4389: ROM and 0xfc2e (minidriver) answer; the first 0xfc4c patchram record never does, at any baud or BT_WAKE level, in every retry round (`0237`–`0240`).
+- CI (2026-12-11): Homebrew no longer has bottles for `macos-15-intel`, so `brew install` compiled cmake/llvm/go from source and the tool steps hung. `xnu.yml` and `kit86-userland.yml` now run on `macos-15` (arm64; jobs can wait for capacity), with no brew auto-update and a 25 min step limit. `libs21ci.yml` builds libs21ci alone on the Intel runners (no Homebrew).
+- Codex review on PR #11 failed on eb63683 (usage limit) and has not run on later heads; AGENTS.md requires it before merge.
+
 ## Kit 108 (2026-12-09, pending device test)
 - Targets the 4 remaining issues observed in `xnu-log-116.txt` (Kit 107):
   1. `libs21ci.dylib` (`S21PBD108`, `tools/linux-mesa-ios/ciguard/ci_guard.c`): strips `kCARendererMetalCommandQueue = nil` inside `PosterBoard`'s dictionary builder so `PosterBoard` stops aborting with `NSInvalidArgumentException` (`sig 6`) and stops `runningboardd` from terminating poster extensions (`CollectionsPoster`, `PridePoster`, `AegirPoster`) with `sig 15`.

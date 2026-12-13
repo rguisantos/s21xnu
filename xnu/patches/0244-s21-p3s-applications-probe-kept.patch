@@ -1,0 +1,55 @@
+0244: the /Applications listing (S21APPS117) in the kept log.
+
+Log 125 (kit 117) has no "apps:" line: the probe runs about 8 s after boot and the 128 KiB log
+ring had lost those lines by the time the log was saved. Only lines starting "S21POSTER:",
+"bt:", "haptic:" and "s21 halt:" are also kept apart (0234); the listing now starts "bt: apps".
+
+diff --git a/bsd/dev/s21_bt.c b/bsd/dev/s21_bt.c
+index b9e2129..dcd4f9e 100644
+--- a/bsd/dev/s21_bt.c
++++ b/bsd/dev/s21_bt.c
+@@ -1198,6 +1198,8 @@ bt_getopt(__unused kern_ctl_ref ref, __unused u_int32_t unit, __unused void *uni
+  * apps; Calculator, Files, Maps, Weather and Camera are not there, and the root is built from
+  * the whole iPhone X 16.7.16 IPSW with nothing removed. Each name with ".app" cut, a few to a
+  * line, then the count: if they are here, they are installed and only not shown.
++ * 0244: "bt: " first, so the lines land in the kept area with the other Bluetooth lines; the
++ * 128 KiB ring had already lost them by the end of log 125.
+  */
+ static void
+ s21_apps_probe(void)
+@@ -1210,7 +1212,7 @@ s21_apps_probe(void)
+ 
+ 	err = vnode_lookup("/Applications", 0, &vp, ctx);
+ 	if (err != 0) {
+-		bt_log("apps: S21APPS117 /Applications lookup err=%d", err);
++		bt_log("bt: apps S21APPS117 /Applications lookup err=%d", err);
+ 		return;
+ 	}
+ 	buf = kalloc_data(8192, Z_WAITOK);
+@@ -1218,7 +1220,7 @@ s21_apps_probe(void)
+ 		vnode_put(vp);
+ 		return;
+ 	}
+-	L = snprintf(line, sizeof(line), "apps: S21APPS117");
++	L = snprintf(line, sizeof(line), "bt: apps S21APPS117");
+ 	for (int pass = 0; pass < 64 && !eof; pass++) {
+ 		uio_t uio = uio_create(1, off, UIO_SYSSPACE, UIO_READ);
+ 		if (uio == NULL) {
+@@ -1248,7 +1250,7 @@ s21_apps_probe(void)
+ 				}
+ 				if (L + (int)strlen(name) + 2 > (int)sizeof(line) - 8) {
+ 					bt_log("%s", line);
+-					L = snprintf(line, sizeof(line), "apps: S21APPS117 +");
++					L = snprintf(line, sizeof(line), "bt: apps S21APPS117 +");
+ 				}
+ 				L += snprintf(line + L, sizeof(line) - (size_t)L, " %s", name);
+ 				total++;
+@@ -1257,7 +1259,7 @@ s21_apps_probe(void)
+ 		}
+ 	}
+ 	bt_log("%s", line);
+-	bt_log("apps: S21APPS117 %d entries in /Applications (readdir err=%d)", total, err);
++	bt_log("bt: apps S21APPS117 %d entries in /Applications (readdir err=%d)", total, err);
+ 	kfree_data(buf, 8192);
+ 	vnode_put(vp);
+ }

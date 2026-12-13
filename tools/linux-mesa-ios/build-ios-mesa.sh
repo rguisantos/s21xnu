@@ -95,7 +95,7 @@ codesign -f -s - "$SHIM"
 # which includes our fake <xf86drm.h>. Only the host-test IOKit backend is needed.
 NATIVE_SHIM="$WORK_DIR/native-shim"
 mkdir -p "$NATIVE_SHIM"
-xcrun -sdk macosx clang -arch x86_64 -dynamiclib -DS21_HOST_TEST \
+xcrun -sdk macosx clang -arch "$(uname -m)" -dynamiclib -DS21_HOST_TEST \
    -I"$HERE/shim" -I"$HERE/include" -I"$MESA/include" \
    "$HERE/shim/s21_drm.c" "$HERE/shim/s21_iokit_host.c" -pthread \
    -o "$NATIVE_SHIM/libs21drm.dylib"
@@ -252,7 +252,7 @@ xcrun -sdk macosx clang -O2 -Wall -Werror -dynamiclib "$CIG/fake_ci.m" -lobjc -o
 xcrun -sdk macosx clang -O2 -Wall -Werror "$CIG/host_test.c" -lobjc -o "$CIG_HOST/host_test"
 "$CIG_HOST/host_test" "$CIG_HOST/libs21ci.dylib" "$CIG_HOST/libfakeci.dylib"
 xcrun clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min="$IOS_MIN" \
-   -O2 -Wall -Werror -dynamiclib "$CIG/ci_guard.c" -install_name /usr/bin/libs21ci.dylib \
+   -O2 -Wall -Werror -fblocks -dynamiclib "$CIG/ci_guard.c" -install_name /usr/bin/libs21ci.dylib \
    -framework IOKit -framework CoreFoundation -lobjc -Wl,-undefined,error -o "$OUT_DIR/libs21ci.dylib"
 codesign -f -s - "$OUT_DIR/libs21ci.dylib"
 

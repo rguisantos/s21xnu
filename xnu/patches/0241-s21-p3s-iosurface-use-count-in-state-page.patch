@@ -1,0 +1,37 @@
+0241: the IOSurface use count where IOSurface.framework reads it.
+
+0240 kept the count per surface and answered selector 16, but iOS 16.7's
+IOSurfaceClientIsInUse reads a u64 at +0x18 of the surface's shared state page, which is
+mapped read-only into every task (found by the ios-topaz port, note 0099, and used by
+wardevsa/ios-a5xelte patch 0097 to hold framebuffer surfaces). The use-count traps now write
+the count there too, so a CVPixelBufferPool sees a decoded HEIC tile as in use until its
+client lets it go.
+
+diff --git a/iokit/Kernel/arm/SweetSurface.cpp b/iokit/Kernel/arm/SweetSurface.cpp
+index 631daae..cfba9f7 100644
+--- a/iokit/Kernel/arm/SweetSurface.cpp
++++ b/iokit/Kernel/arm/SweetSurface.cpp
+@@ -66,6 +66,7 @@ enum {
+ #define SWEET_SURFACE_ROW_ALIGN         64
+ #define SWEET_SURFACE_TIMESTAMPS        0x800   /* offset in the state page */
+ #define SWEET_SURFACE_STATE_SEED        0xc     /* u32 in the state page */
++#define SWEET_SURFACE_STATE_USE         0x18    /* 0241: u64 use count read by IOSurfaceClientIsInUse */
+ #define kIOSurfaceLockReadOnly          0x1
+ 
+ static IOLock       *sweet_surface_lock;
+@@ -943,6 +944,15 @@ sweet_surface_use(uint32_t id, int delta)
+ 			now = 0;
+ 		}
+ 	}
++	/*
++	 * 0241: where the library looks. IOSurfaceClientIsInUse (iOS 16.7 IOSurface.framework) reads
++	 * a u64 use count at +0x18 of the surface's shared state page (found by ios-topaz 0099, used by
++	 * wardevsa/ios-a5xelte 0097 for the framebuffer's holds). The page is read-only to users, so
++	 * the count only gets there from here.
++	 */
++	if (s->state != NULL) {
++		*(volatile uint64_t *)((uint8_t *)s->state->getBytesNoCopy() + SWEET_SURFACE_STATE_USE) = (uint64_t)now;
++	}
+ 	if (sweet_use_logged < 48) {
+ 		char name[20] = "?", line[128];
+ 
