@@ -102,6 +102,7 @@ def main():
     sh('mkdir -p /data/local/tmp/xbin')
     adb('push', w / 'su', '/data/local/tmp/xbin/su')
     adb('push', w / 'kit-teste.zip', '/sdcard/Download/kit-teste.zip')
+    print(sh('content call --uri content://media --method scan_file --arg /sdcard/Download/kit-teste.zip', ok=False))
     sh('chmod -R 777 %s; chmod 755 /data/local/tmp/xbin /data/local/tmp/xbin/su; '
        'mount -o bind /data/local/tmp/xbin /system/xbin' % SIM)
     print(sh('getenforce; ls -lZd /system/xbin /system/xbin/su; readlink /proc/self/ns/mnt /proc/1/ns/mnt /proc/$(pidof zygote64)/ns/mnt; grep xbin /proc/self/mountinfo'))
@@ -124,8 +125,16 @@ def main():
         if 'Kit de teste' in seen:
             break
         if 'kit-teste.zip' in seen:
-            tap('kit-teste')
-            print('touch', i, sh('dumpsys window | grep -E "mCurrentFocus|mObscuring"').strip())
+            if i % 3 == 0:
+                tap('kit-teste')
+            elif i % 3 == 1:                       # the card's icon, above its name
+                n = [n for n in nodes() if n.get('text') == 'kit-teste.zip']
+                if n:
+                    x0, y0, x1, _ = map(int, re.findall(r'\d+', n[0].get('bounds')))
+                    sh('input tap %d %d' % ((x0 + x1) // 2, y0 - 250))
+            else:
+                sh('input keyevent TAB; input keyevent DPAD_DOWN; input keyevent ENTER')
+            print('touch', i, sh('logcat -d -t 400 | grep -iE "documentsui|DocumentsProvider|kitapp|ActivityTaskManager" | tail -8', ok=False))
         time.sleep(3)
     tap('^Kit de teste$', seconds=120)
     wait('Kit de teste conferido', seconds=180)
