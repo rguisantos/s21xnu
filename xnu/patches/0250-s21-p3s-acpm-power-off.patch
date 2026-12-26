@@ -1,5 +1,5 @@
 diff --git a/bsd/dev/sweet_s21keys.c b/bsd/dev/sweet_s21keys.c
-index aca9f69..5b5cc6c 100644
+index aca9f69..8a1de30 100644
 --- a/bsd/dev/sweet_s21keys.c
 +++ b/bsd/dev/sweet_s21keys.c
 @@ -25,12 +25,19 @@
@@ -22,7 +22,17 @@ index aca9f69..5b5cc6c 100644
  #include <kern/sched_prim.h>
  #include <machine/machine_routines.h>
  #include <pexpert/pexpert.h>
-@@ -53,7 +60,9 @@ int sweet_s21keys_start(void);
+@@ -40,6 +47,9 @@ extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
+ extern void sweet_hid_key(int key, int down);
+ extern void sweet_mali_log_str(const char *s);
+ int sweet_s21keys_start(void);
++int s21_pmic_rd(unsigned speedy, unsigned type, unsigned reg, uint8_t *val);
++int s21_pmic_wr(unsigned speedy, unsigned type, unsigned reg, uint8_t value);
++int s21_pmic_halt(void);
+ 
+ #define SK_ALIVE      0x14EC0000U
+ #define SK_SRAM       0x02039000U
+@@ -53,7 +63,9 @@ int sweet_s21keys_start(void);
  #define SK_INTSR1     0x28U
  
  static vm_offset_t sk_alive, sk_sram, sk_mbox;
@@ -33,7 +43,7 @@ index aca9f69..5b5cc6c 100644
  static int kq_ok;
  static uint32_t kq_seq, kq_err;
  static int sk_started, sk_chan;
-@@ -72,15 +81,13 @@ sk_log(const char *fmt, ...)
+@@ -72,15 +84,13 @@ sk_log(const char *fmt, ...)
  #define SR(o)      (*(volatile uint32_t *)(sk_sram + (o)))
  #define MB(o)      (*(volatile uint32_t *)(sk_mbox + (o)))
  
@@ -53,7 +63,7 @@ index aca9f69..5b5cc6c 100644
  	if (chans == 0 || chans >= SK_SRAM_SIZE || apmax == 0 || apmax > 32) {
  		sk_log("keys: acpm bad initdata %x %u", chans, apmax);
  		return -1;
-@@ -90,28 +97,43 @@ kq_init(void)
+@@ -90,28 +100,43 @@ kq_init(void)
  		if (e + 72U > SK_SRAM_SIZE) {
  			break;
  		}
@@ -108,7 +118,7 @@ index aca9f69..5b5cc6c 100644
  {
  	if (++kq_seq >= 64) {
  		kq_seq = 1;
-@@ -127,7 +149,7 @@ kq_cmd(uint32_t type, uint32_t reg, uint32_t cmd1, uint8_t *val)
+@@ -127,7 +152,7 @@ kq_cmd(uint32_t type, uint32_t reg, uint32_t cmd1, uint8_t *val)
  	if (next == SR(kq.txr)) {
  		return -2;   /* tx full */
  	}
@@ -117,7 +127,7 @@ index aca9f69..5b5cc6c 100644
  	uint32_t base = kq.txb + kq.sz * front;
  	SR(base) = cmd0;
  	for (uint32_t w = 1; w < kq.sz / 4; w++) {
-@@ -170,6 +192,33 @@ kq_cmd(uint32_t type, uint32_t reg, uint32_t cmd1, uint8_t *val)
+@@ -170,6 +195,33 @@ kq_cmd(uint32_t type, uint32_t reg, uint32_t cmd1, uint8_t *val)
  	return -4;   /* no reply */
  }
  
@@ -151,7 +161,7 @@ index aca9f69..5b5cc6c 100644
  static int
  kq_read(uint32_t type, uint32_t reg, uint8_t *val)
  {
-@@ -184,6 +233,153 @@ kq_write(uint32_t type, uint32_t reg, uint8_t value)
+@@ -184,6 +236,153 @@ kq_write(uint32_t type, uint32_t reg, uint8_t value)
  	return kq_cmd(type, reg, 1U | ((uint32_t)value << 8), &ignored);
  }
  
@@ -305,7 +315,7 @@ index aca9f69..5b5cc6c 100644
  /* 0169: days since 1970-01-01 of a civil date (H. Hinnant's days_from_civil) */
  static int64_t
  sk_days(int y, unsigned m, unsigned d)
-@@ -381,6 +577,17 @@ sweet_s21keys_start(void)
+@@ -381,6 +580,17 @@ sweet_s21keys_start(void)
  
  		sweet_threadwatch_start();      /* 0171: osfmk/kern/sweet_threadwatch.c (boot-arg sweettw) */
  	}
