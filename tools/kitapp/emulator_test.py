@@ -98,10 +98,11 @@ def main():
         adb('push', w / f, SIM + '/cache/s21xnu/' + f)
     for f in ('s21-troca.sh', 's21xnu-switch.sh', 's21-log.sh'):
         adb('push', dual / f, SIM + '/cache/s21xnu/' + f)
-    adb('push', w / 'su', '/data/local/tmp/su')
+    sh('mkdir -p /data/local/tmp/xbin')
+    adb('push', w / 'su', '/data/local/tmp/xbin/su')
     adb('push', w / 'kit-teste.zip', '/sdcard/Download/kit-teste.zip')
-    sh('chmod -R 777 %s; chmod 755 /data/local/tmp/su; '
-       'for p in 1 $(pidof zygote64); do nsenter -m/proc/$p/ns/mnt mount --bind /data/local/tmp/su /system/xbin/su || echo no $p; done' % SIM)
+    sh('chmod -R 777 %s; chmod 755 /data/local/tmp/xbin /data/local/tmp/xbin/su; '
+       'for p in 1 $(pidof zygote64); do nsenter -m/proc/$p/ns/mnt mount --bind /data/local/tmp/xbin /system/xbin || echo no $p; done' % SIM)
     print(sh('getenforce; ls -lZd /system/xbin /system/xbin/su; id'))
     adb('install', '-r', apk)
     sh('settings put global window_animation_scale 0; settings put global transition_animation_scale 0; input keyevent 82')
@@ -143,4 +144,4 @@ def main():
 try:
     main()
 finally:
-    print(sh('logcat -d -b crash | tail -40', ok=False))
+    print(sh('logcat -d -b crash | grep -A25 "Process: %s"' % APP, ok=False))
