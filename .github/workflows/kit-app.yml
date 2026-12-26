@@ -20,7 +20,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           repository: rguisantos/S21-baremetal
-          ref: e0fded6
+          ref: e0fded6e3358713c65f47c492a6daa9dc42f1e2b
           path: s21
           sparse-checkout: lab/s21xnu-p3s/dualboot
       - name: Tools
