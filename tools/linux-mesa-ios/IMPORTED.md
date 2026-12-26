@@ -59,3 +59,10 @@ Local changes since the import:
   `eagl.c`: `hakios_gl_log()`, and that line in each summary. See `eagl/NOTICE.md`.
 - 2026-12-03, `eagl/src/ca_hooks.c` V47 (p3s): `glsb3=1` (CoreAnimation's function 40, "sb3", given
   a shader) is looked for also in the first line of `/usr/bin/s21-gl.args`, not only in kern.bootargs.
+- 2026-12-26, kit 124 (p3s, not run on the phone):
+  - `shim/s21_drm.c` (`S21SYNC124`): a failed submit signals its out-syncs, a transfer shares the state, waits honour the
+    deadline (from `jimmycarles9991-glitch/s21xnu` 832c653 and 5f5ca9d).
+  - `patch_mesa_ios.py`: retained BOs and the on-disk shader cache for iOS (see `THIRD_PARTY_JESVI.md`); boot-arg `s21glcache=0`.
+  - `ciguard/ci_guard.c` (`S21BLUR124`): backdrop captured at half scale; boot-arg `s21blurhalf=0` (see `ciguard/NOTICE.md`).
+  - `air/s21_air_math.h` (new, `S21AIR124`), hooked in `air/air_intrinsics.c`: shader functions from `AristraHane/AetherMetal`
+    7b8ad46 (see `air/NOTICE.md`).

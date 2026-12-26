@@ -81,15 +81,32 @@ Fixes brought from other ports after reading their code. What each rests on, and
   same SM-G998B. Its acceptance matrix (issue #244) says power off failed on v102 and passed on v103, whose
   changes were the WTSR/SMPL clear and this INFORM2 tag. So INFORM2 alone may not be enough here.
   Left for the next kit, because our kernel would have to write PMIC registers it only reads today:
-  1. S2MPS24 0xd2 bit 2 (WTSR) cleared;
+  1. S2MPS24 register 0x18 bit 2 (WTSR) cleared (0xd2, written here before, was the value read, not the register);
   2. S2MPS23: if 0x17 bit 4 is 0, update 0x15, 0x17, 0xD8; then 0xBB=0x81, 0xBC=0x00, 0xBD=0xA0, 0xBE=0x50, wait 50 ms;
   3. ACPM enter_wfi, then the PMU NPU power bit and its status, before INFORM2 and PS_HOLD.
   Test power off with the USB cable out first: machetie/p3s-mainline (`patches/poweroff-cable`; reported by another
-  thread, not read here) says a plugged cable restarts the phone while INST_ACOK_EN (0x1B bit 2) is set.
+  thread, not read here) says a plugged cable restarts the phone, and clearing INST_ACOK_EN (0x1B bit 2) does not prevent it.
+  The PMIC steps are being written in `claude/kit125` (`0250`), which starts from 95c53b4.
 - Licences: `tools/linux-mesa-ios/THIRD_PARTY_JESVI.md`, `tools/linux-mesa-ios/ciguard/NOTICE.md`. From the GPL Linux trees only facts were taken.
 - Host tests: `tools/linux-mesa-ios/shim/build-host-test.sh` (with Mesa 26.2.4's headers) and `tools/test_kit124.py` pass.
 - Not solved here: the clownfish black band (no port read has a fix; measure it with `S21SCR123`).
-- CI: see "Kit 124 builds" below.
+- **Kit 124 builds** (nothing here has run on the phone):
+  - `libs21ci`: run 51958230910, success (e863662). `libs21ci.dylib` SHA-256
+    `6d1eca5812d37b34186d95e237e1df341df3fa43c99de6b077643bd0a86f8637`, `S21BLUR124` present.
+  - `userland` (SweetAudio): run 51963768994, success (1af2e65). Artifact `ios-tools` 17917338690, zip SHA-256
+    `6186b7ce8fe2dc763ab69142d2aa1baa7fea14e83003eec9787de62088bbb119`; `SweetAudio` is 88272 bytes.
+  - Mesa: run 51963771100, job 160662761712, success (1af2e65). SHA-256: `libgallium-26.2.4.dylib`
+    `09df9ab12375aec7d1ae67465601157b508fe969a9b2dea9c880904e05540a45`, `libs21drm.dylib`
+    `95ef883dafe112d0a17cbd048e750db25c41fdef5ff5715fc3d87ff5f54822bc`, `libs21eagl.dylib`
+    `076a4c9870e04d829c42cc80e778c704338a6b6aa528500ed3a48dcd717f1f1b`; artifact zip
+    `0c2169ab93646ccd7e7dd1714eb9c4d69eed758af1496351e172d22da0a4e7e2`.
+  - `xnu`: 0246 and 0247 apply and compile in the kit 125 run 51963185501 (b78bf5a, which contains kit 124 up to 95c53b4 plus
+    0250-0252). That kernel is kit 125's, `kernel.development.sweet`
+    `529fe908543f907fe4b3c4414e6643e63e2016f06a3cc5d552e331e46fb17e4d`. The log's skipped patches are the old, replaced ones
+    (0030-0112) and four upstream ones, the same list a local apply gives. Kit 124 alone: run 51968266719 (6dc7ad2), queued since 15:28 UTC, no result yet.
+  - `kit86-userland` metal job (`S21AIR124`): not built yet. No machine in the first try of run 51963771100; run again at 15:28 UTC (job 160677027279), queued.
+  - Earlier runs that say "failure" (51958229296, 51958231411, 51958233565, 51960005480, 51960049192, 51961877502, 51963818587) never
+    started: "The job was not acquired by Runner of type hosted" (GitHub had no macOS machine). They say nothing about the code.
 
 ## Kits 109–121 / logs 117–129 (2026-12-09 to 2026-12-11, branch claude/kit111, PR #11)
 - Hardware-confirmed (SM-G998B):
