@@ -22,7 +22,7 @@ final class Root {
         try {
             p = new ProcessBuilder("su", "-c", line.toString()).redirectErrorStream(true).start();
         } catch (IOException e) {
-            throw new IOException("sem root: abra o KernelSU e libere o acesso para o S21 Kits");
+            throw new IOException("sem root: abra o KernelSU e libere o acesso para o S21 Kits (" + e.getMessage() + ")");
         }
         p.getOutputStream().close();
         ByteArrayOutputStream out = new ByteArrayOutputStream();
