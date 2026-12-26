@@ -9,6 +9,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
 sys.argv = ['mkadt.py', 'x', '--board=p3s']
 import adt
+import adt_bootargs
 import adt_haptics
 import mkadt
 
@@ -42,6 +43,12 @@ try:
     raise AssertionError('added twice')
 except SystemExit:
     pass
+
+# boot-args in the tree: put, replaced, taken out again
+two = adt_bootargs.put(adt_bootargs.put(plain, 'old=1'), ' bt_stream=1   s21x=2 ')
+chosen, = find(adt.parse(two)[0], 'chosen')
+assert chosen.prop('sweet-boot-args') == b'bt_stream=1 s21x=2\0'
+assert adt_bootargs.put(two, '') == plain
 
 # patch 0246 says which bytes are left out
 text = open(os.path.join(HERE, '../xnu/patches/0246-s21-p3s-bt-extra-record-haptics-mg.patch')).read()

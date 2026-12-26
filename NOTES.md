@@ -25,6 +25,15 @@ Fixes brought from other ports after reading their code. What each rests on, and
   Mesa patches and its kernel part are Adreno's and cannot run on the Mali-G78. Worth returning to: the hazard tracker
   (`driver/Hazards.h`), heaps and fences (ours answer nil), tessellation and indirect commands (ours draw nothing), and `tests/app`, 126 Metal tests that
   also run on a Mac. Its warning applies here: claiming Apple7 without shared events in the display driver makes the window server wait forever.
+- **Boot-args beyond 607 bytes (`0247`, `S21ARGS124`), from ios-b0s 0309.** An argument that the command line lacks is looked up in the ADT's
+  `/chosen` `sweet-boot-args`; `tools/adt_bootargs.py IN OUT "arg=1"` writes it into a kit's `adt.bin`. Kernel arguments only: the libraries read
+  `kern.bootargs`. The function was compiled and run on the host (command line wins, no tree yet, missing argument).
+- **ios-b0s, read 2026-12-26 at 887ab9f** (JeyKul, S22 Ultra, Exynos 2200, paused since 2026-11-07): behind this port on the phone itself (CPU drawing,
+  no Wi-Fi), but it carries the Pixel 2 XL and Tab S4 work. Checked against ours: `DisplayPipePlaneBaseAlignment` (their 0315, a mediaserverd crash on every
+  video) is solved here by 0143; the plane records of the IOSurface lock (0316) are right since 0046; sandbox extensions (0313) by 0131; PAN by 0004.
+  To bring over, none started: the HID side of the motion sensors (0335-0356: orientation needs a child event, page 0xff15 usage 2, with the sample's time,
+  or iOS drops it), the S Pen as a pointer (0367), HFS+ grown in place (0385), more RAM (they run 9 GiB on 12 with 16 KiB pages; ours has 4),
+  USB network at SuperSpeed (0298-0304). Its GPU is an Xclipse and its ACPM addresses are the 2200's: no use here.
 - **Haptics through the audio plug-in, prepared but not switched on.** `SweetAudio.c` sends the Actuator's peaks to
   `/dev/redwood-haptic` from its own thread (`S21HAP124`, `sweetactuator=0`); `mkadt.py --haptics` and `adt_haptics.py IN OUT`
   add `/product/haptics`; `0246` clears MobileGestalt's cache once when that node is there. The p3s root has neither
