@@ -50,7 +50,7 @@ public final class MainActivity extends Activity {
     private TextView status, output;
     private CheckBox auto;
     private Button pick, download, install, send, share, setup;
-    private boolean busy;
+    private boolean busy, picking;
 
     // last answer of "estado"
     private String prepared = "";
@@ -77,6 +77,20 @@ public final class MainActivity extends Activity {
         });
     }
 
+    /** Coming back from KernelSU, where root was just allowed. */
+    @Override
+    protected void onRestart() {
+        super.onRestart();
+        if (prepared.isEmpty() && !picking) {
+            work("Lendo o estado…", new Job() {
+                public String run() throws IOException {
+                    readState();
+                    return "Pronto.";
+                }
+            });
+        }
+    }
+
     @Override
     protected void onDestroy() {
         worker.shutdown();
@@ -97,6 +111,7 @@ public final class MainActivity extends Activity {
         pick = button(page, "Escolher kit (.zip)", new View.OnClickListener() {
             public void onClick(View v) {
                 Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE).setType("*/*");
+                picking = true;
                 startActivityForResult(i, PICK);
             }
         });
@@ -192,6 +207,7 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onActivityResult(int request, int result, final Intent data) {
+        picking = false;
         if (request != PICK || result != RESULT_OK || data == null || data.getData() == null) return;
         final Uri from = data.getData();
         work("Lendo o kit…", new Job() {
