@@ -37,7 +37,12 @@ values); the code is ours. Patches 0248 and 0249 are left free for kit 124.
 - Run 51963185501 on b78bf5a: SUCCESS (2026-12-26 14:45-14:53 UTC), host tests and every verify step included. `xnu-kernel` artifact 17917962151
   (ZIP SHA256 312708b057499773a805aaae2edd666d280e854c7541233dc83533fa3a855153), `kernel.development.sweet` SHA256
   529fe908543f907fe4b3c4414e6643e63e2016f06a3cc5d552e331e46fb17e4d. It holds kit 124's kernel changes too.
-- Next: put that kernel in a boot kit and test on the phone, power off first (cable out), then `s21als=1`. Nothing has run on the phone.
+- **Boot kit (`docs/kit125.md`, in Portuguese; `tools/swap_kernel.py`).** The last kit's BOOT image, command line and `adt.bin` are in no repository, so
+  the kit is a tool that takes the owner's image and changes only the kernel in it (shim, ADT and the ~605-byte command line stay; `--args` go to the
+  ADT). `.github/workflows/boot-kit.yml` packs it with the kernel and the steps, and tries the swap with the real kernel in a made-up image.
+  `tools/test_swap_kernel.py` passes; on S21-baremetal's own test images the result is byte for byte what its packer makes. Not tried on a real BOOT image.
+- Next: the owner makes the image and tests on the phone: power off (cable out) and Bluetooth first, then `s21als=1`. After that, kit 124's `libs21ci`
+  and Mesa as a drop package (`gpu_drop_write.py` pins need the new SHA-256s), so that a regression can be told apart. Nothing has run on the phone.
 
 ## Kit 124 (2026-12-26, branch claude/kit124 on top of claude/kit111 b8903cc, NOT run on the phone)
 Fixes brought from other ports after reading their code. What each rests on, and what would show it on the phone:

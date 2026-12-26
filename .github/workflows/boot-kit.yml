@@ -1,0 +1,49 @@
+name: boot-kit
+
+# The Kit 125 package: the kernel of a finished xnu run, tools/swap_kernel.py and the steps, in one download. The BOOT image
+# itself is made on the owner's side, from the last kit's image, which is in no repository.
+on:
+  push:
+    branches: [claude/kit125]
+    paths:
+      - .github/workflows/boot-kit.yml
+      - tools/swap_kernel.py
+      - tools/test_swap_kernel.py
+      - tools/mkpayload.py
+      - docs/kit125.md
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  KERNEL_RUN: '51963185501'
+  KERNEL_SHA256: 529fe908543f907fe4b3c4414e6643e63e2016f06a3cc5d552e331e46fb17e4d
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: xnu-kernel
+          path: kernel
+          run-id: ${{ env.KERNEL_RUN }}
+          github-token: ${{ github.token }}
+      - name: Test the kernel swap, with made-up images and with this kernel
+        run: |
+          echo "$KERNEL_SHA256  kernel/kernel.development.sweet" | sha256sum -c
+          python3 tools/test_swap_kernel.py kernel/kernel.development.sweet
+      - name: Package
+        run: |
+          mkdir kit125
+          cp kernel/kernel.development.sweet tools/swap_kernel.py tools/mkpayload.py tools/adt.py tools/adt_bootargs.py kit125/
+          cp docs/kit125.md kit125/LEIA-ME.md
+          (cd kit125 && python3 swap_kernel.py --help >/dev/null && rm -rf __pycache__ && sha256sum * > SHA256SUMS && cat SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kit125
+          path: kit125
+          retention-days: 90
