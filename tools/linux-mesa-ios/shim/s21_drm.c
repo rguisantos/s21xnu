@@ -26,6 +26,7 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/timerfd.h>
+#include <time.h>
 #include <unistd.h>
 
 #ifdef S21_IOS
@@ -70,6 +71,7 @@
 #define P_TEX2          0xbfe1ff9fULL
 #define P_TEX3          0x000010c6ULL
 
+#define S21_WAIT_CAP_NS 6000000000LL      /* the longest syncobj wait (Kit 124); a submit is given 5 s by the kernel */
 #define S21_RUN_MAX     8                /* V52: BOs of up to 8 kernel pieces (120 MiB) can be CPU-mapped */
 
 struct s21_bo {
@@ -83,9 +85,22 @@ struct s21_bo {
    uint64_t seq;
 };
 
-struct s21_sync {
-   bool used, signaled;
+/* Kit 124: what a syncobj holds is a reference-counted fence, as in DRM. SYNCOBJ_TRANSFER gives the
+ * destination another reference to the source's fence; it used to copy signaled/point as they were at
+ * that moment, so a pipe fence that Mesa made from ctx->syncobj while another thread's submit was still
+ * running never saw that submit end, and its wait never ended either. The fault and the idea of sharing
+ * the state are jimmycarles9991-glitch/s21xnu 5f5ca9d (testing-mesa-port). Here a RESET puts a new fence
+ * in the one syncobj it names, as DRM does, instead of unsignalling every other holder's. */
+struct s21_fence {
+   unsigned refs;
+   bool signaled;
+   bool foreign;              /* made from a sync file: nothing in this process will ever signal it */
    uint64_t point;
+};
+
+struct s21_sync {
+   bool used;
+   struct s21_fence *f;
 };
 
 /* V30: the V29 log path issued one IOKit call for every hot DRM line. The
@@ -121,6 +136,7 @@ static struct {
    bool up;
    struct s21_bo bo[S21_MAX_BO];
    struct s21_sync sync[S21_MAX_BO];
+   pthread_cond_t sync_cond;  /* a syncobj was signalled or changed (Kit 124) */
    struct va_seg *va;
    unsigned nva, va_cap;
    uint64_t total;
@@ -135,6 +151,7 @@ static struct {
    struct s21_drm_stats stats;
 } C = {
    .lock = PTHREAD_MUTEX_INITIALIZER,
+   .sync_cond = PTHREAD_COND_INITIALIZER,
    .sync_fd = { 0 },
    .prime_fd = { 0 },
 };
@@ -559,6 +576,21 @@ bo_destroy_locked(uint32_t handle)
    memset(b, 0, sizeof(*b));
 }
 
+static struct s21_sync *
+sync_find_locked(uint32_t handle)
+{
+   if (handle == 0 || handle > S21_MAX_BO || !C.sync[handle - 1].used)
+      return NULL;
+   return &C.sync[handle - 1];
+}
+
+static void
+fence_unref_locked(struct s21_fence *f)
+{
+   if (f != NULL && --f->refs == 0)
+      free(f);
+}
+
 /* The SweetMali submit selector is synchronous: when it returns, the job has
  * finished. Publish completion on Mesa's out_sync so pipe fences do not need a
  * sync-file export (V18's fake export path destabilised backboardd). Called
@@ -566,10 +598,55 @@ bo_destroy_locked(uint32_t handle)
 static void
 sync_signal_locked(uint32_t handle)
 {
-   if (handle == 0 || handle > S21_MAX_BO || !C.sync[handle - 1].used)
+   struct s21_sync *o = sync_find_locked(handle);
+   if (o == NULL)
       return;
-   C.sync[handle - 1].signaled = true;
-   C.sync[handle - 1].point++;
+   o->f->signaled = true;
+   o->f->foreign = false;
+   o->f->point++;
+   pthread_cond_broadcast(&C.sync_cond);
+}
+
+/* Kit 124: a submit that failed is over as well. Without this Mesa's fence for that batch is never
+ * signalled and the thread that waits for it stays there, with nothing in the kernel's log
+ * (jimmycarles9991-glitch/s21xnu 832c653). The error still goes back to Mesa. */
+static int
+submit_failed(const struct drm_panfrost_submit *s, int e)
+{
+   pthread_mutex_lock(&C.lock);
+   sync_signal_locked(s->out_sync);
+   pthread_mutex_unlock(&C.lock);
+   return e;
+}
+
+static int64_t
+mono_ns(void)
+{
+   struct timespec t;
+   clock_gettime(CLOCK_MONOTONIC, &t);
+   return (int64_t)t.tv_sec * 1000000000LL + t.tv_nsec;
+}
+
+/* Under C.lock: is the wait over? *first is the first signalled entry (n: none). *hopeless: a syncobj that
+ * does not exist or came from a sync file is among those not signalled, so sleeping cannot help. */
+static bool
+sync_done_locked(const uint32_t *h, const uint64_t *points, unsigned n, bool all, unsigned *first,
+                 bool *hopeless)
+{
+   unsigned done = 0;
+   *first = n;
+   *hopeless = false;
+   for (unsigned i = 0; i < n; i++) {
+      struct s21_sync *o = sync_find_locked(h[i]);
+      if (o == NULL || !o->f->signaled || (points != NULL && o->f->point < points[i])) {
+         *hopeless |= o == NULL || o->f->foreign;
+         continue;
+      }
+      done++;
+      if (*first == n)
+         *first = i;
+   }
+   return all ? done == n : done != 0;
 }
 
 /* Send one job chain with the V22 selective-flush path, falling back to the
@@ -1227,22 +1304,22 @@ panfrost_submit_ioctl(struct drm_panfrost_submit *s)
             /* Nonzero job status means the GPU already saw the work. Only a
              * rejected selector is safe to replay as two separate submits. */
             if (!transport_failed)
-               return e;
+               return submit_failed(s, e);
          }
          if (p.slot != slot || p.jc != s->jc) {
             e = send_list_submit(p.slot, p.jc, p.nva, p.va);
             if (e)
-               return e;
+               return submit_failed(s, e);
          }
       }
    }
 
    e = drain_pending();
    if (e)
-      return e;
+      return submit_failed(s, e);
    e = send_list_submit(slot, s->jc, nread, list);
    if (e)
-      return e;
+      return submit_failed(s, e);
    pthread_mutex_lock(&C.lock);
    sync_signal_locked(s->out_sync);
    pthread_mutex_unlock(&C.lock);
@@ -1438,17 +1515,23 @@ drmIoctlImpl(int fd, unsigned long request, void *arg)
 
    if (request == DRM_IOCTL_SYNCOBJ_CREATE) {
       struct drm_syncobj_create *c = arg;
+      struct s21_fence *f = calloc(1, sizeof(*f));
+      if (f == NULL)
+         return -ENOMEM;
+      f->refs = 1;
+      f->signaled = (c->flags & DRM_SYNCOBJ_CREATE_SIGNALED) != 0;
       pthread_mutex_lock(&C.lock);
       uint32_t h = 0;
       for (uint32_t i = 0; i < S21_MAX_BO; i++) {
          if (!C.sync[i].used) {
-            memset(&C.sync[i], 0, sizeof(C.sync[i]));
             C.sync[i].used = true;
-            C.sync[i].signaled = (c->flags & DRM_SYNCOBJ_CREATE_SIGNALED) != 0;
+            C.sync[i].f = f;
             h = i + 1;
             break;
          }
       }
+      if (h == 0)
+         fence_unref_locked(f);
       pthread_mutex_unlock(&C.lock);
       if (h == 0)
          return -ENOMEM;
@@ -1459,11 +1542,13 @@ drmIoctlImpl(int fd, unsigned long request, void *arg)
    if (request == DRM_IOCTL_SYNCOBJ_DESTROY) {
       struct drm_syncobj_destroy *d = arg;
       pthread_mutex_lock(&C.lock);
-      if (d->handle == 0 || d->handle > S21_MAX_BO || !C.sync[d->handle - 1].used) {
+      struct s21_sync *o = sync_find_locked(d->handle);
+      if (o == NULL) {
          pthread_mutex_unlock(&C.lock);
          return -EINVAL;
       }
-      memset(&C.sync[d->handle - 1], 0, sizeof(C.sync[0]));
+      fence_unref_locked(o->f);
+      memset(o, 0, sizeof(*o));
       pthread_mutex_unlock(&C.lock);
       return 0;
    }
@@ -1474,33 +1559,62 @@ drmIoctlImpl(int fd, unsigned long request, void *arg)
       const uint64_t *points = NULL;
       unsigned n = 0;
       uint32_t *first_out = NULL;
+      int64_t until = 0;
+      bool all = false;
       if (request == DRM_IOCTL_SYNCOBJ_WAIT) {
          struct drm_syncobj_wait *w = arg;
          h = (const uint32_t *)(uintptr_t)w->handles;
          n = w->count_handles;
          first_out = &w->first_signaled;
+         until = w->timeout_nsec;
+         all = (w->flags & DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL) != 0;
       } else {
          struct drm_syncobj_timeline_wait *w = arg;
          h = (const uint32_t *)(uintptr_t)w->handles;
          points = (const uint64_t *)(uintptr_t)w->points;
          n = w->count_handles;
          first_out = &w->first_signaled;
+         until = w->timeout_nsec;
+         all = (w->flags & DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL) != 0;
       }
       if (n == 0 || n > S21_MAX_BO || h == NULL || (points == NULL && n > 0 && request == DRM_IOCTL_SYNCOBJ_TIMELINE_WAIT))
          return -EINVAL;
 
-      pthread_mutex_lock(&C.lock);
+      /* timeout_nsec is a moment of CLOCK_MONOTONIC, not a length: 0 or a moment gone by looks once.
+       * This used to look once whatever it was, and Mesa asked again in a loop. The clock given to the
+       * condition variable is the wall clock (Darwin has no other), so a wait is at most 100 ms long and
+       * the monotonic clock is asked again. A submit ends within its 5 s kernel timeout, so nothing is
+       * waited for longer than S21_WAIT_CAP_NS: a fence that never comes costs that once, not the thread. */
       unsigned first = n;
-      for (unsigned i = 0; i < n; i++) {
-         bool signaled = h[i] != 0 && h[i] <= S21_MAX_BO &&
-                         C.sync[h[i] - 1].used && C.sync[h[i] - 1].signaled &&
-                         (points == NULL || C.sync[h[i] - 1].point >= points[i]);
-         if (signaled && first == n)
-            first = i;
+      bool done, hopeless, capped = false;
+      const int64_t cap = until > 0 ? mono_ns() + S21_WAIT_CAP_NS : 0;
+      pthread_mutex_lock(&C.lock);
+      while (!(done = sync_done_locked(h, points, n, all, &first, &hopeless))) {
+         if (until <= 0 || hopeless)
+            break;
+         int64_t now = mono_ns(), left = until - now;
+         if (left <= 0)
+            break;
+         if (now >= cap) {
+            capped = true;
+            break;
+         }
+         if (left > 100000000LL)
+            left = 100000000LL;
+         struct timespec t;
+         clock_gettime(CLOCK_REALTIME, &t);
+         t.tv_nsec += left;
+         if (t.tv_nsec >= 1000000000L) {
+            t.tv_sec++;
+            t.tv_nsec -= 1000000000L;
+         }
+         pthread_cond_timedwait(&C.sync_cond, &C.lock, &t);
       }
       pthread_mutex_unlock(&C.lock);
 
-      if (first == n)
+      if (capped)
+         s21_iokit_log("S21DRM: S21SYNC124 a syncobj was not signalled in 6 s: the wait is given up");
+      if (!done)
          return -ETIMEDOUT;
       if (first_out != NULL)
          *first_out = first;
@@ -1514,11 +1628,23 @@ drmIoctlImpl(int fd, unsigned long request, void *arg)
          return -EINVAL;
       pthread_mutex_lock(&C.lock);
       for (uint32_t i = 0; i < a->count_handles; i++) {
-         uint32_t h = handles[i];
-         if (h && h <= S21_MAX_BO && C.sync[h - 1].used) {
-            C.sync[h - 1].signaled = request == DRM_IOCTL_SYNCOBJ_SIGNAL;
-            if (request == DRM_IOCTL_SYNCOBJ_SIGNAL)
-               C.sync[h - 1].point++;
+         struct s21_sync *o = sync_find_locked(handles[i]);
+         if (o == NULL)
+            continue;
+         if (request == DRM_IOCTL_SYNCOBJ_SIGNAL) {
+            sync_signal_locked(handles[i]);
+         } else if (o->f->refs == 1) {
+            o->f->signaled = o->f->foreign = false;
+         } else {
+            struct s21_fence *f = calloc(1, sizeof(*f));
+            if (f == NULL) {
+               pthread_mutex_unlock(&C.lock);
+               return -ENOMEM;
+            }
+            f->refs = 1;
+            f->point = o->f->point;
+            fence_unref_locked(o->f);
+            o->f = f;
          }
       }
       pthread_mutex_unlock(&C.lock);
@@ -1529,11 +1655,13 @@ drmIoctlImpl(int fd, unsigned long request, void *arg)
       struct drm_syncobj_transfer *t = arg;
       pthread_mutex_lock(&C.lock);
       int e = -EINVAL;
-      if (t->src_handle && t->src_handle <= S21_MAX_BO &&
-          t->dst_handle && t->dst_handle <= S21_MAX_BO &&
-          C.sync[t->src_handle - 1].used && C.sync[t->dst_handle - 1].used) {
-         C.sync[t->dst_handle - 1].signaled = C.sync[t->src_handle - 1].signaled;
-         C.sync[t->dst_handle - 1].point = C.sync[t->src_handle - 1].point;
+      struct s21_sync *src = sync_find_locked(t->src_handle);
+      struct s21_sync *dst = sync_find_locked(t->dst_handle);
+      if (src != NULL && dst != NULL) {
+         src->f->refs++;
+         fence_unref_locked(dst->f);
+         dst->f = src->f;
+         pthread_cond_broadcast(&C.sync_cond);
          e = 0;
       }
       pthread_mutex_unlock(&C.lock);
@@ -1833,7 +1961,6 @@ int
 drmSyncobjWait(int fd, uint32_t *handles, unsigned num_handles,
                int64_t timeout_ns, unsigned flags, uint32_t *first_signaled)
 {
-   (void)timeout_ns; /* submits are synchronous in this shim */
    struct drm_syncobj_wait w = {
       .handles = (uint64_t)(uintptr_t)handles,
       .timeout_nsec = timeout_ns,
@@ -1851,7 +1978,6 @@ drmSyncobjTimelineWait(int fd, uint32_t *handles, uint64_t *points,
                        unsigned num_handles, int64_t timeout_ns,
                        unsigned flags, uint64_t *first_signaled)
 {
-   (void)timeout_ns;
    struct drm_syncobj_timeline_wait w = {
       .handles = (uint64_t)(uintptr_t)handles,
       .points = (uint64_t)(uintptr_t)points,
@@ -1911,12 +2037,23 @@ drmSyncobjExportSyncFile(int fd, uint32_t handle, int *sync_file_fd)
    return 0;
 }
 
+/* V17's rule stands: an import does not invent a signal. It is only remembered that none will come. */
+static void
+sync_mark_foreign(uint32_t handle)
+{
+   pthread_mutex_lock(&C.lock);
+   struct s21_sync *o = sync_find_locked(handle);
+   if (o != NULL && !o->f->signaled)
+      o->f->foreign = true;
+   pthread_mutex_unlock(&C.lock);
+}
+
 int
 drmSyncobjImportSyncFile(int fd, int sync_file_fd, uint32_t handle)
 {
    (void)fd;
    (void)sync_file_fd;
-   (void)handle;
+   sync_mark_foreign(handle);
    return 0;
 }
 
@@ -1926,7 +2063,10 @@ drmSyncobjFDToHandle(int fd, int sync_file_fd, uint32_t *handle)
    int f = dup(sync_file_fd);
    if (f >= 0)
       close(f);
-   return drmSyncobjCreate(fd, 0, handle);
+   int e = drmSyncobjCreate(fd, 0, handle);
+   if (e == 0 && handle != NULL)
+      sync_mark_foreign(*handle);
+   return e;
 }
 
 int

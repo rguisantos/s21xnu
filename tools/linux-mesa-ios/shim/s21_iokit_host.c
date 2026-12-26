@@ -29,6 +29,7 @@ static struct {
    uint32_t last_map_va;
    unsigned fail_map;
    unsigned fail_range;
+   unsigned fail_submits;
    unsigned logs;
 } H;
 
@@ -62,6 +63,7 @@ uint64_t s21_host_last_second_jc(void) { return H.second_jc; }
 uint32_t s21_host_last_map_va(void) { return H.last_map_va; }
 void s21_host_fail_map(unsigned count) { H.fail_map = count; }
 void s21_host_fail_submit_range(unsigned count) { H.fail_range = count; }
+void s21_host_fail_submits(unsigned count) { H.fail_submits = count; }
 void s21_host_logs_reset(void) { H.logs = 0; }
 unsigned s21_host_logs(void) { return H.logs; }
 
@@ -147,6 +149,10 @@ s21_iokit_scalar(uint32_t selector, const uint64_t *in, uint32_t in_count,
    case S21_SUBMIT: {
       if (in_count < 3)
          return -EINVAL;
+      if (H.fail_submits) {
+         H.fail_submits--;
+         return -EIO;
+      }
       H.submits++;
       H.last_slot = (uint32_t)in[0];
       H.last_jc = in[1];
@@ -227,6 +233,10 @@ s21_iokit_mixed(uint32_t selector, const uint64_t *scalar_in,
    if (selector == S21_SUBMIT_LIST) {
       if (scalar_in == NULL || scalar_count < 4 || struct_len % 8 != 0)
          return -EINVAL;
+      if (H.fail_submits) {
+         H.fail_submits--;
+         return -EIO;
+      }
       H.submits++;
       H.last_slot = (uint32_t)scalar_in[0];
       H.last_jc = scalar_in[1];

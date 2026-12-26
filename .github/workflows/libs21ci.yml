@@ -4,7 +4,7 @@ name: libs21ci
 on:
   workflow_dispatch:
   push:
-    branches: [claude/kit111]
+    branches: [claude/kit111, claude/kit124]
     paths: ['.github/workflows/libs21ci.yml', 'tools/linux-mesa-ios/ciguard/**']
 
 permissions:
@@ -32,6 +32,7 @@ jobs:
           codesign -f -s - out/libs21ci.dylib
           test "$(xcrun lipo out/libs21ci.dylib -archs)" = arm64
           strings out/libs21ci.dylib | grep -F S21SCR123
+          strings out/libs21ci.dylib | grep -F S21BLUR124
           shasum -a 256 out/libs21ci.dylib
       - uses: actions/upload-artifact@v4
         with:

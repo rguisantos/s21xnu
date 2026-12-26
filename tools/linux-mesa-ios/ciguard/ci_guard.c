@@ -756,6 +756,79 @@ static void s21_screen_report(void *ctx)
         getprogname(), b.w, b.h, nb.w, nb.h, sc, nsc);
 }
 
+/*
+ * S21BLUR124: every CABackdropLayer of SpringBoard (the dock, folders, widgets, the App Library, Control Center)
+ * captures what is behind it at half the scale it asked for, not below 1/16. CoreAnimation's OpenGL ES renderer blurs
+ * that capture by halving it and then running as many passes as the radius needs in the capture's own pixels, so half
+ * the scale means a quarter of the pixels in each pass and fewer passes. The idea and the measurement (the CPU cost of
+ * each pass is what bounds a heavy frame) are cooblg/scion-kernel's, branch note9, d54c14e and userland/src/inject_sb.c
+ * (MIT, tools/linux-mesa-ios/ciguard/NOTICE.md). Boot-arg s21blurhalf=0 turns it off.
+ */
+#define S21_BLUR_FLOOR (1.0 / 16)
+static void (*s21_orig_backdrop_scale)(id, SEL, double);
+static void (*s21_orig_backdrop_value)(id, SEL, id, id);
+static __thread int s21_blur_inside;    /* -setValue:forKey: may call -setScale: itself: halve once */
+static atomic_uint s21_blur_said;
+
+static double s21_blur_half(double scale)
+{
+    if (!(scale > S21_BLUR_FLOOR)) return scale;
+    double half = scale * 0.5 < S21_BLUR_FLOOR ? S21_BLUR_FLOOR : scale * 0.5;
+    if (atomic_fetch_add(&s21_blur_said, 1) < 3)
+        say("haptic: S21BLUR124 backdrop scale %.3f -> %.3f", scale, half);
+    return half;
+}
+
+static void s21_backdrop_scale(id self, SEL cmd, double scale)
+{
+    s21_orig_backdrop_scale(self, cmd, s21_blur_inside ? scale : s21_blur_half(scale));
+}
+
+static void s21_backdrop_value(id self, SEL cmd, id value, id key)
+{
+    if (key && value && CFGetTypeID((CFTypeRef)key) == CFStringGetTypeID() &&
+        CFEqual((CFTypeRef)key, CFSTR("scale")) && CFGetTypeID((CFTypeRef)value) == CFNumberGetTypeID()) {
+        double scale = 0, half;
+        CFNumberGetValue((CFNumberRef)value, kCFNumberDoubleType, &scale);
+        half = s21_blur_half(scale);
+        CFNumberRef n = half != scale ? CFNumberCreate(NULL, kCFNumberDoubleType, &half) : NULL;
+        if (n) {
+            s21_blur_inside++;
+            s21_orig_backdrop_value(self, cmd, (id)n, key);
+            s21_blur_inside--;
+            CFRelease(n);
+            return;
+        }
+    }
+    s21_orig_backdrop_value(self, cmd, value, key);
+}
+
+static void s21_blur_install(void)
+{
+    char args[1024] = "";
+    size_t sz = sizeof(args) - 1;
+    if (strcmp(getprogname(), "SpringBoard")) return;
+    if (sysctlbyname("kern.bootargs", args, &sz, NULL, 0) == 0 && strstr(args, "s21blurhalf=0")) {
+        say("haptic: S21BLUR124 off");
+        return;
+    }
+    Class c = objc_getClass("CABackdropLayer");
+    Method ms = c ? class_getInstanceMethod(c, sel_registerName("setScale:")) : NULL;
+    Method mv = c ? class_getInstanceMethod(c, sel_registerName("setValue:forKey:")) : NULL;
+    const char *ts = ms ? method_getTypeEncoding(ms) : NULL;
+    bool scale = ts && strcmp(ts, "v24@0:8d16") == 0;
+    if (scale) {
+        s21_orig_backdrop_scale = (void (*)(id, SEL, double))method_getImplementation(ms);
+        poster_replace(c, ms, (IMP)s21_backdrop_scale);
+    }
+    if (mv) {
+        s21_orig_backdrop_value = (void (*)(id, SEL, id, id))method_getImplementation(mv);
+        poster_replace(c, mv, (IMP)s21_backdrop_value);
+    }
+    say("haptic: S21BLUR124 SpringBoard backdrops at half scale: setScale %d (%.20s) setValue %d", scale,
+        ts ? ts : "absent", mv != NULL);
+}
+
 static void s21_screen_install(void)
 {
     const char *n = getprogname();
@@ -780,6 +853,7 @@ install(void)
 	s21_app_trust_install();
 	s21_haptics_install();
 	s21_screen_install();
+	s21_blur_install();
 #endif
 }
 

@@ -14,6 +14,8 @@ Patches:
   * route BO mmap/munmap through the cached SweetMali mappings in the shim
   * survive a failed staging-resource allocation instead of dereferencing NULL
   * limit the eager Aegir tiler heap to 32 MiB
+  * keep idle BOs 30 s within 64 MiB in the BO cache (Jesvi-iOS, MIT)
+  * Panfrost's disk shader cache on Mach-O, keyed by LC_UUID (Jesvi-iOS, MIT); s21glcache=0 turns it off
 """
 import argparse
 import pathlib
@@ -50,6 +52,7 @@ def main() -> int:
         "src/panfrost/lib/kmod/pan_kmod.h",
         "src/panfrost/lib/kmod/pan_kmod.c",
         "src/gallium/drivers/panfrost/pan_bo.c",
+        "src/gallium/drivers/panfrost/pan_disk_cache.c",
         "src/gallium/drivers/panfrost/pan_screen.c",
         "src/gallium/drivers/panfrost/pan_fence.c",
         "src/gallium/drivers/panfrost/pan_context.c",
@@ -228,6 +231,149 @@ s21_pipe_loader_release(struct pipe_loader_device **dev)
                         panfrost_bo_size(bo))) {
 #else
    if (os_munmap((void *)(uintptr_t)bo->ptr.cpu, panfrost_bo_size(bo))) {
+#endif
+'''),
+        # Kit 124, from Jesvi-iOS tools/mesa/panfrost-retain.patch (MIT; see THIRD_PARTY_JESVI.md): CoreAnimation makes
+        # its offscreen targets in bursts 5-25 s apart, so upstream's 2 s let every burst find the cache empty.
+        ('/* This file implements a userspace BO cache.',
+         '''#ifdef S21_IOS
+#define S21_BO_IDLE_S 30
+#define S21_BO_BUDGET (64ull << 20)
+static uint64_t s21_bo_cached; /* bytes; under bo_cache.lock (one device in a process) */
+#endif
+
+/* This file implements a userspace BO cache.'''),
+        ('''      list_del(&entry->bucket_link);
+      list_del(&entry->lru_link);
+
+''',
+         '''      list_del(&entry->bucket_link);
+      list_del(&entry->lru_link);
+#ifdef S21_IOS
+      s21_bo_cached -= panfrost_bo_size(entry);
+#endif
+
+'''),
+        ('''      if (time.tv_sec - entry->last_used <= 2)
+         break;
+
+      list_del(&entry->bucket_link);
+      list_del(&entry->lru_link);
+''',
+         '''#ifdef S21_IOS
+      /* the newest one stays whatever its size: panfrost_bo_cache_put() still names it after this */
+      if (list_is_singular(&dev->bo_cache.lru) ||
+          (time.tv_sec - entry->last_used <= S21_BO_IDLE_S &&
+           s21_bo_cached <= S21_BO_BUDGET))
+         break;
+      s21_bo_cached -= panfrost_bo_size(entry);
+#else
+      if (time.tv_sec - entry->last_used <= 2)
+         break;
+#endif
+
+      list_del(&entry->bucket_link);
+      list_del(&entry->lru_link);
+'''),
+        ('''   list_addtail(&bo->bucket_link, bucket);
+''',
+         '''   list_addtail(&bo->bucket_link, bucket);
+#ifdef S21_IOS
+   s21_bo_cached += panfrost_bo_size(bo);
+#endif
+'''),
+        ('''         list_del(&entry->bucket_link);
+         list_del(&entry->lru_link);
+''',
+         '''         list_del(&entry->bucket_link);
+         list_del(&entry->lru_link);
+#ifdef S21_IOS
+         s21_bo_cached -= panfrost_bo_size(entry);
+#endif
+'''),
+    ])
+
+    # Kit 124, from Jesvi-iOS tools/mesa/panfrost-disk-cache-darwin.patch (MIT), for Mesa 26.2: a Mach-O image has no ELF
+    # build-id, so the linker's LC_UUID (made from the image's contents) names the cache. No UUID or no directory: no cache.
+    edit(MESA / "src/gallium/drivers/panfrost/pan_disk_cache.c", [
+        ('#include "pan_context.h"\n#include "pan_trace.h"\n',
+         '''#include "pan_context.h"
+#include "pan_trace.h"
+
+#if defined(S21_IOS) && defined(ENABLE_SHADER_CACHE)
+#include <dlfcn.h>
+#include <errno.h>
+#include <stdlib.h>
+#include <sys/stat.h>
+#include <sys/sysctl.h>
+#include <unistd.h>
+#include <mach-o/loader.h>
+
+/* Where this process keeps its compiled shaders: $HOME/Library/Caches/s21-gl-cache, or
+ * /private/var/mobile/Library/Caches/s21-gl-cache without a HOME. Mesa is built with the cache off by
+ * default, so nothing is written unless this says so. Boot-arg s21glcache=0 turns it off. */
+static bool
+s21_shader_cache_dir(void)
+{
+   char args[1024] = "", dir[1024];
+   size_t size = sizeof(args) - 1;
+   const char *at, *home = getenv("HOME");
+
+   if (getenv("MESA_SHADER_CACHE_DIR") != NULL)
+      return true;
+   if (sysctlbyname("kern.bootargs", args, &size, NULL, 0) == 0) {
+      for (at = args; (at = strstr(at, "s21glcache=0")) != NULL; at += 12) {
+         if (at == args || at[-1] == ' ')
+            return false;
+      }
+   }
+   if (home == NULL || *home != '/' || home[1] == 0)
+      home = "/private/var/mobile";
+   snprintf(dir, sizeof(dir), "%s/Library/Caches/s21-gl-cache", home);
+   if ((mkdir(dir, 0700) != 0 && errno != EEXIST) || access(dir, W_OK) != 0)
+      return false;
+   setenv("MESA_SHADER_CACHE_DIR", dir, 1);
+   setenv("MESA_SHADER_CACHE_DISABLE", "false", 1);
+   setenv("MESA_SHADER_CACHE_MAX_SIZE", "64M", 0);
+   return true;
+}
+
+static bool
+s21_image_uuid(char hex[33])
+{
+   Dl_info dl;
+
+   if (dladdr((const void *)panfrost_disk_cache_init, &dl) == 0 || dl.dli_fbase == NULL)
+      return false;
+   const struct mach_header_64 *mh = dl.dli_fbase;
+   if (mh->magic != MH_MAGIC_64)
+      return false;
+   const struct load_command *lc = (const struct load_command *)(mh + 1);
+   for (uint32_t i = 0; i < mh->ncmds; i++) {
+      if (lc->cmd == LC_UUID) {
+         const uint8_t *uuid = ((const struct uuid_command *)lc)->uuid;
+         for (unsigned k = 0; k < 16; k++)
+            snprintf(hex + 2 * k, 3, "%02x", uuid[k]);
+         return true;
+      }
+      lc = (const struct load_command *)((const uint8_t *)lc + lc->cmdsize);
+   }
+   return false;
+}
+#endif
+'''),
+        ('''   const struct build_id_note *note =
+''',
+         '''#ifdef S21_IOS
+   char timestamp[33];
+   if (!s21_shader_cache_dir() || !s21_image_uuid(timestamp))
+      return;
+#else
+   const struct build_id_note *note =
+'''),
+        ('''   _mesa_sha1_format(timestamp, id_sha1);
+''',
+         '''   _mesa_sha1_format(timestamp, id_sha1);
 #endif
 '''),
     ])

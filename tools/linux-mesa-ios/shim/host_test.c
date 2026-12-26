@@ -6,11 +6,13 @@
 #include <assert.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mman.h>
+#include <time.h>
 #include <unistd.h>
 
 #include "drm-uapi/panfrost_drm.h"
@@ -255,6 +257,91 @@ test_syncobjs(int fd)
    assert(drmSyncobjWait(fd, &h, 1, 0, 0, NULL) == -ETIMEDOUT);
 }
 
+static int64_t
+mono(void)
+{
+   struct timespec t;
+   clock_gettime(CLOCK_MONOTONIC, &t);
+   return (int64_t)t.tv_sec * 1000000000LL + t.tv_nsec;
+}
+
+struct late {
+   int fd;
+   uint32_t h;
+};
+
+static void *
+signal_late(void *arg)
+{
+   struct late *l = arg;
+   nanosleep(&(struct timespec){ .tv_nsec = 150000000L }, NULL);
+   assert(drmSyncobjSignal(l->fd, &l->h, 1) == 0);
+   return NULL;
+}
+
+/* Kit 124: a fence taken from a syncobj sees the signal that comes later, and a wait sleeps until it does. */
+static void
+test_syncobj_shared_fence(int fd)
+{
+   uint32_t ctx = 0, fence = 0, other = 0, first = 99;
+   pthread_t t;
+
+   assert(drmSyncobjCreate(fd, 0, &ctx) == 0);
+   assert(drmSyncobjCreate(fd, DRM_SYNCOBJ_CREATE_SIGNALED, &fence) == 0);
+   assert(drmSyncobjTransfer(fd, fence, 0, ctx, 0, 0) == 0);
+   assert(drmSyncobjWait(fd, &fence, 1, 0, 0, NULL) == -ETIMEDOUT);
+
+   struct late l = { fd, ctx };
+   int64_t t0 = mono();
+   assert(pthread_create(&t, NULL, signal_late, &l) == 0);
+   assert(drmSyncobjWait(fd, &fence, 1, INT64_MAX, 0, &first) == 0);
+   int64_t took = mono() - t0;
+   assert(first == 0 && took >= 100000000LL && took < 3000000000LL);
+   pthread_join(t, NULL);
+
+   /* a reset of the source leaves the fence as it is; the source outlived by it */
+   assert(drmSyncobjReset(fd, &ctx, 1) == 0);
+   assert(drmSyncobjWait(fd, &ctx, 1, 0, 0, NULL) == -ETIMEDOUT);
+   assert(drmSyncobjWait(fd, &fence, 1, 0, 0, NULL) == 0);
+   assert(drmSyncobjTransfer(fd, fence, 0, fence, 0, 0) == 0);
+
+   /* the timeout is a moment, and it is kept */
+   t0 = mono();
+   assert(drmSyncobjWait(fd, &ctx, 1, t0 + 120000000LL, 0, NULL) == -ETIMEDOUT);
+   took = mono() - t0;
+   assert(took >= 110000000LL && took < 2000000000LL);
+
+   /* any of two, all of two */
+   uint32_t two[2] = { ctx, fence };
+   assert(drmSyncobjWait(fd, two, 2, 0, 0, &first) == 0 && first == 1);
+   assert(drmSyncobjWait(fd, two, 2, 0, DRM_SYNCOBJ_WAIT_FLAGS_WAIT_ALL, NULL) == -ETIMEDOUT);
+
+   /* a sync file's syncobj is never signalled here: no sleeping for it */
+   assert(drmSyncobjFDToHandle(fd, STDOUT_FILENO, &other) == 0);
+   t0 = mono();
+   assert(drmSyncobjWait(fd, &other, 1, INT64_MAX, 0, NULL) == -ETIMEDOUT);
+   assert(mono() - t0 < 1000000000LL);
+
+   assert(drmSyncobjDestroy(fd, ctx) == 0);
+   assert(drmSyncobjWait(fd, &fence, 1, 0, 0, NULL) == 0);
+   assert(drmSyncobjDestroy(fd, fence) == 0);
+   assert(drmSyncobjDestroy(fd, other) == 0);
+}
+
+/* Kit 124: the submit that the kernel refuses says so, and its fence is signalled all the same. */
+static void
+test_submit_error_signals(int fd)
+{
+   uint32_t sync = 0;
+   assert(drmSyncobjCreate(fd, 0, &sync) == 0);
+   struct drm_panfrost_submit sub = { .jc = 0x1000, .requirements = 0, .out_sync = sync };
+   s21_host_fail_submits(2);          /* the list selector and the full one it falls back to */
+   assert(drmIoctl(fd, DRM_IOCTL_PANFROST_SUBMIT, &sub) < 0);
+   s21_host_fail_submits(0);
+   assert(drmSyncobjWait(fd, &sync, 1, 0, 0, NULL) == 0);
+   assert(drmSyncobjDestroy(fd, sync) == 0);
+}
+
 static void
 test_syncobj_import_v17(int fd)
 {
@@ -497,6 +584,8 @@ main(void)
    test_heap_split(fd);
    test_syncobjs(fd);
    test_syncobj_import_v17(fd);
+   test_syncobj_shared_fence(fd);
+   test_submit_error_signals(fd);
    test_import_user(fd);
    test_submit_list_and_prime(fd);
    test_submit_pair(fd);

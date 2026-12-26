@@ -66,6 +66,7 @@ uint64_t s21_host_last_second_jc(void);
 size_t s21_host_last_struct_len(void);
 uint32_t s21_host_last_nread(void);
 void s21_host_fail_submit_range(unsigned count);
+void s21_host_fail_submits(unsigned count);      /* the next SUBMIT / SUBMIT_LIST calls answer -EIO */
 uint32_t s21_host_live_bos(void);
 uint32_t s21_host_last_map_va(void);
 void s21_host_fail_map(unsigned count);   /* fail the next count MAP_BO calls */
