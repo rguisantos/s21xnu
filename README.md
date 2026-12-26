@@ -26,7 +26,7 @@ and [`docs/tracker-s21u-20261209.md`](docs/tracker-s21u-20261209.md) (mirrored i
 | Manual brightness | Works | Control Center slider drives `AppleARMBacklight` → DSIM0 DCS `0x51` (`0208` + `0225`, `sweetbl=1`, 0 failed); auto-brightness pending ALS sensor hub driver (`0213` HID service ready) |
 | Battery, RTC & thermals | Works | Real `MAX77705` battery metrics (`0211`/`0212`), `S2MPS23` RTC (`0169`), 4-step TMU CPU/GPU throttling (78/82/86/92 °C) + GPADC thermistors + charge current capping (`0187`) |
 | Storage & Files app | Works | Mapped UFS writes (`0152`/`0165`), HFSX `APFSIOC_SYNC_ROOT_*` fsctls (`0226`), `S21TRUST102` FrontBoardServices app trust |
-| Haptics (`CS40L25A`) | In progress | Cirrus Logic `CS40L25A` (`0x40`, `devid=0x0040A25A`) probed and vibrated on hardware (`0227`); `/dev/redwood-haptic` char device wired (`0233`, `sweethaptic=3`); iOS HAL Actuator plug-in next |
+| Haptics (`CS40L25A`) | In progress | Cirrus Logic `CS40L25A` (`0x40`, `devid=0x0040A25A`) probed and vibrated on hardware (`0227`); `/dev/redwood-haptic` char device wired (`0233`, `sweethaptic=3`); UIKit feedback wired through `libs21ci` (kits 109-122); the HAL Actuator plug-in writes to the motor and `mkadt.py --haptics` adds `/product/haptics` (kit 124, needs a root with `SweetAudio.driver`; not run on the phone) |
 | Bluetooth (`BCM4389`) | In progress | Exynos 2100 UART1 (`0x10840000`) + `CMU_PERIC1`/`BT_EN`/`BT_WAKE` HCI probe (`0232`, `sweetbt=1`, pstore keep `0234`) |
 | Shutdown / Restart | In progress | Exynos 2100 `PMU_PS_HOLD_CONTROL` (`0x15860000 + 0x30c`) + `INFORM3` + `SWRESET` wired unconditionally to `PE_halt_restart` (`0225`/`0229`/`0234`) |
 | Audio, camera, cellular | Not implemented | Planned |

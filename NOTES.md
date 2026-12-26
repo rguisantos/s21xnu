@@ -1,5 +1,32 @@
 # iOS 16 on sweet (Redmi Note 10 Pro, SM7150) & Galaxy S21 Ultra (p3s, Exynos 2100) - working notes
 
+## Kit 124 (2026-12-26, branch claude/kit124 on top of claude/kit111 b8903cc, NOT run on the phone)
+Fixes brought from other ports after reading their code. What each rests on, and what would show it on the phone:
+- **Bluetooth (`0246`, `S21BT124`).** Samsung's `bcm4389C1_semco.hcd` starts with an 11-byte record that is not part of the
+  patch (`4c fc 08 e8 23 2c 00 99 92 02 00`). Logs 120-122 stop on record 0, `0xfc4c`, 12 bytes on the wire: that record. Two
+  Linux ports of the SM-G998B (`omnipha/linux-samsung-s21-exynos2100`, `papadopouloskyriakos/unboundsrv`) leave it out and
+  report `hci0` up. Left out here too; the third round streams the records without waiting (PixOS). Args: `bt_hcd_skip=0`,
+  `bt_stream=1` (always) or `2` (never). Look for `S21BT124 ... left out`, `first record fc4c answered`, `patchram N records
+  launched`, `READY hci=`. A download at 115200 takes about 40 s.
+- **GPU sync (`shim/s21_drm.c`, `S21SYNC124`).** From `jimmycarles9991-glitch/s21xnu` 832c653 and 5f5ca9d: a failed submit signals
+  its fence, `SYNCOBJ_TRANSFER` shares the fence, a wait sleeps. Changed from theirs: `timeout_nsec` is an absolute moment of
+  CLOCK_MONOTONIC (theirs took it for a length), WAIT_ALL is honoured, RESET affects one syncobj, sync-file imports are never slept
+  on, and no wait lasts over 6 s. Guess, not a finding: in our tree `ctx->syncobj` is created signalled and nothing resets
+  it, so this may not be what stalled Safari. A `S21SYNC124` line in a log would say that it matters.
+- **Smoothness.** `S21BLUR124` (`libs21ci`): SpringBoard's backdrops are captured at half scale, off with `s21blurhalf=0`. Panfrost's
+  disk shader cache works on Mach-O (`$HOME/Library/Caches/s21-gl-cache`, 64 MB, off with `s21glcache=0`) and idle BOs are kept 30 s within
+  64 MiB. Compare frame times and heat with and without; look at the dock and Control Center for a coarser blur.
+- **Haptics through the audio plug-in, prepared but not switched on.** `SweetAudio.c` sends the Actuator's peaks to
+  `/dev/redwood-haptic` from its own thread (`S21HAP124`, `sweetactuator=0`); `mkadt.py --haptics` and `adt_haptics.py IN OUT`
+  add `/product/haptics`; `0246` clears MobileGestalt's cache once when that node is there. The p3s root has neither
+  `SweetAudio.driver` nor `VirtualAudio.plugin` enabled, so do NOT use `--haptics` until a root has both. The UIKit hooks of kits
+  109-122 stay as they are; with both paths on, a tap may be felt twice.
+- **Power off (`0246`)** clears INFORM2 as well as INFORM3.
+- Licences: `tools/linux-mesa-ios/THIRD_PARTY_JESVI.md`, `tools/linux-mesa-ios/ciguard/NOTICE.md`. From the GPL Linux trees only facts were taken.
+- Host tests: `tools/linux-mesa-ios/shim/build-host-test.sh` (with Mesa 26.2.4's headers) and `tools/test_kit124.py` pass.
+- Not solved here: the clownfish black band (no port read has a fix; measure it with `S21SCR123`).
+- CI: see "Kit 124 builds" below.
+
 ## Kits 109–121 / logs 117–129 (2026-12-09 to 2026-12-11, branch claude/kit111, PR #11)
 - Hardware-confirmed (SM-G998B):
   - Clownfish (CollectionsPoster) no longer a tile puzzle since Kit 115: `0241` writes the IOSurface use count at +0x18 of the shared state page, where iOS 16.7 `IOSurfaceClientIsInUse` reads it (log 124, photos).
