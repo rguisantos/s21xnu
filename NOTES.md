@@ -40,8 +40,13 @@ values); the code is ours. Patches 0248 and 0249 are left free for kit 124.
 - **Boot kit (`docs/kit125.md`, in Portuguese; `tools/swap_kernel.py`).** The last kit's BOOT image, command line and `adt.bin` are in no repository, so
   the kit is a tool that takes the owner's image and changes only the kernel in it (shim, ADT and the ~605-byte command line stay; `--args` go to the
   ADT). `.github/workflows/boot-kit.yml` packs it with the kernel and the steps, and tries the swap with the real kernel in a made-up image.
-  Run 51969074419 (3d5e572) passed: artifact `kit125` 17919039602, ZIP sha256:073c6f40762b24e7e58a774b9c2fe895d2cacec83a6eb8c60993b13b65e3b619. The host test passes; on S21-baremetal's own test images the result is byte for byte what its packer makes. Not tried on a real BOOT image.
-- Next: the owner makes the image and tests on the phone: power off (cable out) and Bluetooth first, then `s21als=1`. After that, kit 124's `libs21ci`
+  Run 51969074419 (3d5e572) passed: artifact `kit125` 17919039602, ZIP sha256:073c6f40762b24e7e58a774b9c2fe895d2cacec83a6eb8c60993b13b65e3b619. The host test passes; on S21-baremetal's own test images the result is byte for byte what its packer makes. 
+
+- **Image built (2026-12-26).** The owner sent the kit 123 package. Its `kit86-boot.img.gz` is the kit 123 BOOT (`70ad7f2316d83faa…`; the package keeps old
+  file names). `swap_kernel.py` gave `kit125-boot.img` `d83bb098992960a8…` and, with `s21als=1`, `kit125-luz-boot.img` `df29eda4d408ee4c…`. Shim and
+  command line are byte for byte the same; every S21 log tag in kit 123's kernel is in this one, plus S21OFF125, S21BT124 and S21ALS125. The install script was
+  tried with a fake `su` and a fake `s21-troca.sh`. Package `kit125-boot-s21.zip` is in the project's files, not in git.
+- Next: the owner installs it and tests on the phone: power off (cable out) and Bluetooth first, then `s21als=1`. After that, kit 124's `libs21ci`
   and Mesa as a drop package (`gpu_drop_write.py` pins need the new SHA-256s), so that a regression can be told apart. Nothing has run on the phone.
 
 ## Kit 124 (2026-12-26, branch claude/kit124 on top of claude/kit111 b8903cc, NOT run on the phone)
