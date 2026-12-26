@@ -40,7 +40,7 @@ values); the code is ours. Patches 0248 and 0249 are left free for kit 124.
 - **Boot kit (`docs/kit125.md`, in Portuguese; `tools/swap_kernel.py`).** The last kit's BOOT image, command line and `adt.bin` are in no repository, so
   the kit is a tool that takes the owner's image and changes only the kernel in it (shim, ADT and the ~605-byte command line stay; `--args` go to the
   ADT). `.github/workflows/boot-kit.yml` packs it with the kernel and the steps, and tries the swap with the real kernel in a made-up image.
-  `tools/test_swap_kernel.py` passes; on S21-baremetal's own test images the result is byte for byte what its packer makes. Not tried on a real BOOT image.
+  Run 51969074419 (3d5e572) passed: artifact `kit125` 17919039602, ZIP sha256:073c6f40762b24e7e58a774b9c2fe895d2cacec83a6eb8c60993b13b65e3b619. The host test passes; on S21-baremetal's own test images the result is byte for byte what its packer makes. Not tried on a real BOOT image.
 - Next: the owner makes the image and tests on the phone: power off (cable out) and Bluetooth first, then `s21als=1`. After that, kit 124's `libs21ci`
   and Mesa as a drop package (`gpu_drop_write.py` pins need the new SHA-256s), so that a regression can be told apart. Nothing has run on the phone.
 
