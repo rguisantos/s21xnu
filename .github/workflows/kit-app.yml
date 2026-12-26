@@ -43,10 +43,16 @@ jobs:
           sdk=$ANDROID_HOME; tools=$sdk/cmdline-tools/latest/bin; img='system-images;android-34;google_apis;x86_64'
           (yes || true) | $tools/sdkmanager --licenses > /dev/null
           $tools/sdkmanager --install platform-tools emulator "$img" > /dev/null
+          export ANDROID_AVD_HOME=$HOME/.android/avd; mkdir -p $ANDROID_AVD_HOME
           echo no | $tools/avdmanager create avd -n t -k "$img" -d pixel_6 --force
           export PATH=$sdk/platform-tools:$PATH
-          nohup $sdk/emulator/emulator -avd t -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 3072 -partition-size 4096 > emu.log 2>&1 &
-          timeout 400 adb wait-for-device shell 'while [ "$(getprop sys.boot_completed)" != 1 ]; do sleep 2; done'
+          nohup $sdk/emulator/emulator -avd t -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect -memory 3072 > emu.log 2>&1 &
+          emu=$!
+          for i in $(seq 120); do
+            [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = 1 ] && break
+            [ $i != 120 ] && kill -0 $emu || { tail -40 emu.log; exit 1; }
+            sleep 2
+          done
           sleep 15
           python3 tools/kitapp/emulator_test.py app.apk s21/lab/s21xnu-p3s/dualboot shots
       - name: Screenshots
