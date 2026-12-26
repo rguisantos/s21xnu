@@ -25,8 +25,8 @@ estado)
 	[ -f "$TROCA" ] && echo "troca=1"
 	[ -f "$DIR/s21-log.sh" ] && echo "coletor=1"
 	echo "preparado=$(sha "$DIR/xnu-boot.img")"
-	# o Android está ligado: a volta já aconteceu e o pedido à Fox não serve mais
-	nosso_ors && rm -f "$ORS"
+	# com o Android de volta na BOOT, o pedido à Fox não serve mais; com o iOS gravado, ele ainda vai ser usado
+	if nosso_ors && sh "$DIR/s21xnu-switch.sh" status 2>/dev/null | grep -q ': stock$'; then rm -f "$ORS"; fi
 	for f in "$DIR"/xnu-log-*.txt; do
 		[ -f "$f" ] || continue
 		n=${f##*/xnu-log-}; n=${n%.txt}

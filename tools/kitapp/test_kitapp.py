@@ -62,6 +62,7 @@ def shell(sh, dual, t):
     assert boot.read_bytes() == android
     run('grava', sha(new), '1')
     assert boot.read_bytes() == new and marker.exists()
+    run('estado')                                  # the phone may still be shutting down: the request to Fox stays
     line = ors.read_text()
     assert line == 'cmd sh %s/s21-log.sh volta\n' % d
     marker.unlink()
@@ -83,8 +84,10 @@ def shell(sh, dual, t):
     assert ors.exists()
     ors.write_text(line)
     run('estado')
-    assert not ors.exists()
+    assert ors.exists()
     run('android', script=d / 's21-troca.sh')
+    run('estado')
+    assert not ors.exists()
     # a write that fails leaves nothing for Fox
     boot.write_bytes(image(b'something else'))
     run('grava', sha(new), '1', ok=False)
