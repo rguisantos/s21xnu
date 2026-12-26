@@ -118,11 +118,13 @@ def main():
     if not any('kit-teste' in (n.get('text') or '') for n in nodes()):
         tap('Show roots|Mostrar')
         tap('^Downloads$')
-    for _ in range(4):                             # a slow emulator can drop the first touch in the file picker
-        tap('kit-teste')
-        time.sleep(4)
-        if not any('kit-teste' in (n.get('text') or '') for n in nodes()):
+    for _ in range(10):                            # a slow emulator can drop a touch in the file picker
+        seen = [n.get('text') for n in nodes()]
+        if 'Kit de teste' in seen:
             break
+        if 'kit-teste.zip' in seen:
+            tap('kit-teste')
+        time.sleep(3)
     tap('^Kit de teste$', seconds=120)
     wait('Kit de teste conferido', seconds=180)
     shot('2-kit')
