@@ -125,7 +125,7 @@ def main():
     tap('Instalar e reiniciar')
     wait('grava a partição BOOT')
     shot('3-confirmar')
-    tap('Gravar e reiniciar')
+    tap('(?i)^gravar e reiniciar$')
     wait('BOOT com o teste', seconds=180)
     shot('4-gravado')
     assert digest(SIM + '/BOOT') == sha(new) == digest(SIM + '/cache/s21xnu/xnu-boot.img')
