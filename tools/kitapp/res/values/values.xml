@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app">S21 Kits</string>
+    <style name="App" parent="@android:style/Theme.Material">
+        <item name="android:colorPrimary">#16202b</item>
+        <item name="android:colorPrimaryDark">#0e151d</item>
+        <item name="android:colorAccent">#5cc8ff</item>
+    </style>
+</resources>
