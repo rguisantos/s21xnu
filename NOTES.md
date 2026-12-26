@@ -39,7 +39,17 @@ Fixes brought from other ports after reading their code. What each rests on, and
   add `/product/haptics`; `0246` clears MobileGestalt's cache once when that node is there. The p3s root has neither
   `SweetAudio.driver` nor `VirtualAudio.plugin` enabled, so do NOT use `--haptics` until a root has both. The UIKit hooks of kits
   109-122 stay as they are; with both paths on, a tap may be felt twice.
-- **Power off (`0246`)** clears INFORM2 as well as INFORM3.
+- **Power off (`0246`, `S21OFF124`)** writes 'p' (0x70) to INFORM2 bits 23:16, keeping the other bits, still clears INFORM3, then
+  drops PS_HOLD. The first version (b9f4495 and before) zeroed INFORM2; that was wrong for this phone.
+  Source, read only (GPL, facts only): omnipha/linux-samsung-s21-exynos2100, `drivers/regulator/s2mps2x-acpm-regulator.c`,
+  same SM-G998B. Its acceptance matrix (issue #244) says power off failed on v102 and passed on v103, whose
+  changes were the WTSR/SMPL clear and this INFORM2 tag. So INFORM2 alone may not be enough here.
+  Left for the next kit, because our kernel would have to write PMIC registers it only reads today:
+  1. S2MPS24 0xd2 bit 2 (WTSR) cleared;
+  2. S2MPS23: if 0x17 bit 4 is 0, update 0x15, 0x17, 0xD8; then 0xBB=0x81, 0xBC=0x00, 0xBD=0xA0, 0xBE=0x50, wait 50 ms;
+  3. ACPM enter_wfi, then the PMU NPU power bit and its status, before INFORM2 and PS_HOLD.
+  Test power off with the USB cable out first: machetie/p3s-mainline (`patches/poweroff-cable`; reported by another
+  thread, not read here) says a plugged cable restarts the phone while INST_ACOK_EN (0x1B bit 2) is set.
 - Licences: `tools/linux-mesa-ios/THIRD_PARTY_JESVI.md`, `tools/linux-mesa-ios/ciguard/NOTICE.md`. From the GPL Linux trees only facts were taken.
 - Host tests: `tools/linux-mesa-ios/shim/build-host-test.sh` (with Mesa 26.2.4's headers) and `tools/test_kit124.py` pass.
 - Not solved here: the clownfish black band (no port read has a fix; measure it with `S21SCR123`).

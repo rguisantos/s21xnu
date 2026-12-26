@@ -131,7 +131,7 @@ jobs:
           if [ ! -f xnu/patches/0246-s21-p3s-bt-extra-record-haptics-mg.patch ]; then exit 0; fi
           grep -q 'S21BT124' dxb/xnu/bsd/dev/s21_bt.c
           grep -q 's21_haptics_mg_v1' dxb/xnu/bsd/dev/s21_drop.c
-          grep -q 'clear INFORM2/3' dxb/xnu/iokit/Kernel/arm/SweetFramebuffer.cpp
+          grep -q 'S21OFF124' dxb/xnu/iokit/Kernel/arm/SweetFramebuffer.cpp
           grep -q 'S21ARGS124' dxb/xnu/pexpert/gen/bootargs.c
           LC_ALL=C grep -aqF 'sweet-boot-args' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
           LC_ALL=C grep -aqF 'S21BT124' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet

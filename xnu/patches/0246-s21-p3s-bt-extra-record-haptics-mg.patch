@@ -14,8 +14,11 @@ S21 Ultra (p3s), kit 124.
 2) MobileGestalt's cache is cleared once more when the device tree has /product/haptics
    (S21HAP124, bsd/dev/s21_drop.c), or iOS would go on answering "no closed-loop haptics" from it.
 
-3) Power off clears INFORM2 as well as INFORM3 before PS_HOLD goes low (SweetFramebuffer.cpp): a restart
-   reason left there outlives the power off (seen on the Note9 by cooblg/scion-kernel, d6b8a14).
+3) Power off puts 'p' (0x70) in INFORM2 bits 23:16, other bits kept, before PS_HOLD goes low
+   (S21OFF124, SweetFramebuffer.cpp): the value Samsung's own sec_reboot leaves for S-Boot when the
+   kernel asked for the power off, as omnipha/linux-samsung-s21-exynos2100 records for the SM-G998B
+   (facts only, no code taken). INFORM3 is still cleared, as in 0234. The PMIC and ACPM steps that tree
+   also does are not here.
 
 Not run on the phone yet.
 
@@ -221,8 +224,8 @@ diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFrame
  		for (;;) { __asm__ volatile ("wfi"); }
  	}
 -	if (type == 0 || type == 3) { /* kPEHaltCPU: clear INFORM3 + Exynos 2100 PMU PS_HOLD_CONTROL (0x30c) bit 8 = 0 */
-+	if (type == 0 || type == 3) { /* kPEHaltCPU: clear INFORM2/3 + Exynos 2100 PMU PS_HOLD_CONTROL (0x30c) bit 8 = 0 */
-+		s21_halt_pmu[0x808 / 4] = 0U;
++	if (type == 0 || type == 3) { /* kPEHaltCPU: S21OFF124 INFORM2 = 'p' (asked for), INFORM3 = 0, Exynos 2100 PMU PS_HOLD_CONTROL (0x30c) bit 8 = 0 */
++		s21_halt_pmu[0x808 / 4] = (s21_halt_pmu[0x808 / 4] & ~0x00ff0000U) | 0x00700000U;
  		s21_halt_pmu[0x80c / 4] = 0U;
  		__asm__ volatile ("dsb sy" ::: "memory");
  		s21_halt_pmu[0x30c / 4] &= ~0x100U;
