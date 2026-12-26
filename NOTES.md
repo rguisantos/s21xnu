@@ -46,6 +46,10 @@ values); the code is ours. Patches 0248 and 0249 are left free for kit 124.
   file names). `swap_kernel.py` gave `kit125-boot.img` `d83bb098992960a8…` and, with `s21als=1`, `kit125-luz-boot.img` `df29eda4d408ee4c…`. Shim and
   command line are byte for byte the same; every S21 log tag in kit 123's kernel is in this one, plus S21OFF125, S21BT124 and S21ALS125. The install script was
   tried with a fake `su` and a fake `s21-troca.sh`. Package `kit125-boot-s21.zip` is in the project's files, not in git.
+- **S21 Kits app (`docs/kit-app.md`, branch `claude/kit-app`).** Android app for the owner's side of a test: opens a kit (`kit.json`), checks it, runs
+  `prepara` and `teste`, and sends the log to the private repository `rguisantos/s21-kits`. An `openrecoveryscript` asks the recovery to run
+  `s21-log.sh volta`; that comes from TWRP's source (it runs once /data is unlocked) and has not been seen on this phone's OrangeFox. Host tests and an
+  Android 14 emulator with a made-up `su`: run 51987503611 passed (pick, check, write, request to the recovery, share). The app and KernelSU have not met yet.
 - Next: the owner installs it and tests on the phone: power off (cable out) and Bluetooth first, then `s21als=1`. After that, kit 124's `libs21ci`
   and Mesa as a drop package (`gpu_drop_write.py` pins need the new SHA-256s), so that a regression can be told apart. Nothing has run on the phone.
 
