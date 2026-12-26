@@ -1,5 +1,40 @@
 # iOS 16 on sweet (Redmi Note 10 Pro, SM7150) & Galaxy S21 Ultra (p3s, Exynos 2100) - working notes
 
+## Kit 125 (2026-12-26, branch claude/kit125 on top of claude/kit124 95c53b4, NOT run on the phone)
+Two kernel pieces whose facts come from the Linux ports of the same SM-G998B. Only facts were taken from the GPL trees (registers, order,
+values); the code is ours. Patches 0248 and 0249 are left free for kit 124.
+- **Power off (`0250`, `S21OFF125`), on by default, `s21off=0` goes back to kit 124's.** `s21_pmic_halt()` (`bsd/dev/sweet_s21keys.c`) runs before
+  INFORM2 and PS_HOLD, over the ACPM channel that already reads the power key and writes the RTC's read request:
+  1. S2MPS23 RTC page (type 2) 0x01 bits 7:6 (SMPL, WTSR) cleared; S2MPS24 (speedy channel 1) **0x18** bit 2 (WTSR) cleared. Kit 124's list
+     says 0xd2: that was the value read back in the source's report, not the register.
+  2. S2MPS23, unless its revision (common page 0x0D, low nibble) is 0: if 0x17 bit 4 is 0, then 0x15[4:0]=0x10, 0x17 bit 5, 0xD8 bit 2;
+     always 0xBB=0x81, 0xBC=0, 0xBD=0xA0, 0xBE=0x50, wait 50 ms.
+  3. ACPM channel 4: enter_wfi (1<<22), no answer awaited. PMU 0x3b20 bit 13, then wait for 0x0a10 bit 22, 50 ms at most.
+  Every wait ends; if the APM does not answer, the halt goes on to PS_HOLD as before. Other users of the channel are parked first. Restart is unchanged.
+  Source: omnipha/linux-samsung-s21-exynos2100 `drivers/regulator/s2mps2x-acpm-regulator.c` and `drivers/rtc/rtc-s2mps23-acpm.c`; issue #244: failed
+  on v102, stayed off until the power key on v103 (one test).
+  **With the USB cable in, expect a restart.** machetie/p3s-mainline measured it (`plans/charge-mode.md`), and clearing INST_ACOK_EN (0x1B bit 2) did not
+  stop it there. We leave that bit alone; `s21offacok=0/1` clears or sets it for a test. So test with the cable out, and wait 45 s.
+  At boot, two `s21 halt: S21OFF125` lines give the PMIC's power-on and power-off reasons and the PMU's reset status. After a good power off the source
+  read rst_stat 80010000, offsrc 10, and pwronsrc 04 (01 in machetie's table for the power key).
+- **Auto brightness (`0251` driver, `0252` HID side, `S21ALS125`), off by default, `s21als=1` turns it on.** The rear TSL2510 (I2C 0x29, hsi2c_6 =
+  gpp3-0/1, bit-banged) replaces the fixed level of `0213`. Read every 500 ms (`s21alsms=`), sent to iOS when it moves by more than 5% and 1 lux, or
+  every 10 s. It turns on LDO26 and LDO27 only if both already read 1.8 V, writing only their on bits; it gives the bus up if the pins are in other
+  use, not idle, or the chip's id is not 5c. If it fails, the fixed level stays. Note that it looks out of the BACK: a phone on a table reads dark. The
+  front sensor is behind Samsung's sensor hub and is not driven.
+  Source: omnipha `drivers/iio/light/tsl2510.c` and `exynos2100-p3s.dts` (works there on v96). The SCL/SDA order (gpp3-0/gpp3-1) follows our other HSI2C
+  buses and is a guess for this one; if it is wrong the log says `no TSL2510`.
+  To test: `s21als=1`, Auto-Brightness on (Settings > Accessibility > Display & Text Size), cover the back, then light it. Look for `als: S21ALS125
+  TSL2510 id 5c` and `#1 N lux`, then `ALS has a sensor`.
+- Host tests: `tools/test_kit125.py` compiles both drivers' own source against a made-up APM and a made-up sensor (write order, revision 0, no answer,
+  channel busy; I2C, set-up values, lux). They show that the code does what is written here, not that the phone agrees.
+- Not in this kit: the speaker without the DSP (t2s-mainline: signed `calliope_sram.bin` and two hypervisor calls; never run on the Ultra and may hang it),
+  the torch (S2MPB02), and viva-gpu's Metal. Sources are in the project's research document.
+- CI: see "Kit 125 builds" below.
+
+### Kit 125 builds
+- (pending)
+
 ## Kit 124 (2026-12-26, branch claude/kit124 on top of claude/kit111 b8903cc, NOT run on the phone)
 Fixes brought from other ports after reading their code. What each rests on, and what would show it on the phone:
 - **Bluetooth (`0246`, `S21BT124`).** Samsung's `bcm4389C1_semco.hcd` starts with an 11-byte record that is not part of the

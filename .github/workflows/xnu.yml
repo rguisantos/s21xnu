@@ -54,6 +54,9 @@ jobs:
       - name: Kit 124 host tests (haptics node, patchram extra record)
         run: python3 tools/test_kit124.py
 
+      - name: Kit 125 host tests (power-off sequence, light sensor)
+        run: python3 tools/test_kit125.py
+
       - name: Poster Metal registry regression
         run: python3 tools/test_poster_0215.py
 
@@ -135,6 +138,15 @@ jobs:
           grep -q 'S21ARGS124' dxb/xnu/pexpert/gen/bootargs.c
           LC_ALL=C grep -aqF 'sweet-boot-args' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
           LC_ALL=C grep -aqF 'S21BT124' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
+
+      - name: Verify the Kit 125 patches (0250-0252) applied
+        run: |
+          if [ ! -f xnu/patches/0250-s21-p3s-acpm-power-off.patch ]; then exit 0; fi
+          grep -q 'S21OFF125' dxb/xnu/bsd/dev/sweet_s21keys.c
+          grep -q 's21_pmic_halt' dxb/xnu/iokit/Kernel/arm/SweetFramebuffer.cpp
+          grep -q 'S21ALS125' dxb/xnu/iokit/Kernel/arm/hid/SweetHID.cpp
+          LC_ALL=C grep -aqF 'S21OFF125' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
+          LC_ALL=C grep -aqF 'S21ALS125' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
 
       - name: Verify Kit 77 extended GPU pool
         if: github.ref_name == 'codex/ci-kit77' || github.ref_name == 'codex/ci-kit84' || github.ref_name == 'codex/ci-kit85'

@@ -1,0 +1,367 @@
+diff --git a/bsd/dev/sweet_s21keys.c b/bsd/dev/sweet_s21keys.c
+index aca9f69..5b5cc6c 100644
+--- a/bsd/dev/sweet_s21keys.c
++++ b/bsd/dev/sweet_s21keys.c
+@@ -25,12 +25,19 @@
+  * otherwise starts every boot in 1970, and with that every TLS certificate is "not yet valid".
+  * Boot-arg sweetrtc=0 leaves the calendar alone. Read only: nothing is written back to the RTC except the
+  * RUDR request that loads its read buffer.
++ *
++ * 0250: the ACPM command is shared (s21_pmic_rd/s21_pmic_wr, one at a time) and s21_pmic_halt() prepares the
++ * PMICs for power off. Facts (registers, order, values) from omnipha/linux-samsung-s21-exynos2100, which passed
++ * its power-off test on the same SM-G998B (issue #244, v103); the code is ours. Speedy channel 0 = S2MPS23,
++ * 1 = S2MPS24 (sub PMIC). Boot-args: s21off=0 leaves all of this out (PS_HOLD only, as before),
++ * s21offacok=1 / 0 sets / clears INST_ACOK_EN (0x1B bit 2; the default leaves it as it is).
+  */
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
+ #include <sys/param.h>
+ #include <sys/systm.h>
+ #include <kern/clock.h>
+ #include <kern/thread.h>
++#include <kern/locks.h>
+ #include <kern/sched_prim.h>
+ #include <machine/machine_routines.h>
+ #include <pexpert/pexpert.h>
+@@ -53,7 +60,9 @@ int sweet_s21keys_start(void);
+ #define SK_INTSR1     0x28U
+ 
+ static vm_offset_t sk_alive, sk_sram, sk_mbox;
+-static struct { uint32_t txr, txf, txb, rxr, rxf, rxb, len, sz; } kq;
++struct sk_queue { uint32_t txr, txf, txb, rxr, rxf, rxb, len, sz; };
++static struct sk_queue kq;          /* channel 2: the PMICs */
++static struct sk_queue kw;          /* channel 4: the APM's own commands (0250); len 0 = not usable */
+ static int kq_ok;
+ static uint32_t kq_seq, kq_err;
+ static int sk_started, sk_chan;
+@@ -72,15 +81,13 @@ sk_log(const char *fmt, ...)
+ #define SR(o)      (*(volatile uint32_t *)(sk_sram + (o)))
+ #define MB(o)      (*(volatile uint32_t *)(sk_mbox + (o)))
+ 
++/* the queue of one ACPM channel from the APM's table; 0 = usable */
+ static int
+-kq_init(void)
++kq_find(uint32_t ch, struct sk_queue *q)
+ {
+-	sk_sram = ml_io_map(SK_SRAM, SK_SRAM_SIZE);
+-	sk_mbox = ml_io_map(SK_MBOX, 0x1000);
+-	if (!sk_sram || !sk_mbox) {
+-		return -1;
+-	}
+ 	uint32_t chans = SR(SK_INIT + 8), apmax = SR(SK_INIT + 24);
++	struct sk_queue n;
++
+ 	if (chans == 0 || chans >= SK_SRAM_SIZE || apmax == 0 || apmax > 32) {
+ 		sk_log("keys: acpm bad initdata %x %u", chans, apmax);
+ 		return -1;
+@@ -90,28 +97,43 @@ kq_init(void)
+ 		if (e + 72U > SK_SRAM_SIZE) {
+ 			break;
+ 		}
+-		if (SR(e) != SK_CH) {
++		if (SR(e) != ch) {
+ 			continue;
+ 		}
+ 		uint32_t type = SR(e + 12);
+-		kq.txr = SR(e + 16); kq.txf = SR(e + 20); kq.txb = SR(e + 24);
+-		kq.rxr = SR(e + 40); kq.rxf = SR(e + 44); kq.rxb = SR(e + 48);
+-		kq.len = SR(e + 52); kq.sz = SR(e + 56);
+-		if (type != 1 || kq.len < 2 || kq.len > 64 || kq.sz < 16 || kq.sz > 64 ||
+-		    kq.txb + kq.len * kq.sz > SK_SRAM_SIZE || kq.rxb + kq.len * kq.sz > SK_SRAM_SIZE ||
+-		    kq.txr >= SK_SRAM_SIZE || kq.txf >= SK_SRAM_SIZE || kq.rxr >= SK_SRAM_SIZE || kq.rxf >= SK_SRAM_SIZE) {
+-			sk_log("keys: acpm ch%u unusable type %u len %u sz %u", SK_CH, type, kq.len, kq.sz);
++		n.txr = SR(e + 16); n.txf = SR(e + 20); n.txb = SR(e + 24);
++		n.rxr = SR(e + 40); n.rxf = SR(e + 44); n.rxb = SR(e + 48);
++		n.len = SR(e + 52); n.sz = SR(e + 56);
++		if (type != 1 || n.len < 2 || n.len > 64 || n.sz < 16 || n.sz > 64 ||
++		    n.txb + n.len * n.sz > SK_SRAM_SIZE || n.rxb + n.len * n.sz > SK_SRAM_SIZE ||
++		    n.txr >= SK_SRAM_SIZE || n.txf >= SK_SRAM_SIZE || n.rxr >= SK_SRAM_SIZE || n.rxf >= SK_SRAM_SIZE) {
++			sk_log("keys: acpm ch%u unusable type %u len %u sz %u", ch, type, n.len, n.sz);
+ 			return -1;
+ 		}
++		*q = n;
+ 		return 0;
+ 	}
+-	sk_log("keys: acpm ch%u not found", SK_CH);
++	sk_log("keys: acpm ch%u not found", ch);
+ 	return -1;
+ }
+ 
+-/* one ACPM MFD command (cmd[1] = FUNC_READ 0, or FUNC_WRITE 1 | value << 8); 0 = ok */
+ static int
+-kq_cmd(uint32_t type, uint32_t reg, uint32_t cmd1, uint8_t *val)
++kq_init(void)
++{
++	sk_sram = ml_io_map(SK_SRAM, SK_SRAM_SIZE);
++	sk_mbox = ml_io_map(SK_MBOX, 0x1000);
++	if (!sk_sram || !sk_mbox) {
++		return -1;
++	}
++	return kq_find(SK_CH, &kq);
++}
++
++/*
++ * one ACPM MFD command (cmd[1] = FUNC_READ 0, or FUNC_WRITE 1 | value << 8); 0 = ok. Bits 7:4 of type are
++ * the speedy channel. Only for kq_cmd() and s21_pmic_halt(): one caller at a time.
++ */
++static int
++kq_raw(uint32_t type, uint32_t reg, uint32_t cmd1, uint8_t *val)
+ {
+ 	if (++kq_seq >= 64) {
+ 		kq_seq = 1;
+@@ -127,7 +149,7 @@ kq_cmd(uint32_t type, uint32_t reg, uint32_t cmd1, uint8_t *val)
+ 	if (next == SR(kq.txr)) {
+ 		return -2;   /* tx full */
+ 	}
+-	uint32_t cmd0 = (reg & 0xFFU) | ((type & 0xFU) << 8) | (0U << 12) | ((kq_seq & 0x3FU) << 16);
++	uint32_t cmd0 = (reg & 0xFFU) | ((type & 0xFFU) << 8) | ((kq_seq & 0x3FU) << 16);
+ 	uint32_t base = kq.txb + kq.sz * front;
+ 	SR(base) = cmd0;
+ 	for (uint32_t w = 1; w < kq.sz / 4; w++) {
+@@ -170,6 +192,33 @@ kq_cmd(uint32_t type, uint32_t reg, uint32_t cmd1, uint8_t *val)
+ 	return -4;   /* no reply */
+ }
+ 
++static void sk_wait(unsigned ms);
++static LCK_GRP_DECLARE(kq_grp, "s21acpm");
++static LCK_MTX_DECLARE(kq_mtx, &kq_grp);
++static volatile int kq_busy, kq_halt;   /* 0250: a command is under way; the halt owns the channel */
++static int kq_up;                       /* channel 2 has answered once */
++
++static int
++kq_cmd(uint32_t type, uint32_t reg, uint32_t cmd1, uint8_t *val)
++{
++	for (;;) {
++		lck_mtx_lock(&kq_mtx);
++		kq_busy = 1;
++		__asm__ volatile ("dsb sy" ::: "memory");
++		if (!kq_halt) {
++			int r = kq_raw(type, reg, cmd1, val);
++
++			__asm__ volatile ("dsb sy" ::: "memory");
++			kq_busy = 0;
++			lck_mtx_unlock(&kq_mtx);
++			return r;
++		}
++		kq_busy = 0;
++		lck_mtx_unlock(&kq_mtx);
++		sk_wait(1000);          /* powering off: nobody else talks to the PMIC any more */
++	}
++}
++
+ static int
+ kq_read(uint32_t type, uint32_t reg, uint8_t *val)
+ {
+@@ -184,6 +233,153 @@ kq_write(uint32_t type, uint32_t reg, uint8_t value)
+ 	return kq_cmd(type, reg, 1U | ((uint32_t)value << 8), &ignored);
+ }
+ 
++/* 0250: one PMIC register for the other drivers (thread context only); 0 = ok */
++int
++s21_pmic_rd(unsigned speedy, unsigned type, unsigned reg, uint8_t *val)
++{
++	return kq_up ? kq_cmd(type | (speedy << 4), reg, 0, val) : -9;
++}
++
++int
++s21_pmic_wr(unsigned speedy, unsigned type, unsigned reg, uint8_t value)
++{
++	uint8_t ignored;
++
++	return kq_up ? kq_cmd(type | (speedy << 4), reg, 1U | ((uint32_t)value << 8), &ignored) : -9;
++}
++
++/* S21OFF125: power off */
++#define SO_COMMON   0x00U   /* type 0: S2MPS23 common page */
++#define SO_MAIN     0x01U   /* type 1: S2MPS23 PMIC page */
++#define SO_RTC      0x02U   /* type 2: S2MPS23 RTC page */
++#define SO_SUB      0x11U   /* type 1 on speedy channel 1: S2MPS24 PMIC page */
++#define SO_WFI_CH   4U
++#define SO_WFI      (1U << 22)
++
++static int so_on = 1, so_acok = -1;
++
++/* change the bits of mask; nothing is written when they are right already */
++static int
++so_update(uint32_t page, uint32_t reg, uint8_t mask, uint8_t bits)
++{
++	uint8_t v = 0, ignored;
++	int r = kq_raw(page, reg, 0, &v);
++
++	if (r != 0 || (v & mask) == bits) {
++		return r;
++	}
++	return kq_raw(page, reg, 1U | ((uint32_t)(uint8_t)((v & ~mask) | bits) << 8), &ignored);
++}
++
++static int
++so_sequence(void)
++{
++	static const uint8_t w[4][2] = { { 0xBB, 0x81 }, { 0xBC, 0x00 }, { 0xBD, 0xA0 }, { 0xBE, 0x50 } };
++	uint8_t v = 0;
++	int r;
++
++	if ((r = kq_raw(SO_MAIN, 0x17, 0, &v)) != 0) {
++		return r;
++	}
++	if (!(v & 0x10U)) {
++		if ((r = so_update(SO_MAIN, 0x15, 0x1F, 0x10)) != 0 ||
++		    (r = so_update(SO_MAIN, 0x17, 0x20, 0x20)) != 0 ||
++		    (r = so_update(SO_MAIN, 0xD8, 0x04, 0x04)) != 0) {
++			return r;
++		}
++	}
++	for (int i = 0; i < 4; i++) {
++		if ((r = kq_raw(SO_MAIN, w[i][0], 1U | ((uint32_t)w[i][1] << 8), &v)) != 0) {
++			return r;
++		}
++	}
++	delay(50000);
++	return 0;
++}
++
++/* "the cores are going to stop": a command without an answer, on the APM's own channel */
++static void
++so_enter_wfi(void)
++{
++	uint32_t front;
++
++	if (kw.len == 0 || (front = SR(kw.txf)) >= kw.len) {
++		return;
++	}
++	uint32_t next = (front + 1) % kw.len, base = kw.txb + kw.sz * front;
++
++	for (int t = 0; t < 50 && next == SR(kw.txr); t++) {
++		delay(20);
++	}
++	if (next == SR(kw.txr)) {
++		return;
++	}
++	SR(base) = SO_WFI | (1U << 16);         /* sequence number 1 */
++	for (uint32_t i = 1; i < kw.sz / 4; i++) {
++		SR(base + i * 4) = 0;
++	}
++	__asm__ volatile ("dsb sy" ::: "memory");
++	SR(kw.txf) = next;
++	__asm__ volatile ("dsb sy" ::: "memory");
++	MB(SK_INTGR0) = (1U << SO_WFI_CH) << 16;
++	__asm__ volatile ("dsb sy" ::: "memory");
++}
++
++/*
++ * The last PMIC work before PS_HOLD goes low, called by s21_halt_restart(). No lock, no log, no sleep, and every
++ * wait has an end: whatever fails here, the caller goes on to PS_HOLD. 1 = the sequence was sent, 0 = left out.
++ */
++int
++s21_pmic_halt(void)
++{
++	uint8_t id = 0;
++
++	if (!so_on || !kq_up) {
++		return 0;
++	}
++	kq_halt = 1;
++	__asm__ volatile ("dsb sy" ::: "memory");
++	for (int t = 0; t < 1500 && kq_busy; t++) {     /* a command takes 6 ms at most */
++		delay(20);
++	}
++	if (kq_raw(SO_COMMON, 0x0D, 0, &id) != 0 && kq_raw(SO_COMMON, 0x0D, 0, &id) != 0) {
++		return 0;                               /* the APM does not answer */
++	}
++	/* the restart sources: RTC WTSR (bit 6) and SMPL (bit 7), and the sub PMIC's WTSR */
++	(void)so_update(SO_RTC, 0x01, 0xC0, 0x00);
++	if ((id & 0x0FU) != 0 && so_acok >= 0) {
++		(void)so_update(SO_MAIN, 0x1B, 0x04, so_acok ? 0x04 : 0x00);
++	}
++	(void)so_update(SO_SUB, 0x18, 0x04, 0x00);
++	if ((id & 0x0FU) != 0) {                        /* revision 0 has no such sequence */
++		(void)so_sequence();
++	}
++	so_enter_wfi();
++	return 1;
++}
++
++/* what the last power off left behind, and whether the next one can use the PMIC (reads only) */
++static void
++so_report(void)
++{
++	static const uint8_t what[8][2] = { { SO_COMMON, 0x0D }, { SO_MAIN, 0x10 }, { SO_MAIN, 0x11 }, { SO_MAIN, 0x12 },
++		{ SO_MAIN, 0x17 }, { SO_MAIN, 0x1B }, { SO_RTC, 0x01 }, { SO_SUB, 0x18 } };
++	uint8_t v[8] = { 0 };
++	unsigned bad = 0;
++
++	for (int i = 0; i < 8; i++) {
++		if (kq_read(what[i][0], what[i][1], &v[i]) != 0) {
++			bad |= 1U << i;
++		}
++	}
++	if (kq_find(SO_WFI_CH, &kw) != 0) {
++		kw.len = 0;
++	}
++	sk_log("s21 halt: S21OFF125 %s acok %d wfi ch%u len %u | id %02x pwronsrc %02x offsrc %02x %02x r17 %02x r1b %02x "
++	    "rtc wtsr/smpl %02x sub wtsr %02x (unread %02x)", so_on ? "on" : "off (s21off=0)", so_acok, SO_WFI_CH, kw.len,
++	    v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], bad);
++}
++
+ /* 0169: days since 1970-01-01 of a civil date (H. Hinnant's days_from_civil) */
+ static int64_t
+ sk_days(int y, unsigned m, unsigned d)
+@@ -381,6 +577,17 @@ sweet_s21keys_start(void)
+ 
+ 		sweet_threadwatch_start();      /* 0171: osfmk/kern/sweet_threadwatch.c (boot-arg sweettw) */
+ 	}
++	PE_parse_boot_argn("s21off", &so_on, sizeof(so_on));
++	PE_parse_boot_argn("s21offacok", &so_acok, sizeof(so_acok));
++	kq_up = kq_ok;
++	if (kq_up) {
++		so_report();
++	}
++	{
++		extern void s21_tsl2510_start(void);
++
++		s21_tsl2510_start();           /* 0251: the light sensor (boot-arg s21als) */
++	}
+ 	if (!sk_use_vol && !kq_ok) {
+ 		return -1;
+ 	}
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index 144dd82..d5f864e 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -575,6 +575,7 @@ AppleARMBacklight::publishParameters(void)
+ extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+ extern "C" int (*PE_halt_restart)(unsigned int type);
+ static volatile uint32_t *s21_halt_pmu;
++extern "C" int s21_pmic_halt(void);     /* 0250: bsd/dev/sweet_s21keys.c, waits are bounded */
+ 
+ static int
+ s21_halt_restart(unsigned int type)
+@@ -591,6 +592,15 @@ s21_halt_restart(unsigned int type)
+ 		for (;;) { __asm__ volatile ("wfi"); }
+ 	}
+ 	if (type == 0 || type == 3) { /* kPEHaltCPU: S21OFF124 INFORM2 = 'p' (asked for), INFORM3 = 0, Exynos 2100 PMU PS_HOLD_CONTROL (0x30c) bit 8 = 0 */
++		if (s21_pmic_halt()) {
++			/* 0250: 0x3b20 bit 13, then wait for 0x0a10 bit 22 (50 ms at most) */
++			s21_halt_pmu[0x3b20 / 4] |= 1U << 13;
++			__asm__ volatile ("dsb sy" ::: "memory");
++			for (int i = 0; i < 1000 && !(s21_halt_pmu[0xa10 / 4] & (1U << 22)); i++) {
++				IODelay(50);
++			}
++			IODelay(200);
++		}
+ 		s21_halt_pmu[0x808 / 4] = (s21_halt_pmu[0x808 / 4] & ~0x00ff0000U) | 0x00700000U;
+ 		s21_halt_pmu[0x80c / 4] = 0U;
+ 		__asm__ volatile ("dsb sy" ::: "memory");
+@@ -608,6 +618,13 @@ s21_halt_arm(void)
+ 		s21_halt_pmu = (volatile uint32_t *)ml_io_map(0x15860000U, 0x4000);
+ 	}
+ 	PE_halt_restart = s21_halt_restart;
++	if (s21_halt_pmu != NULL) {     /* 0250: how the last run ended */
++		char line[112];
++
++		snprintf(line, sizeof(line), "s21 halt: S21OFF125 rst_stat %08x inform2 %08x inform3 %08x",
++		    s21_halt_pmu[0x404 / 4], s21_halt_pmu[0x808 / 4], s21_halt_pmu[0x80c / 4]);
++		sweet_mali_log_str(line);
++	}
+ 	sweet_mali_log_str("s21 halt: S21HALT108 PE_halt_restart forced (halt->PS_HOLD low, restart->SWRESET)");
+ }
+ 
