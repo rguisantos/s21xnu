@@ -54,7 +54,8 @@ def wait(pattern, enabled=False, seconds=60):
 
 def tap(pattern, **more):
     x0, y0, x1, y1 = map(int, re.findall(r'\d+', wait(pattern, enabled=True, **more).get('bounds')))
-    sh('input tap %d %d' % ((x0 + x1) // 2, (y0 + y1) // 2))
+    x, y = (x0 + x1) // 2, (y0 + y1) // 2
+    sh('input swipe %d %d %d %d 80' % (x, y, x, y))   # a tap of 0 ms is sometimes lost
     time.sleep(1)
 
 
@@ -118,12 +119,13 @@ def main():
     if not any('kit-teste' in (n.get('text') or '') for n in nodes()):
         tap('Show roots|Mostrar')
         tap('^Downloads$')
-    for _ in range(10):                            # a slow emulator can drop a touch in the file picker
+    for i in range(10):                            # a slow emulator can drop a touch in the file picker
         seen = [n.get('text') for n in nodes()]
         if 'Kit de teste' in seen:
             break
         if 'kit-teste.zip' in seen:
             tap('kit-teste')
+            print('touch', i, sh('dumpsys window | grep -E "mCurrentFocus|mObscuring"').strip())
         time.sleep(3)
     tap('^Kit de teste$', seconds=120)
     wait('Kit de teste conferido', seconds=180)
