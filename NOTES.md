@@ -67,8 +67,10 @@ Fixes brought from other ports after reading their code. What each rests on, and
   - `xnu`: 0246 and 0247 apply and compile in the kit 125 run 51963185501 (b78bf5a, which contains kit 124 up to 95c53b4 plus
     0250-0252). That kernel is kit 125's, `kernel.development.sweet`
     `529fe908543f907fe4b3c4414e6643e63e2016f06a3cc5d552e331e46fb17e4d`. The log's skipped patches are the old, replaced ones
-    (0030-0112) and four upstream ones, the same list a local apply gives. Kit 124 alone: run 51968266719 (6dc7ad2), queued since 15:28 UTC, no result yet.
-  - `kit86-userland` metal job (`S21AIR124`): not built yet. No machine in the first try of run 51963771100; run again at 15:28 UTC (job 160677027279), queued.
+    (0030-0112) and four upstream ones, the same list a local apply gives. Kit 124 alone: run 51968266719 (6dc7ad2),
+    success, same 25 skipped patches; `kernel.development.sweet`
+    `626e3ff1f6b44f9e527d521cc44aac38a27bdc55bc8a33e4b4a915156d54ea27`.
+  - `kit86-userland` metal job (`S21AIR124`): not built yet. No machine in the first try of run 51963771100; none again at 15:28 UTC (job 160677027279); third try at 16:32 UTC.
   - Earlier runs that say "failure" (51958229296, 51958231411, 51958233565, 51960005480, 51960049192, 51961877502, 51963818587) never
     started: "The job was not acquired by Runner of type hosted" (GitHub had no macOS machine). They say nothing about the code.
 
