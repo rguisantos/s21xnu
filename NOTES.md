@@ -54,7 +54,15 @@ Fixes brought from other ports after reading their code. What each rests on, and
 - Licences: `tools/linux-mesa-ios/THIRD_PARTY_JESVI.md`, `tools/linux-mesa-ios/ciguard/NOTICE.md`. From the GPL Linux trees only facts were taken.
 - Host tests: `tools/linux-mesa-ios/shim/build-host-test.sh` (with Mesa 26.2.4's headers) and `tools/test_kit124.py` pass.
 - Not solved here: the clownfish black band (no port read has a fix; measure it with `S21SCR123`).
-- CI: see "Kit 124 builds" below.
+- **Kit 124 builds** (nothing here has run on the phone):
+  - `libs21ci`: run 51958230910, success (e863662). `libs21ci.dylib` SHA-256
+    `6d1eca5812d37b34186d95e237e1df341df3fa43c99de6b077643bd0a86f8637`, `S21BLUR124` present.
+  - `userland` (SweetAudio): run 51963768994, success (1af2e65). Artifact `ios-tools` 17917338690, zip SHA-256
+    `6186b7ce8fe2dc763ab69142d2aa1baa7fea14e83003eec9787de62088bbb119`; `SweetAudio` is 88272 bytes.
+  - `xnu` (0246, 0247): run 51963818587 (1af2e65), queued at 14:52 UTC on 2026-12-26, no result yet.
+  - `kit86-userland` (Mesa, Metal): run 51963771100 (1af2e65), queued at the same time, no result yet.
+  - Earlier runs that say "failure" (51958229296, 51958231411, 51958233565, 51960005480, 51960049192, 51961877502) never
+    started: "The job was not acquired by Runner of type hosted" (GitHub had no macOS machine). They say nothing about the code.
 
 ## Kits 109–121 / logs 117–129 (2026-12-09 to 2026-12-11, branch claude/kit111, PR #11)
 - Hardware-confirmed (SM-G998B):
