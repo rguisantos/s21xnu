@@ -33,7 +33,8 @@ values); the code is ours. Patches 0248 and 0249 are left free for kit 124.
 - CI: see "Kit 125 builds" below.
 
 ### Kit 125 builds
-- (pending)
+- Run 51963061960 on 364d292: cancelled by the next one; that commit lacked three function declarations.
+- Run 51963185501 on b78bf5a: queued 2026-12-26 for a macOS runner. No kernel has been compiled yet; result to be added here.
 
 ## Kit 124 (2026-12-26, branch claude/kit124 on top of claude/kit111 b8903cc, NOT run on the phone)
 Fixes brought from other ports after reading their code. What each rests on, and what would show it on the phone:
