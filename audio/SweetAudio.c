@@ -5,7 +5,9 @@
  * "Copyright (c) 2026 the y2sios contributors", which builds on HackiOS by OOSEX GANG, MIT); the
  * licence text is in audio/LICENSE.z3sios. What changed: there is no kernel sound driver here, so
  * nothing is opened -- what iOS plays on the speaker is counted and dropped, the inputs are
- * silence, the actuator (haptics) is dropped. Messages start with "sweetaudio:".
+ * silence. Kit 124: what iOS plays on the actuator goes to the kernel's motor driver
+ * (/dev/redwood-haptic, patch 0233), as the plug-ins of Jesvi-iOS and Open Mapple do (MIT); boot-arg
+ * sweetactuator=0 drops it as before. Messages start with "sweetaudio:".
  *
  * Why it exists: iOS has no audio output device on this phone (no IOAudio2 driver, no codec), so
  * the audio session has no route, an AVPlayer item with an audio track never leaves rate 0 and
@@ -18,7 +20,7 @@
  *
  *   "Speaker"   stereo output (counted, dropped) + a silent stereo input
  *   "Hawking"   one silent input: VirtualAudio will not build the speaker route without it
- *   "Actuator"  one output channel: the Taptic Engine's waveforms (dropped)
+ *   "Actuator"  one output channel: the Taptic Engine's waveforms (to /dev/redwood-haptic)
  *   "Codec"     one silent input with a data source 'imic': the built-in microphone port
  *
  * The clock is mach_absolute_time(): exactly SWEET_AUDIO_RATE frames a second.
@@ -29,6 +31,7 @@
 #include <CoreFoundation/CFPlugInCOM.h>
 #include <CoreAudioTypes/CoreAudioTypes.h>
 #include <errno.h>
+#include <dispatch/dispatch.h>
 #include <fcntl.h>
 #include <math.h>
 #include <sys/ioctl.h>
@@ -36,6 +39,7 @@
 #include <mach/mach_time.h>
 #include <pthread.h>
 #include <stdarg.h>
+#include <stdatomic.h>
 #include <stdio.h>
 #include <string.h>
 #include <unistd.h>
@@ -364,12 +368,16 @@ release(__unused void *driver)
 	return 1;
 }
 
+static void haptic_start(void *arg);
+
 static OSStatus
 initialize(__unused AudioServerPlugInDriverRef driver, AudioServerPlugInHostRef the_host)
 {
+	static dispatch_once_t once;
 	mach_timebase_info_data_t timebase;
 
 	host = the_host;
+	dispatch_once_f(&once, NULL, haptic_start);
 	mach_timebase_info(&timebase);
 	ticks_per_frame = 1e9 * timebase.denom / timebase.numer / SWEET_AUDIO_RATE;
 	say("sweetaudio: initialized: Speaker, Hawking, Actuator, Codec (silent, %u Hz)\n", (unsigned)SWEET_AUDIO_RATE);
@@ -946,8 +954,70 @@ begin_end_io_operation(__unused AudioServerPlugInDriverRef driver, __unused Audi
 	return 0;
 }
 
-/* What iOS plays on the actuator (haptics): no motor driver here; the first few are said. */
+/*
+ * What iOS plays on the actuator (haptics): a waveform of one channel. The CS40L25A is driven in pulses
+ * (0233), so a buffer becomes its loudest sample, and the kernel makes a 15 ms pulse of that strength from
+ * it (none under 8 %, at most one in 30 ms). The kernel talks to the chip over a bit-banged I2C bus inside
+ * the write, which takes milliseconds: a thread of its own does it, and this one, the HAL's I/O thread,
+ * only leaves the number and wakes it. iOS plays here only when the device tree has /product/haptics with
+ * "closed-loop" (tools/mkadt.py --haptics).
+ */
 static unsigned haptic_said;
+static atomic_int haptic_peak;                  /* the loudest sample not yet written; 0: nothing to do */
+static dispatch_semaphore_t haptic_wake;
+
+static void *
+haptic_thread(__unused void *arg)
+{
+	int fd = -1, tries = 0;
+	bool said = false;
+
+	pthread_setname_np("sweetaudio haptic");
+	for (;;) {
+		dispatch_semaphore_wait(haptic_wake, DISPATCH_TIME_FOREVER);
+		int peak = atomic_exchange(&haptic_peak, 0);
+
+		if (peak <= 0) {
+			continue;
+		}
+		if (fd < 0 && tries < 5) {
+			tries++;
+			fd = open("/dev/redwood-haptic", O_WRONLY | O_CLOEXEC);
+		}
+		int16_t sample = (int16_t)(peak > 32767 ? 32767 : peak);
+		ssize_t n = fd >= 0 ? write(fd, &sample, sizeof(sample)) : -1;
+
+		if (!said) {
+			said = true;
+			say("sweetaudio: S21HAP124 first pulse to the motor: peak %d, open %s, write %ld errno %d\n", peak,
+			    fd >= 0 ? "ok" : "failed", (long)n, n < 0 ? errno : 0);
+		}
+	}
+	return NULL;
+}
+
+static void
+haptic_start(void *arg)
+{
+	char args[1024] = "";
+	size_t len = sizeof(args) - 1;
+	pthread_t t;
+
+	(void)arg;
+	if (sysctlbyname("kern.bootargs", args, &len, NULL, 0) == 0 && strstr(args, "sweetactuator=0") != NULL) {
+		return;
+	}
+	dispatch_semaphore_t s = dispatch_semaphore_create(0);
+	if (s == NULL) {
+		return;
+	}
+	haptic_wake = s;
+	if (pthread_create(&t, NULL, haptic_thread, NULL) != 0) {
+		haptic_wake = NULL;
+		return;
+	}
+	pthread_detach(t);
+}
 
 static void
 actuator_write(const int16_t *samples, UInt32 frames)
@@ -961,7 +1031,15 @@ actuator_write(const int16_t *samples, UInt32 frames)
 	}
 	if (peak > 0 && haptic_said < 4) {
 		haptic_said++;
-		say("sweetaudio: the actuator plays: %u frames, peak %d of 32768 (not felt)\n", (unsigned)frames, peak);
+		say("sweetaudio: the actuator plays: %u frames, peak %d of 32768%s\n", (unsigned)frames, peak,
+		    haptic_wake != NULL ? "" : " (not felt)");
+	}
+	if (peak >= 2622 && haptic_wake != NULL) {      /* 8 %: the kernel plays nothing under it */
+		int before = atomic_load(&haptic_peak);
+
+		while (before < peak && !atomic_compare_exchange_weak(&haptic_peak, &before, peak)) {
+		}
+		dispatch_semaphore_signal(haptic_wake);
 	}
 }
 

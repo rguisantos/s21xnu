@@ -51,6 +51,9 @@ jobs:
         if: github.ref_name == 'codex/ci-kit66'
         run: python3 tools/test_als_0212.py
 
+      - name: Kit 124 host tests (haptics node, patchram extra record)
+        run: python3 tools/test_kit124.py
+
       - name: Poster Metal registry regression
         run: python3 tools/test_poster_0215.py
 
@@ -122,6 +125,14 @@ jobs:
           grep -q 'mx_low_guard' dxb/xnu/bsd/dev/sweet_max77705.c
           grep -q 's21_time_remaining' dxb/xnu/iokit/Kernel/arm/S21Battery.cpp
           grep -q 'per process, 0210' dxb/xnu/iokit/Kernel/arm/SweetMali.cpp
+
+      - name: Verify the Kit 124 patch (0246) applied
+        run: |
+          if [ ! -f xnu/patches/0246-s21-p3s-bt-extra-record-haptics-mg.patch ]; then exit 0; fi
+          grep -q 'S21BT124' dxb/xnu/bsd/dev/s21_bt.c
+          grep -q 's21_haptics_mg_v1' dxb/xnu/bsd/dev/s21_drop.c
+          grep -q 'clear INFORM2/3' dxb/xnu/iokit/Kernel/arm/SweetFramebuffer.cpp
+          LC_ALL=C grep -aqF 'S21BT124' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
 
       - name: Verify Kit 77 extended GPU pool
         if: github.ref_name == 'codex/ci-kit77' || github.ref_name == 'codex/ci-kit84' || github.ref_name == 'codex/ci-kit85'

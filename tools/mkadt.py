@@ -2,7 +2,7 @@
 """Build the minimal Apple Device Tree that the SWEET xnu needs to boot.
 
 Only what the early boot path actually reads (see NOTES.md); every MMIO
-address comes from the sweet live FDT. Usage:  mkadt.py OUT.adt [--dump] [--qemu] [--highmem] [--board=t2s|p3s|p3s-window]
+address comes from the sweet live FDT. Usage:  mkadt.py OUT.adt [--dump] [--qemu] [--highmem] [--haptics] [--board=t2s|p3s|p3s-window]
 """
 import hashlib, os, struct, sys
 
@@ -85,8 +85,16 @@ def node(name, props=(), children=()):
     return n
 
 
-def build(seed=None, qemu=False, highmem=False):
-    """qemu=True: same tree, but with QEMU virt's GIC addresses and CNTFRQ (tools/qemu-sweet.py)."""
+def haptics_node(phandle):
+    """/product/haptics as the iPhone X has it. MobileGestalt's DeviceSupportsClosedLoopHaptics comes from it, and only
+    then does iOS play its haptics as waveforms on the audio plug-in's "Actuator" (audio/SweetAudio.c). The two
+    properties are the ones Jesvi-iOS (xnuloader/mkidentity.py) and Open Mapple (mapple_build tools/mkadt.py) give."""
+    return node('haptics', [('AAPL,phandle', u32(phandle)), ('closed-loop', u32(1)),
+                            ('supports-3rd-party-haptics', u32(1))])
+
+
+def build(seed=None, qemu=False, highmem=False, haptics=False):
+    """haptics=True: /product/haptics, see haptics_node(). qemu=True: same tree, but with QEMU virt's GIC addresses and CNTFRQ (tools/qemu-sweet.py)."""
     phys_base, mem_size = (HIGH_PHYS_BASE, HIGH_MEM_SIZE) if highmem else (PHYS_BASE, MEM_SIZE)
     if highmem and '--gpu-scratch' in sys.argv:
         # keep the top 2 MiB of the dram window out of XNU: scratch RAM for GPU bring-up
@@ -241,7 +249,11 @@ def build(seed=None, qemu=False, highmem=False):
     ])
 
     product_props = d22ap_product()
-    product = [node('product', [ph()] + product_props)] if product_props else []
+    # --haptics is off unless asked for: with it iOS counts on the audio plug-in, so the root must have SweetAudio.driver
+    if haptics and not product_props:
+        raise SystemExit('--haptics needs the /product of the D22AP tree')
+    product = [node('product', [ph()] + product_props,
+                    [haptics_node(struct.unpack('<I', ph()[1])[0])] if haptics else [])] if product_props else []
 
     # Panic log region. /pram reg = <phys size>; it sits just above the
     # dram-size we expose, so XNU maps it but never allocates into it.
@@ -263,7 +275,8 @@ def build(seed=None, qemu=False, highmem=False):
 
 
 if __name__ == '__main__':
-    root = build(qemu='--qemu' in sys.argv, highmem='--highmem' in sys.argv)
+    root = build(qemu='--qemu' in sys.argv, highmem='--highmem' in sys.argv,
+                 haptics='--haptics' in sys.argv)
     blob = adt.serialize(root)
     open(sys.argv[1], 'wb').write(blob)
     if '--dump' in sys.argv:

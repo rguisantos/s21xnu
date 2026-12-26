@@ -1,0 +1,228 @@
+S21 Ultra (p3s), kit 124.
+
+1) Bluetooth (S21BT124, bsd/dev/s21_bt.c). Samsung's bcm4389C1_semco.hcd starts with one record that is
+   not part of the patch (4c fc 08 e8 23 2c 00 99 92 02 00). Logs 120 to 122 stop on exactly that one:
+   record 0, 0xfc4c, 12 bytes on the wire, no answer, and nothing from the controller at any rate after
+   it. Two Linux ports of this phone leave those 11 bytes out and Bluetooth comes up. It is left out here
+   too when the file starts with it (bt_hcd_skip=0: sent as before). If the first two rounds still fail,
+   the third sends the 0xfc4c records without waiting for answers (bt_stream=1: from the first round,
+   bt_stream=2: never), as PixOS describes for the Pixel 7 Pro. CTS flow control, which a failed round
+   turns off, is on again at the start of each round.
+   Facts only from omnipha/linux-samsung-s21-exynos2100 and papadopouloskyriakos/unboundsrv (GPL-2.0
+   kernels); the idea of the streamed download from PixOS 0228 (MIT). No code was copied.
+
+2) MobileGestalt's cache is cleared once more when the device tree has /product/haptics
+   (S21HAP124, bsd/dev/s21_drop.c), or iOS would go on answering "no closed-loop haptics" from it.
+
+3) Power off clears INFORM2 as well as INFORM3 before PS_HOLD goes low (SweetFramebuffer.cpp): a restart
+   reason left there outlives the power off (seen on the Note9 by cooblg/scion-kernel, d6b8a14).
+
+Not run on the phone yet.
+
+diff --git a/bsd/dev/s21_bt.c b/bsd/dev/s21_bt.c
+--- a/bsd/dev/s21_bt.c
++++ b/bsd/dev/s21_bt.c
+@@ -125,6 +125,22 @@
+ 
+ static uint8_t *bt_hcd_buf;
+ static uint32_t bt_hcd_len;
++/*
++ * S21BT124: Samsung's bcm4389C1_semco.hcd starts with one record that is not part of the patch:
++ *   4c fc 08  e8 23 2c 00  99 92 02 00       Write_RAM, 4 bytes to 0x002c23e8
++ * Sent as the first record after 0xfc2e it silences the controller for good: logs 120 to 122 have
++ * exactly that (record 0, 0xfc4c, 12 bytes with the H4 type, no answer, then none at any rate). Two
++ * Linux ports of this phone (omnipha/linux-samsung-s21-exynos2100, papadopouloskyriakos/unboundsrv)
++ * say the same of the mainline loader ("Patch command fc4c failed") and give it the file without
++ * those 11 bytes. bt_hcd_skip=0 sends the file whole, as before.
++ */
++#define BT_HCD_PRE_LEN 11U
++static const uint8_t bt_hcd_pre[BT_HCD_PRE_LEN] = {
++	0x4c, 0xfc, 0x08, 0xe8, 0x23, 0x2c, 0x00, 0x99, 0x92, 0x02, 0x00
++};
++static uint32_t bt_hcd_skip = 1;
++/* bt_stream=1: the 0xfc4c records go out without waiting for an answer to each (2: never do that) */
++static uint32_t bt_stream;
+ 
+ static LCK_GRP_DECLARE(bt_lck_grp, "s21-bt");
+ static LCK_MTX_DECLARE(bt_tx_lock, &bt_lck_grp);
+@@ -834,6 +850,26 @@
+ }
+ 
+ /*
++ * S21BT124: one 0xfc4c record with no wait for its answer, as Samsung's own loader is seen to do on
++ * the Pixel 7 Pro's BCM4389 (PixOS, xnu/patches/0228-bt-patchram.patch: a 3038-record download with a
++ * Command Complete only for the last one, 0xfc4e). What comes back is read so that the FIFO cannot fill.
++ */
++static void
++bt_stream_rec(uint16_t op, const uint8_t *params, uint8_t len)
++{
++	uint8_t pkt[4 + 255];
++
++	pkt[0] = 0x01;
++	pkt[1] = (uint8_t)op;
++	pkt[2] = (uint8_t)(op >> 8);
++	pkt[3] = len;
++	memcpy(pkt + 4, params, len);
++	bt_uart_write(pkt, 4U + len);
++	(void)bt_uart_drain();
++	bt_ring_tail = bt_ring_head;
++}
++
++/*
+  * S21BT111: one bring-up, at the fast baud for the patchram download or not. Log 119 (kit 110):
+  * HCI_Reset and Read_Local_Version answered at 115200, 0xfc18 (to 1,000,000) answered, and the
+  * very next command, 0xfc2e, got nothing back ("0xfc2e minidriver failed st=-1"): the controller
+@@ -841,7 +877,7 @@
+  * chip may be mid-way, power it down and go again at 115200"; -1 is anything else.
+  */
+ static int
+-bt_bringup_once(bool allow_fast)
++bt_bringup_once(bool allow_fast, bool stream)
+ {
+ 	uint8_t reply[64];
+ 	uint64_t t0 = mach_absolute_time(), ns = 0;
+@@ -858,6 +894,7 @@
+ 	bt_gpio_out(bt_gpm8, 0, 1);
+ 	bt_msleep(200);
+ 	bt_uart_reset_fifos();
++	bt_wr(UMCON, 1U << 4);          /* S21BT124: a failed round leaves CTS flow control off */
+ 	bt_ring_head = bt_ring_tail = 0;
+ 
+ 	st = bt_hci_cmd(0x0c03, NULL, 0, NULL, 0, 1000);
+@@ -880,6 +917,14 @@
+ 
+ 	if (bt_hcd_buf != NULL && bt_hcd_len >= 3U) {
+ 		uint32_t records = 0, at = 0;
++		uint64_t rx0;
++
++		if (bt_hcd_skip != 0 && bt_hcd_len > BT_HCD_PRE_LEN + 3U &&
++		    memcmp(bt_hcd_buf, bt_hcd_pre, BT_HCD_PRE_LEN) == 0) {
++			at = BT_HCD_PRE_LEN;
++		}
++		bt_log("bt: S21BT124 patch file: %u bytes, extra first record %s, records %s", bt_hcd_len,
++		    at != 0 ? "left out" : "not left out", stream ? "streamed without answers" : "answered one by one");
+ 		if (allow_fast && bt_fast != BT_SLOW) {
+ 			if (!bt_set_speed(bt_fast)) {
+ 				if (bt_fast != 921600U && bt_set_speed(921600U)) {
+@@ -904,8 +949,7 @@
+ 			absolutetime_to_nanoseconds(mach_absolute_time(), &now_ns);
+ 			bt_log("bt: S21BT111 downloading patchram at %u baud (about 30 s), %llu s since boot; "
+ 			    "first record %04x len %u", BT_SLOW, now_ns / NSEC_PER_SEC,
+-			    bt_hcd_len >= 3 ? ((uint32_t)bt_hcd_buf[0] | ((uint32_t)bt_hcd_buf[1] << 8)) : 0U,
+-			    bt_hcd_len >= 3 ? bt_hcd_buf[2] : 0U);
++			    (uint32_t)bt_hcd_buf[at] | ((uint32_t)bt_hcd_buf[at + 1] << 8), bt_hcd_buf[at + 2]);
+ 		}
+ 		if ((st = bt_hci_cmd(0xfc2e, NULL, 0, NULL, 0, 1000)) != 0) {
+ 			bt_log("bt: S21BT110 0xfc2e minidriver failed st=%d (baud %u rx=%llu uerstat=%02x)",
+@@ -913,12 +957,26 @@
+ 			return bt_speed != BT_SLOW ? -2 : -1;
+ 		}
+ 		bt_msleep(50);
++		rx0 = bt_rx_bytes;
+ 		while (at + 3U <= bt_hcd_len) {
+ 			uint16_t op = (uint16_t)bt_hcd_buf[at] | ((uint16_t)bt_hcd_buf[at + 1] << 8);
+ 			uint8_t len = bt_hcd_buf[at + 2];
+ 			if (at + 3U + len > bt_hcd_len) {
+ 				break;
+ 			}
++			if (stream && op == 0xfc4c) {
++				bt_stream_rec(op, bt_hcd_buf + at + 3, len);
++				records++;
++				at += 3U + len;
++				continue;
++			}
++			if (stream) {
++				bt_msleep(20);
++				(void)bt_uart_drain();
++				bt_log("bt: S21BT124 %u records streamed, %llu bytes came back meanwhile", records,
++				    bt_rx_bytes - rx0);
++				bt_ring_tail = bt_ring_head;
++			}
+ 			st = bt_patchram_rec(records, op, bt_hcd_buf + at + 3, len);
+ 			if (op == 0xfc4e) {
+ 				records++;
+@@ -930,6 +988,9 @@
+ 			}
+ 			records++;
+ 			at += 3U + len;
++			if (records == 1U) {
++				bt_log("bt: S21BT124 first record %04x answered", op);
++			}
+ 		}
+ 		bt_msleep(250);
+ 		bt_uart_baud(BT_SLOW);
+@@ -978,13 +1039,13 @@
+ static bool
+ bt_bringup(void)
+ {
+-	int r = bt_bringup_once(true);
++	int r = bt_bringup_once(true, bt_stream == 1);
+ 
+ 	if (r == -2) {
+ 		/* S21BT111: power the chip down and do it all again at 115200 */
+ 		bt_log("bt: S21BT111 fast baud %u failed: again at %u", bt_fast, BT_SLOW);
+ 		bt_fast = BT_SLOW;
+-		r = bt_bringup_once(false);
++		r = bt_bringup_once(false, bt_stream == 1);
+ 	}
+ 	/*
+ 	 * S21BT114: the BCM4389 is one chip for Wi-Fi and Bluetooth, and the Wi-Fi side is brought up
+@@ -1000,7 +1061,8 @@
+ 		bt_log("bt: S21BT114 round %d failed at %llu s since boot; again in %d s", round,
+ 		    ns / NSEC_PER_SEC, round == 1 ? 15 : 30);
+ 		bt_msleep(round == 1 ? 15000U : 30000U);
+-		r = bt_bringup_once(false);
++		/* S21BT124: the last round does not wait for the answers, unless bt_stream=2 */
++		r = bt_bringup_once(false, bt_stream == 1 || (bt_stream != 2 && round == 2));
+ 	}
+ 	return r == 0;
+ }
+@@ -1318,6 +1380,8 @@
+ 	}
+ 	started = 1;
+ 	(void)PE_parse_boot_argn("bt_baud", &bt_fast, sizeof(bt_fast));
++	(void)PE_parse_boot_argn("bt_hcd_skip", &bt_hcd_skip, sizeof(bt_hcd_skip));
++	(void)PE_parse_boot_argn("bt_stream", &bt_stream, sizeof(bt_stream));
+ 	(void)PE_parse_boot_argn("bt_fake", &bt_fake, sizeof(bt_fake));
+ 	(void)PE_parse_boot_argn("bt_acl_max", &bt_acl_max_override, sizeof(bt_acl_max_override));
+ 	(void)PE_parse_boot_argn("bt_frag", &bt_frag, sizeof(bt_frag));
+diff --git a/bsd/dev/s21_drop.c b/bsd/dev/s21_drop.c
+--- a/bsd/dev/s21_drop.c
++++ b/bsd/dev/s21_drop.c
+@@ -31,6 +31,7 @@
+ #include <miscfs/devfs/devfs.h>
+ #include <kern/kalloc.h>
+ #include <pexpert/pexpert.h>
++#include <pexpert/device_tree.h>
+ #include <libkern/libkern.h>
+ #include <libkern/crypto/sha2.h>
+ #include <stdarg.h>
+@@ -248,7 +249,14 @@
+ static void
+ s21_clear_mg_cache_once(vfs_context_t ctx)
+ {
+-	static const char sentinel[] = "/private/var/mobile/.s21_srgb_mg_v1";
++	/*
++	 * S21HAP124: once more when the device tree has /product/haptics (tools/mkadt.py --haptics or
++	 * tools/adt_haptics.py): MobileGestalt's cached answers were made without it. A tree without the
++	 * node keeps 0230's marker, so nothing is cleared again.
++	 */
++	DTEntry haptics;
++	const char *sentinel = SecureDTLookupEntry(NULL, "/product/haptics", &haptics) == kSuccess ?
++	    "/private/var/mobile/.s21_haptics_mg_v1" : "/private/var/mobile/.s21_srgb_mg_v1";
+ 	static const char *const caches[] = {
+ 		"/private/var/containers/Shared/SystemGroup/systemgroup.com.apple.mobilegestaltcache/Library/Caches/com.apple.MobileGestalt.plist",
+ 		"/private/var/mobile/Library/Caches/com.apple.MobileGestalt.plist",
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -590,7 +590,8 @@ s21_halt_restart(unsigned int type)
+ 		__asm__ volatile ("dsb sy" ::: "memory");
+ 		for (;;) { __asm__ volatile ("wfi"); }
+ 	}
+-	if (type == 0 || type == 3) { /* kPEHaltCPU: clear INFORM3 + Exynos 2100 PMU PS_HOLD_CONTROL (0x30c) bit 8 = 0 */
++	if (type == 0 || type == 3) { /* kPEHaltCPU: clear INFORM2/3 + Exynos 2100 PMU PS_HOLD_CONTROL (0x30c) bit 8 = 0 */
++		s21_halt_pmu[0x808 / 4] = 0U;
+ 		s21_halt_pmu[0x80c / 4] = 0U;
+ 		__asm__ volatile ("dsb sy" ::: "memory");
+ 		s21_halt_pmu[0x30c / 4] &= ~0x100U;
