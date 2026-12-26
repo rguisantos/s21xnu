@@ -3,8 +3,8 @@
 #   apt install aapt apksigner dalvik-exchange libandroid-23-java zipalign default-jdk-headless
 # The password of KEYSTORE is read from KITAPP_KEY_PASS. The key is never in git: whoever holds it can update an app that has root.
 set -euo pipefail
-cd "$(dirname "$0")"
 key=$(realpath "$1") out=$(realpath -m "$2")
+cd "$(dirname "$0")"
 jar=${ANDROID_JAR:-/usr/lib/android-sdk/platforms/android-23/android.jar}
 code=$(cat VERSION)
 w=$(mktemp -d); trap 'rm -rf "$w"' EXIT
