@@ -13,4 +13,8 @@ Ours, also MIT: `panfrost-s21.meson` (the build of `libredwoodair` against our M
 26.2.4 Panfrost and libs21drm, adapted from their `air-panfrost.patch`) and the
 S21-only changes, each marked `S21_AIR`.
 
+`s21_air_math.h` (S21AIR124) is a C rewrite of functions from `userland/metal/compiler/builtins.cpp` of
+[AetherMetal](https://github.com/AristraHane/AetherMetal), commit `7b8ad46`: BSD-2-Clause-Patent, Copyright (c) 2026
+yzddmr6 and contributors (TurnipMetal) and @hane.fly and contributors. Full text in `LICENSE.aethermetal`.
+
 Status: build only (CI, `S21_AIR=1`); nothing here is installed on the phone yet.

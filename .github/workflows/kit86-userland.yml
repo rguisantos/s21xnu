@@ -104,6 +104,7 @@ jobs:
           cp out/metal/RedwoodMetal.bundle/RedwoodMetal "$RUNNER_TEMP/rwm-verify"
           codesign --verify --strict "$RUNNER_TEMP/rwm-verify"
           test "$(xcrun lipo out/metal/libredwoodair.dylib -archs)" = arm64
+          strings out/metal/libredwoodair.dylib | grep -F S21AIR124
           mkdir -p out/kit86-metal/RedwoodMetal.bundle
           cp out/metal/libredwoodair.dylib out/metal/libs21metalon.dylib out/kit86-metal/
           cp out/metal/RedwoodMetal.bundle/RedwoodMetal out/metal/RedwoodMetal.bundle/Info.plist \

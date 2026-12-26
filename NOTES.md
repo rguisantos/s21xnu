@@ -16,6 +16,15 @@ Fixes brought from other ports after reading their code. What each rests on, and
 - **Smoothness.** `S21BLUR124` (`libs21ci`): SpringBoard's backdrops are captured at half scale, off with `s21blurhalf=0`. Panfrost's
   disk shader cache works on Mach-O (`$HOME/Library/Caches/s21-gl-cache`, 64 MB, off with `s21glcache=0`) and idle BOs are kept 30 s within
   64 MiB. Compare frame times and heat with and without; look at the dock and Control Center for a coarser blur.
+- **Metal shader functions (`S21AIR124`, `air/s21_air_math.h`), from AetherMetal 7b8ad46.** The AIR translator refused these by name and now
+  takes them: `sinpi cospi tanpi asinh acosh atanh fdim copysign`, `min3/max3/median3`, `hadd rhadd mad_hi mad_sat mul24 mad24`,
+  packing of rgb10a2, rgb565, rg11b10f, rgb9e5, sRGB, snorm4x8 and 2x16, and `simd_` product/min/max/and/or/xor and prefix scans (over Mali's
+  16 lanes, not Metal's 32). `air/test-air-math.sh`: 169 checks against libm pass. No log so far shows a poster refused for one of these, so no
+  visible change is claimed.
+- **AetherMetal, read 2026-12-26 (4 commits, all of that day).** A Metal 3/4 driver for Adreno 840 on iOS 27, over Turnip and ir3. Its back end, its
+  Mesa patches and its kernel part are Adreno's and cannot run on the Mali-G78. Worth returning to: the hazard tracker
+  (`driver/Hazards.h`), heaps and fences (ours answer nil), tessellation and indirect commands (ours draw nothing), and `tests/app`, 126 Metal tests that
+  also run on a Mac. Its warning applies here: claiming Apple7 without shared events in the display driver makes the window server wait forever.
 - **Haptics through the audio plug-in, prepared but not switched on.** `SweetAudio.c` sends the Actuator's peaks to
   `/dev/redwood-haptic` from its own thread (`S21HAP124`, `sweetactuator=0`); `mkadt.py --haptics` and `adt_haptics.py IN OUT`
   add `/product/haptics`; `0246` clears MobileGestalt's cache once when that node is there. The p3s root has neither

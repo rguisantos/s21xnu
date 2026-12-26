@@ -25,6 +25,7 @@
 
 #include "nir_builtin_builder.h"
 #include "util/u_math.h"
+#include "s21_air_math.h"   /* S21_AIR (S21AIR124) */
 
 /* the dot-separated parts of an air.* name, after "air." */
 #define AIR_MAX_PARTS 8
@@ -683,6 +684,42 @@ math_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n, 
       return true;
    if (!r)
       return false;
+   air_set(c, &in->base, air_val_ssa(c, r));
+   return true;
+}
+
+/* S21_AIR (S21AIR124): the functions of s21_air_math.h, by name before any operand
+ * is touched, for the reason simd_op gives below.
+ */
+static bool
+s21_math_op(struct air_ctx *c, const struct air_inst *in, const struct air_name *n, bool *handled)
+{
+   const char *op = n->part[0];
+   if (!strncmp(op, "fast_", 5))
+      op += 5;
+   const char *sub = n->num > 1 ? n->part[1] : "", *sub2 = n->num > 2 ? n->part[2] : "";
+   unsigned args = s21_air_math_args(op, sub, sub2);
+   *handled = args && in->num_operands - 1 >= args;
+   if (!*handled)
+      return true;
+
+   nir_def *a[4] = { 0 };
+   for (unsigned i = 0; i < args; i++)
+      if (!(a[i] = air_get_ssa(c, in->operands[1 + i])))
+         return false;
+   if (!strncmp(op, "simd_", 5))
+      air_note(c, "S21AIR124 air.%s is taken over the SIMD group of this GPU, which is "
+                  "not Metal's 32 lanes; air.get_simd_width answers with its width",
+               n->part[0]);
+
+   bool was_exact = AIR_EXACT_GET(&c->b);
+   AIR_EXACT_SET(&c->b, false);
+   nir_def *r = s21_air_math(&c->b, op, sub, sub2, a,
+                             air_type_is_float(air_type_scalar(in->base.type)),
+                             is_signed_part(sub), air_nir_bit_size(c, in->base.type));
+   AIR_EXACT_SET(&c->b, was_exact);
+   if (!r)
+      return air_error(c, "intrinsic: air.%s of %u bits", n->part[0], a[0]->bit_size);
    air_set(c, &in->base, air_val_ssa(c, r));
    return true;
 }
@@ -2087,6 +2124,11 @@ air_translate_call(struct air_ctx *c, const struct air_inst *in, const char *nam
       return discard_op(c, in);
 
    bool handled = false;
+   if (!s21_math_op(c, in, &n, &handled))
+      return false;
+   if (handled)
+      return true;
+
    /* before math_op, which resolves every argument as a number: these take a
     * lane number or nothing at all, and air.simd_sum falls through to it
     */
