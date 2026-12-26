@@ -17,7 +17,7 @@ and [`docs/tracker-s21u-20261209.md`](docs/tracker-s21u-20261209.md) (mirrored i
 | Area | State | Details (SM-G998B, `p3s`) |
 | --- | --- | --- |
 | Boot to Home Screen & stability | Works | Native S-Boot → XNU, 8 CPUs + DVFS, 4 GiB RAM, 0 SpringBoard/backboardd crashes and 0 panics across Kits 95–107 |
-| Native 120 Hz display & GPU compositing | Works | Samsung `s6e3had` `1440×3200 @ 120.54 Hz` HS120 (`0221`, `sweet120=1`), DPU HW scaling + double-buffered page flips (`0201`–`0209`, 0 late flips), Mesa 26.2.4 Panfrost GLES on Mali-G78 MP14 (`libs21eagl` 2048 IOSurface slots, `1536 MiB` BO cap `0220`, 4 MiB page-table pool `0216`, `S21FPS120`, ~8.4 ms/frame) |
+| Native 120 Hz display & GPU compositing | Works | Samsung `s6e3had` `1440×3200 @ 120.54 Hz` HS120 (`0221`, `sweet120=1`), DPU HW scaling + double-buffered page flips (`0201`–`0209`, 0 late flips), Mesa 26.2.4 Panfrost GLES on Mali-G78 MP14 (`libs21eagl` 2048 IOSurface slots, `1536 MiB` BO cap `0220`, 4 MiB page-table pool `0216`, `S21FPS120`, ~8.4 ms/frame). Kit 124, not run on the phone: failed submits release their waiters (`S21SYNC124`), shaders are cached on disk, half-scale dock/Control Center blur (`S21BLUR124`) |
 | Safari / WebKit rendering | Works | `sRGB` gamut in ADT + one-time `MobileGestalt` cache invalidation (`0230`); `0` `'b3a8'` surfaces, 572 `BGRA` surfaces rendered cleanly (`xnu-log-115.txt`) |
 | Metal acceleration (scoped) | In progress | `RedwoodMetal.bundle` → `libredwoodair.dylib` (AIR→NIR) → Mesa Panfrost (`s21metal=2`); Astronomy (`AegirPoster`) live wallpaper, thumbnail, and all 5 gallery cards render and animate on Mali-G78; `PridePosterExtension` AIR fixes (`S21AIR107`/`S21AIR108`) and `PosterBoard` nil-queue fix (`S21PBD108`) in Kit 108 |
 | Touch, keyboard & buttons | Works | `sec_ts` touch scaled to full panel (`0205`/`0207`), on-screen keyboard, Vol+ + Vol− (3 s) recovery reboot |
@@ -27,8 +27,8 @@ and [`docs/tracker-s21u-20261209.md`](docs/tracker-s21u-20261209.md) (mirrored i
 | Battery, RTC & thermals | Works | Real `MAX77705` battery metrics (`0211`/`0212`), `S2MPS23` RTC (`0169`), 4-step TMU CPU/GPU throttling (78/82/86/92 °C) + GPADC thermistors + charge current capping (`0187`) |
 | Storage & Files app | Works | Mapped UFS writes (`0152`/`0165`), HFSX `APFSIOC_SYNC_ROOT_*` fsctls (`0226`), `S21TRUST102` FrontBoardServices app trust |
 | Haptics (`CS40L25A`) | In progress | Cirrus Logic `CS40L25A` (`0x40`, `devid=0x0040A25A`) probed and vibrated on hardware (`0227`); `/dev/redwood-haptic` char device wired (`0233`, `sweethaptic=3`); UIKit feedback wired through `libs21ci` (kits 109-122); the HAL Actuator plug-in writes to the motor and `mkadt.py --haptics` adds `/product/haptics` (kit 124, needs a root with `SweetAudio.driver`; not run on the phone) |
-| Bluetooth (`BCM4389`) | In progress | Exynos 2100 UART1 (`0x10840000`) + `CMU_PERIC1`/`BT_EN`/`BT_WAKE` HCI probe (`0232`, `sweetbt=1`, pstore keep `0234`) |
-| Shutdown / Restart | In progress | Exynos 2100 `PMU_PS_HOLD_CONTROL` (`0x15860000 + 0x30c`) + `INFORM2`/`INFORM3` + `SWRESET` wired unconditionally to `PE_halt_restart` (`0225`/`0229`/`0234`/`0246`); PMIC steps still missing, see NOTES.md |
+| Bluetooth (`BCM4389`) | In progress | Exynos 2100 UART1 (`0x10840000`) + `CMU_PERIC1`/`BT_EN`/`BT_WAKE` HCI probe (`0232`, `sweetbt=1`, pstore keep `0234`); `0246` skips the extra 11-byte record at the start of Samsung's firmware file, the likely cause of the stalled load (kit 124, not run on the phone) |
+| Shutdown / Restart | In progress | Exynos 2100 `PMU_PS_HOLD_CONTROL` (`0x15860000 + 0x30c`) + `INFORM2`/`INFORM3` + `SWRESET` wired unconditionally to `PE_halt_restart` (`0225`/`0229`/`0234`/`0246`); the PMIC steps are in `claude/kit125` (`0250`), see NOTES.md |
 | Audio, camera, cellular | Not implemented | Planned |
 
 ### p3s Kernel Patches (`xnu/patches/`)
