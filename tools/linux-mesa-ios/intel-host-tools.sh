@@ -16,10 +16,10 @@ tar xjf "$T/$MM_PKG" -C "$T/mm"
 
 E=$T/env
 MAMBA_ROOT_PREFIX=$T/root "$T/mm/bin/micromamba" create -y -q -p "$E" --override-channels -c conda-forge --platform osx-64 \
-   llvmdev=23.1.7 clangdev=23.1.7 libllvmspirv=23.1.4 spirv-tools=2026.4 bison=3.8.2
+   llvmdev=23.1.7 clangdev=23.1.7 libllvmspirv=23.1.4 spirv-tools=2026.4 bison=3.8.2 m4
 
 for t in llvm-config bison; do
-   printf '#!/bin/sh\nexec "%s/bin/%s" "$@"\n' "$E" "$t" > "$T/bin/$t"
+   printf '#!/bin/sh\nM4="%s/bin/m4" exec "%s/bin/%s" "$@"\n' "$E" "$E" "$t" > "$T/bin/$t"
    chmod +x "$T/bin/$t"
 done
 cp "$E/lib/pkgconfig/LLVMSPIRVLib.pc" "$E"/lib/pkgconfig/SPIRV-Tools*.pc "$T/pkgconfig/"
@@ -29,6 +29,8 @@ python3 -m pip install --break-system-packages --user meson ninja mako packaging
 
 "$T/bin/llvm-config" --version
 "$T/bin/bison" --version | head -1
+# a real run: bison starts even when it cannot find its m4
+printf '%%%%\ns: ;\n%%%%\n' > "$T/t.y" && "$T/bin/bison" -o "$T/t.c" "$T/t.y"
 echo "$T/bin" >> "$GITHUB_PATH"
 python3 -c 'import site; print(site.USER_BASE + "/bin")' >> "$GITHUB_PATH"
 {
