@@ -12,6 +12,16 @@ on:
       - metal/redwood/**
       - .github/workflows/kit86-userland.yml
   workflow_dispatch:
+    inputs:
+      runner:
+        description: hosted macOS image (another one when macos-15 has no free machine)
+        type: choice
+        options: [macos-15, macos-14, macos-26]
+        default: macos-15
+      metal_only:
+        description: build only the metal stack
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -19,7 +29,8 @@ permissions:
 jobs:
   mesa:
     name: mesa libs (Kit 83/85 tree + function-40 census)
-    runs-on: macos-15
+    if: ${{ !inputs.metal_only }}
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -63,7 +74,7 @@ jobs:
 
   metal:
     name: metal stack (Kit 83/85 tree + S21SHR86 + S21DRAW86)
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
