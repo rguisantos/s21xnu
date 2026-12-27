@@ -23,9 +23,10 @@ command -v ninja >/dev/null || { echo "ninja required (pip install meson ninja)"
 command -v python3 >/dev/null || { echo "python3 required" >&2; exit 1; }
 [[ -d "$SDK" ]] || { echo "SDK missing: $SDK" >&2; exit 1; }
 
-SPIRV_TOOLS_PREFIX=""
+# intel-host-tools.sh sets this one and NATIVE_RPATH when the tools do not come from Homebrew.
+SPIRV_TOOLS_PREFIX=${SPIRV_TOOLS_PREFIX:-}
 if command -v brew >/dev/null 2>&1; then
-   SPIRV_TOOLS_PREFIX=$(brew --prefix spirv-tools 2>/dev/null || true)
+   [[ -n "$SPIRV_TOOLS_PREFIX" ]] || SPIRV_TOOLS_PREFIX=$(brew --prefix spirv-tools 2>/dev/null || true)
    LLVM_PREFIX=$(brew --prefix llvm 2>/dev/null || true)
    if [[ -n "$LLVM_PREFIX" && -x "$LLVM_PREFIX/bin/llvm-config" ]]; then
       export PATH="$LLVM_PREFIX/bin:$PATH"
@@ -105,6 +106,12 @@ xcrun -sdk macosx clang -arch "$(uname -m)" -dynamiclib -DS21_HOST_TEST \
 # vtn_bindgen2 against host libraries.
 CLC_BUILD="$WORK_DIR/native-clc"
 rm -rf "$CLC_BUILD"
+NATIVE_LINK="-L$NATIVE_SHIM -ls21drm -Wl,-rpath,$NATIVE_SHIM"
+NATIVE_CPP=()
+if [[ -n "${NATIVE_RPATH:-}" ]]; then
+   NATIVE_LINK="$NATIVE_LINK -Wl,-rpath,$NATIVE_RPATH"
+   NATIVE_CPP=("-Dcpp_link_args=-Wl,-rpath,$NATIVE_RPATH")
+fi
 meson setup "$CLC_BUILD" "$MESA" \
    --wrap-mode=nofallback --buildtype=release \
    -Dprefix="$WORK_DIR/clc-prefix" -Dlibdir=lib \
@@ -116,7 +123,8 @@ meson setup "$CLC_BUILD" "$MESA" \
    -Dvalgrind=disabled -Dlibunwind=disabled -Dvideo-codecs= -Dtools= \
    -Dbuild-tests=false -Dgallium-va=disabled -Dlmsensors=disabled \
    -Dc_args="-DS21_IOS -I$HERE/shim -I$HERE/include" \
-   -Dc_link_args="-L$NATIVE_SHIM -ls21drm -Wl,-rpath,$NATIVE_SHIM"
+   ${NATIVE_CPP[@]+"${NATIVE_CPP[@]}"} \
+   -Dc_link_args="$NATIVE_LINK"
 ninja -C "$CLC_BUILD" \
    src/compiler/clc/mesa_clc src/compiler/spirv/vtn_bindgen2 \
    src/panfrost/clc/panfrost_compile
