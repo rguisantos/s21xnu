@@ -70,8 +70,15 @@ Fixes brought from other ports after reading their code. What each rests on, and
     (0030-0112) and four upstream ones, the same list a local apply gives. Kit 124 alone: run 51968266719 (6dc7ad2),
     success, same 25 skipped patches; `kernel.development.sweet`
     `626e3ff1f6b44f9e527d521cc44aac38a27bdc55bc8a33e4b4a915156d54ea27`.
-  - `kit86-userland` metal job (`S21AIR124`): not built yet. No machine in the first try of run 51963771100; none again at 15:28 UTC (job 160677027279); nor at 16:32, 19:03 and 20:33 UTC.
-    Unfinished: re-run the failed job of that run when GitHub has macOS machines. Until then keep the Metal files already on the phone.
+  - Metal (`S21AIR124`): run 52053854574 on `macos-15-intel`, success (Xcode 16.4, 0 errors, 45 `rwa_*` functions). SHA-256:
+    `libredwoodair.dylib` `0ad5a02d8fe81639d5bf2cc7d9d44472c66312f153326ad62f99b139578d1843`, `RedwoodMetal`
+    `44c8c50e3a73a9f773321a63c0b4bcf4eddcedfb87afc34a38e68327a47791de`, its `Info.plist`
+    `96f6896e6e1137cb92ffd735bc58ee87a5be1de06c2fb414f8bd75eb0e930d3d`, `libs21metalon.dylib`
+    `d11f2372fbdd0dfc500ae134ba2d6533f29c8c919ec545300e792c6cefcb87a0`; artifact 17954370359, zip
+    `0d0d6cc86c4b361edbaa2d56534c04847441f5f3b708d9c299390ba9365754f5`.
+  - When the Apple silicon runners have no machine (the metal job of run 51963771100 never got one in six tries), run
+    `kit86-userland` by hand with `runner=macos-15-intel` (and `metal_only=true` for Metal alone): Homebrew has no LLVM for
+    Intel Macs, so `tools/linux-mesa-ios/intel-host-tools.sh` takes the host tools from conda-forge. Only Metal was built that way so far.
   - Earlier runs that say "failure" (51958229296, 51958231411, 51958233565, 51960005480, 51960049192, 51961877502, 51963818587) never
     started: "The job was not acquired by Runner of type hosted" (GitHub had no macOS machine). They say nothing about the code.
 
