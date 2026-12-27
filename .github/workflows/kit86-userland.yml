@@ -16,7 +16,7 @@ on:
       runner:
         description: hosted macOS image (another one when macos-15 has no free machine)
         type: choice
-        options: [macos-15, macos-14, macos-26]
+        options: [macos-15, macos-26]
         default: macos-15
       metal_only:
         description: build only the metal stack
