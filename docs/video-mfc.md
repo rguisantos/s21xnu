@@ -1,7 +1,28 @@
 # Vídeo pelo decodificador do chip (MFC do Exynos 2100)
 
-Estado em 28/12/2026: etapas 1 a 4 escritas e testadas só no computador. **Nada rodou no aparelho, então ainda não se sabe se o
-chip decodifica.** O iOS também não usa nada disto ainda. Sem `s21mfc=` na linha de boot o kernel não toca no bloco.
+Estado em 28/12/2026, ramo `claude/video-mfc-2`:
+
+| Etapa | O que faz | Estado |
+| --- | --- | --- |
+| 1 e 2 | olhar e ligar o bloco | **passou no aparelho** (log 138, `video-chip-1.zip`, teste 1) |
+| 3 e 4 | firmware e dois vídeos curtos | falta o teste 2 do mesmo zip; ainda não se sabe se o chip decodifica |
+| 5 | o iOS usa o decodificador | escrita e testada só no computador; nada dela rodou no aparelho |
+
+Sem `s21mfc=` na linha de boot o kernel não toca no bloco, e o `mediaserverd` não recebe biblioteca nenhuma.
+
+## Log 138: o teste 1 passou
+
+```
+mfc: S21MFC 1 look: domain conf 00000001 status 00000001 | clock mux 00000000 div 00000003 gate 00200000
+mfc: S21MFC 2 the domain was on; user mux 00000010 -> 00000010 busp div 00000001, codec Q-channel 003f0002 state 00000004
+mfc: S21MFC 2 sysmmu0 version 80200001 ctrl 00000024, sysmmu1 version 80200001 ctrl 00000024
+mfc: S21MFC 2 codec: risc 00000000 state deadc0de bus 00000000 pending 00000000/00000000 base 00000000 fw 4062e050 version dac22283
+mfc: S21MFC end: every step asked for passed
+```
+
+- O domínio de energia já vem ligado do bootloader, e os registradores respondem.
+- Os dois SysMMUs estão desligados (bit 0 do `ctrl` em zero). Falta provar que assim eles passam o endereço físico.
+- Sem pânico nem travamento; a volta foi pelas teclas de volume. Pico de 86 °C no processador.
 
 ## O que foi descoberto
 
@@ -48,6 +69,32 @@ No log, procure `mfc: S21MFC`. O resultado esperado da etapa 3 é `S21MFC 3 PASS
 duas linhas: `S21MFC 4 H.264 PASS: 6 of 6 frames right` e a mesma para HEVC. O HEVC desse teste ainda não tinha rodado em aparelho nem no Scion
 quando a tabela deles foi escrita, então uma falha só no HEVC não condena o H.264.
 
+## Etapa 5: o iOS usa o decodificador
+
+O kernel (`0260`) faz as etapas 1 a 4 e só então abre `/dev/s21-mfc`. Um codec que falhou na etapa 4 não é oferecido.
+
+- `0262`: com `s21mfc=5`, o `mediaserverd` sobe com `DYLD_INSERT_LIBRARIES=/usr/bin/libs21mfc.dylib`. Isso vale para as quatro primeiras
+  partidas de cada boot: se a biblioteca derrubar o processo, ele volta a subir sem ela.
+- `userland/s21mfc/s21_mfc_decoder.c`, adaptado do `mfc27.c` do Scion (MIT-0), registra H.264 e HEVC no VideoToolbox. Procura as funções
+  privadas pelo nome; se faltar alguma, não registra nada e o vídeo fica por software.
+- O dispositivo só abre para root e para o `mediaserverd`, uma sessão por vez. A segunda recebe `EBUSY` e deve cair no software.
+- Quadro com erro nunca é entregue. O kernel copia o quadro para o buffer do iOS; ainda não há superfície sem cópia.
+- A memória cresceu para 128 MB em `0xA0000000`: 1 MB de firmware, a sessão até 32 MB e os quadros até 128 MB. Os quadros são lidos com cache,
+  limpo antes de cada leitura.
+- A assinatura do firmware agora é conferida depois de o bloco ligar, como a Samsung pede.
+- `s21mfcwin=1` pede ao hipervisor que abra a memória da sessão ao bloco. É para o caso de o firmware rodar e o teste de decodificação ficar sem
+  resposta; sem ele, o pedido não é feito.
+
+No log: `S21MFC 5 /dev/s21-mfc ready: H.264 HEVC`, `S21MFC mediaserverd: decoders registered for avc1 (0) and hvc1 (0)` e, a cada vídeo,
+`S21MFC 5 session N ...`, com quadros entregues, erros e tempo por quadro.
+
+### O kit
+
+1. `.github/workflows/xnu.yml` compila o kernel e `s21mfc.yml` compila e testa a biblioteca no macOS.
+2. `.github/workflows/mfc2-files.yml` junta os dois em um arquivo pequeno, `mfc2-files`.
+3. `python3 tools/pack_video2.py kit127.zip mfc2-files.zip S21-baremetal video-chip-2.zip` põe o kernel na BOOT do kit 127 e confere tudo de novo.
+   `tools/test_pack_video2.py` testa o empacotador.
+
 ## Riscos do teste
 
 - Ler um registrador de um bloco sem relógio trava o aparelho e causa reinício. Por isso a etapa 2 confirma a energia antes.
@@ -56,13 +103,16 @@ quando a tabela deles foi escrita, então uma falha só no HEVC não condena o H
   resposta, desliga o processador do bloco e registra.
 - Se o domínio estava desligado, o hipervisor pode recusar devolver a proteção que nunca foi guardada. O driver para e registra.
 
+- Etapa 5: um erro na biblioteca pode deixar o iOS sem som e sem vídeo naquele boot, porque o `mediaserverd` cuida dos dois.
+- Etapa 5: se o bloco parar no meio de um vídeo, a sessão termina com erro. O iOS pode não trocar para software no meio do mesmo vídeo.
+
 ## O que falta
 
-1. No aparelho: `s21mfc=2` e, se for bem, `s21mfc=4`, que passa também pela etapa 3. Kernel compilado na run 52202170988 (SHA-256
+1. No aparelho: `s21mfc=4`, que passa também pela etapa 3 (o `s21mfc=2` já passou). Kernel compilado na run 52202170988 (SHA-256
    `b264bb40d7b6bad7da040417a3fd010bc81efc24dddd5fcdda100e1b6b81aed1`); o kit `video-chip-1.zip` traz as duas BOOTs e a ferramenta do firmware.
 2. Antes do `4`, levar o firmware à raiz do iOS. Ele é da Samsung e não vai para o git: sai do próprio Android do aparelho
    (`/vendor/firmware/mfc_fw.bin`). A ferramenta é `lab/s21xnu-p3s/video/mfc_drop_add.py` do S21-baremetal (ramo `claude/kit-video`).
-3. Criar o dispositivo para o `mediaserverd` e registrar o decodificador no VideoToolbox do iOS 16, com o código do Scion.
+3. No aparelho, só depois do teste 2: a etapa 5, com o kit que `tools/pack_video2.py` monta.
 4. Entregar os quadros direto em superfícies do iOS, sem cópia, e ligar a interrupção no lugar da espera.
 
 ### Para a etapa do VideoToolbox (informação de outro estudo, não conferida aqui)
@@ -76,6 +126,6 @@ quando a tabela deles foi escrita, então uma falha só no HEVC não condena o H
 
 ## Teste no computador
 
-`python3 tools/test_mfc.py` compila o código do kernel contra um chip simulado: 26 casos, com a ordem dos passos e cada falha.
+`python3 tools/test_mfc.py` compila o código do kernel contra um chip simulado: a ordem dos passos, cada falha e as sessões do dispositivo.
 O chip simulado não decodifica: ele confere o que recebe e devolve quadros feitos para ter o CRC certo, ou errado de propósito. O teste também confere que
 os arquivos do Scion são os originais, pelo SHA-256.

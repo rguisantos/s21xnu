@@ -1,5 +1,17 @@
 # iOS 16 on sweet (Redmi Note 10 Pro, SM7150) & Galaxy S21 Ultra (p3s, Exynos 2100) - working notes
 
+## Video codec, step 5: iOS uses it (2026-12-28, branch claude/video-mfc-2 = claude/kit-video + claude/kit127, step 5 NOT run on the phone)
+Full write-up, in Portuguese: `docs/video-mfc.md`.
+- **Log 138 (s21-kits, 08bbd84): `s21mfc=2` passed on the phone.** Domain already on at boot, both SysMMUs v8 and off, registers answer, no hang.
+  `s21mfc=4` (firmware, decode test) is still to be run, from `video-chip-1.zip`.
+- `0260`: `s21mfc=5` opens `/dev/s21-mfc` after steps 1-4 (`bsd/dev/s21_mfc_dev.h` = `userland/s21mfc/s21_mfc_dev.h`; one session, root and
+  mediaserverd only, a damaged picture is never handed out). 128 MB at 0xA0000000. Signature asked for after power on. `s21mfcwin=1` asks the
+  hypervisor to open the session's memory (HVC 0xC6000100), for step 3 passing and step 4 getting no answer.
+- `0262`: mediaserverd gets `/usr/bin/libs21mfc.dylib` with `s21mfc=5`, for its first four launches of a boot.
+- `userland/s21mfc`: the VideoToolbox decoder, adapted from Scion's `mfc27.c` (MIT-0). Decode order out. Software decoders stay as they are.
+- `tools/pack_video2.py` makes the test package from kit 127's BOOT and the `mfc2-files` artifact. The library and the phone's own firmware reach the iOS
+  root through the drop package (`mfc_drop_add.py --biblioteca`, S21-baremetal `claude/video-mfc-2`).
+
 ## Video codec, MFC (2026-12-28, branch claude/kit-video on top of claude/kit126 6ed9b4e, NOT run on the phone)
 Hardware video decoding, first steps. Full write-up, in Portuguese: `docs/video-mfc.md`. iOS does not use it yet.
 - `0260` (`bsd/dev/s21_mfc.c`) and `0261` (its start), off unless `s21mfc=N`: 1 looks, 2 powers core 0 and reads it, 3 has the hypervisor check
