@@ -1,0 +1,17 @@
+0261: start the video codec's bring-up (0260, boot-arg s21mfc) where the light sensor's is started.
+
+diff --git a/bsd/dev/sweet_s21keys.c b/bsd/dev/sweet_s21keys.c
+--- a/bsd/dev/sweet_s21keys.c
++++ b/bsd/dev/sweet_s21keys.c
+@@ -590,6 +590,11 @@ sweet_s21keys_start(void)
+ 		extern void s21_tsl2510_start(void);
+ 
+ 		s21_tsl2510_start();           /* 0251: the light sensor (boot-arg s21als) */
++	}
++	{
++		extern void s21_mfc_start(void);
++
++		s21_mfc_start();               /* 0260: the video codec (boot-arg s21mfc) */
+ 	}
+ 	if (!sk_use_vol && !kq_ok) {
+ 		return -1;
