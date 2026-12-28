@@ -50,6 +50,8 @@ case "${1:-}" in
 esac
 sha256sum -c SHA256SUMS >/dev/null || { echo "ERRO: o zip foi extraído com algum arquivo errado." >&2; exit 1; }
 su -c "'$(command -v python3)' '$PWD/ferramentas/video/mfc_drop_add.py' --biblioteca '$PWD/libs21mfc.dylib' $extra"
+if [ -n "$extra" ]; then echo "PRONTO: pode instalar o teste."
+else echo "NADA FOI GRAVADO AINDA. Agora rode: bash firmware.sh gravar"; fi
 '''
 
 README = '''Vídeo pelo chip, segundo pacote: o iOS usando o decodificador (MFC) do Exynos 2100
@@ -61,7 +63,8 @@ ANTES: o teste 2 do video-chip-1.zip precisa ter dado certo.
 TESTE 3: o vídeo do iOS passa pelo chip
   1. No Android, no Termux, dentro desta pasta:
        bash firmware.sh            (só mostra)
-       bash firmware.sh gravar     (põe a biblioteca nova no pacote do iOS)
+       bash firmware.sh gravar     (põe o firmware e a biblioteca no pacote do iOS)
+     Só siga se a última linha for "PRONTO". Sem isso o teste para no começo (foi assim no log 139).
   2. Aparelho frio, sem cabo. No app S21 Kits, escolha o zip e "teste 3".
   3. No iOS, espere 1 minuto. Abra um vídeo no Safari ou no Fotos e deixe 30 segundos.
   4. Volte pela Fox e envie o log.

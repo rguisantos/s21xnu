@@ -5,7 +5,7 @@ Estado em 28/12/2026, ramo `claude/video-mfc-2`:
 | Etapa | O que faz | Estado |
 | --- | --- | --- |
 | 1 e 2 | olhar e ligar o bloco | **passou no aparelho** (log 138, `video-chip-1.zip`, teste 1) |
-| 3 e 4 | firmware e dois vídeos curtos | falta o teste 2 do mesmo zip; ainda não se sabe se o chip decodifica |
+| 3 e 4 | firmware e dois vídeos curtos | o teste 2 parou sem o firmware (log 139) e precisa ser repetido; ainda não se sabe se o chip decodifica |
 | 5 | o iOS usa o decodificador | escrita e testada só no computador; nada dela rodou no aparelho |
 
 Sem `s21mfc=` na linha de boot o kernel não toca no bloco, e o `mediaserverd` não recebe biblioteca nenhuma.
@@ -23,6 +23,18 @@ mfc: S21MFC end: every step asked for passed
 - O domínio de energia já vem ligado do bootloader, e os registradores respondem.
 - Os dois SysMMUs estão desligados (bit 0 do `ctrl` em zero). Falta provar que assim eles passam o endereço físico.
 - Sem pânico nem travamento; a volta foi pelas teclas de volume. Pico de 86 °C no processador.
+
+## Log 139: o teste 2 parou por falta do firmware
+
+`s21mfc=4` rodou, mas o arquivo não estava na raiz do iOS, e o kernel parou antes da etapa 3, como previsto:
+
+```
+mfc: S21MFC 3 no /usr/bin/mfc_fw.bin (2)
+mfc: S21MFC end: stopped; video stays in software
+```
+
+As etapas 1 e 2 passaram de novo. Nenhum vídeo foi decodificado, então o teste não diz nada sobre o decodificador. O log não guarda o começo do boot,
+onde ficam as linhas `drop:`; por ele não dá para saber se o firmware não foi gravado no pacote ou se não foi copiado.
 
 ## O que foi descoberto
 
