@@ -17,7 +17,8 @@
   PLL_SHARED4 / 2, S2MPS23 LDO13/LDO19 on bits only, D-PHY v5.4, CSIS3 for the 3x and CSIS4 for the 10x), its frame counter 0x500 and error bits, all
   undone after. No DMA, no interrupt. Values and order from Samsung's p3s source. Not in `camera-1.zip`. Not proven: the EL3 call from our kernel,
   331 MHz at the camera block's idle voltage, divider values after power-up. A refused register access there panics the kernel, so try it only after
-  a good `s21cam=2` log.
+  a good `s21cam=2` log. CI run 52208725653 (88bc802, `macos-15-intel`) passed, kernel SHA-256
+  `5567944aee3b297b9bd6e52886b97dce15b69c0560db676822cb948ca1eebb23`. No package yet: it waits for that log.
 - The tables are GPL-2.0 (the owner said yes on 2026-12-28, with licence and credit): `LICENSES/README.md`, with the open GPL/APSL point about
   handing out a kernel binary that carries them. `tools/camera/import_3j1.py` regenerates the patch; the result was compared entry by entry.
 - Hardware map, sources, next steps and how to read the log: `docs/camera.md` (Portuguese). Host test: `tools/test_camera.py`.

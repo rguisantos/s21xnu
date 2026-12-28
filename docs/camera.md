@@ -115,6 +115,9 @@ O que não está provado: o valor de reset dos divisores depois de ligar o domí
 abertura pelo EL3 a partir do nosso kernel. Um acesso recusado pelo hardware nesse bloco derruba o kernel: o aparelho reinicia, e a volta é
 instalar a BOOT anterior. Por isso esta etapa fica separada da 2.
 
+Compilado no run 52208725653 (88bc802), SHA-256 do kernel `5567944aee3b297b9bd6e52886b97dce15b69c0560db676822cb948ca1eebb23`. Ainda sem kit: espera o
+log da etapa 2.
+
 ## Giro da imagem (`0273`)
 A prévia da câmera pede ao conversor de imagem um quarto de volta (opções em +0x20: bit 0 vertical, bit 1 horizontal, bit 2 90 graus à
 direita; 7 = 90 à esquerda). O nosso substituto copiava sem girar. Agora gira e espelha entre BGRA, 420v, 420f e w30r, com recorte e escala.
