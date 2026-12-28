@@ -1,6 +1,14 @@
 # Saída de áudio muda no S21 Ultra (`s21audio`)
 
-Estado em 28/12/2026: escrita e testada no computador. **Não rodou no S21 Ultra ainda.**
+Estado em 28/12/2026: **funcionou no S21 Ultra** (log 142, `audio-mudo-1.zip`). O Romário viu o vídeo do YouTube andar no Safari.
+
+## Log 142
+
+- `S21AUD1 installed`, depois `initialized: Speaker, Hawking, Actuator, Codec`, uma vez só: o serviço de som e vídeo não caiu.
+- `Speaker output starts` e `the speaker is given sound: 4096 frames, peak 8322`: o som do vídeo chegou e foi descartado.
+- `MediaRemoteUI` caiu duas vezes, no mesmo ponto do log 139, de antes desta mudança.
+- A bateria já estava a 45,8 °C, e o processador chegou a 91 °C. O vídeo ainda é decodificado por software.
+- As linhas `asked of object` gastaram as 48 linhas guardadas do driver. O que veio depois do primeiro som não ficou no log.
 
 ## Por quê
 

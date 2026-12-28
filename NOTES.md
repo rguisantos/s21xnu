@@ -1,6 +1,6 @@
 # iOS 16 on sweet (Redmi Note 10 Pro, SM7150) & Galaxy S21 Ultra (p3s, Exynos 2100) - working notes
 
-## Silent audio output for iOS (2026-12-28, branch claude/audio-mudo on top of claude/kit128-duet, NOT run on the phone)
+## Silent audio output for iOS (2026-12-28, branch claude/audio-mudo on top of claude/kit128-duet; WORKS on the phone, log 142)
 Full write-up, in Portuguese: `docs/audio-mudo.md`. YouTube in Safari stands at its first picture (owner, boot of log 139): no audio device, no clock.
 - `0264` (`bsd/dev/s21_silent_audio.c`) with `s21audio=1` writes `SweetAudio.driver` into the root before launchd and puts `VirtualAudio.plugin` back;
   `s21audio=0` takes both aside; without it nothing is touched. The change stays in the root for later kits. `0265`: the call, `s21_rename()`, kept log lines.
