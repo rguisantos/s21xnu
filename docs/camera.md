@@ -83,3 +83,8 @@ câmera traseira do S20.
 
 O driver só escreve nos registradores 0x0D e 0x21 a 0x23 do S2MPB02, nos quatro registradores de cada relógio e nos pinos da tabela, e devolve
 os valores que leu. No sensor, só com `s21cam=2`, escreve as tabelas e os registradores 0x0118 e 0x0100. `tools/test_camera.py` confere isso com um PMIC e dois sensores simulados, inclusive com falhas.
+
+## Kit de teste 1
+`camera-1.zip`, entregue ao dono nos arquivos do projeto e não publicado: instala pelo app S21 Kits ("Escolher kit"), com `s21cam=2` e a volta
+para o kit 126. Kernel do run 52198864374 (622a4eb), SHA-256 `2b3ad2f5310e0c5c834950f4e5121658d1b4921ff413731f7f26d1c886690b1c`; BOOT
+`7759cc539469d961ed783071c9beeafd7b45b81ee4f1f78ee23d68cd8db5a011`. Ainda não rodou no aparelho.

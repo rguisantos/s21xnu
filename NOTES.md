@@ -15,7 +15,10 @@
 - Guesses until a log says otherwise: SCL is pin 0 of each bus (as on the haptics bus), the autofocus and stabiliser rails are not needed to answer,
   and which 3J1 is the 3x one.
 - Next: the owner's boot with `s21cam=2`, then the CSIS receiver (domain, PHY, its frame counter).
-- CI: run 52198226083 (4741f51, step 1 only) never left the queue and was replaced by the run of the step 2 commit; no result yet.
+- CI: run 52198864374 (622a4eb, `macos-15-intel`) passed, artifact 18013040116. Kernel SHA-256
+  `2b3ad2f5310e0c5c834950f4e5121658d1b4921ff413731f7f26d1c886690b1c`; on the kit 123 BOOT with `s21cam=2`:
+  `7759cc539469d961ed783071c9beeafd7b45b81ee4f1f78ee23d68cd8db5a011`. It carries kit 126's kernel changes. Package `camera-1.zip`, given to the
+  owner in the project files and read back with the app's own `Kit.java`; not in any repository. Not run on the phone.
 
 ## Kit 125 (2026-12-26, branch claude/kit125 on top of claude/kit124 95c53b4, NOT run on the phone)
 Two kernel pieces whose facts come from the Linux ports of the same SM-G998B. Only facts were taken from the GPL trees (registers, order,
