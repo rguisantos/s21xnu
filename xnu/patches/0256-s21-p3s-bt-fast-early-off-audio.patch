@@ -1,0 +1,951 @@
+S21 Ultra (p3s), kit 129: Bluetooth fast enough for music, there from the start, off without a crash, and with its audio
+plug-in (S21BT129). Log 144 (kit 128, 2026-12-28): Settings switched Bluetooth on and a speaker connected; the Control Center
+showed none; switching off crashed bluetoothd (pc 0, lr bluetoothd+0xf3b50) and launchd started it again.
+
+- s21_bt.c, rate: 3 Mbaud, with the UART clocked from CMU_PERIC1's IP0 at 200 MHz (timed before it is trusted) and RTS worked by
+  the UART. That clock, its registers and that rate are what the Linux port of this phone runs
+  (omnipha/linux-samsung-s21-exynos2100, issue 61), and N1709/z3sios (MIT) on the S20; only facts were used. The patch takes
+  some 3 s in place of 33. Whatever fails, it is all done again at 115200 on the old clock. bt_baud=115200: as before.
+- s21_bt.c, start: the control and the IOService are there at once and a client waits for the controller (bt_wait= ms, 20000), so
+  bluetoothd no longer leaves and comes back every 10 s while it loads. That this is what the Control Center stumbled over is a
+  likely reading of the log, not a proven one.
+- sleh.c: a call to address 0 from that one place in bluetoothd returns to its caller. scyx2611/fuxi-ios (records U-023) found the
+  empty slot in this same build of bluetoothd and fills it with an empty function. bt_nullcall=0: off.
+- s21_bt.c, vfs_syscalls.c: s21btaudio=1 moves Apple's BTAudioHALPlugin.driver back to its place before launchd starts;
+  tools/s21-root-fixes.py had put it aside when there was no bluetoothd. s21btaudio=0 puts it aside again.
+- s21_bt.c, log: connections, pairing, encryption and what goes over the links, with no address, name or key.
+
+tools/test_kit129.py runs the whole driver on a made-up UART, clock tree and controller. Not run on the phone.
+
+diff --git a/bsd/dev/s21_bt.c b/bsd/dev/s21_bt.c
+--- a/bsd/dev/s21_bt.c
++++ b/bsd/dev/s21_bt.c
+@@ -90,14 +90,29 @@
+ /*
+  * S21BT112: 115200 unless bt_baud= asks for more. Log 120 (kit 111): after 0xfc18 to 1,000,000
+  * the HCI_Reset at the new rate got 34 bytes and no event -- about five bytes for each of the
+  * seven the controller sends, which is what a frame at 115200 looks like to a receiver at 1 Mbaud:
+  * the controller had not switched. Until that is understood the fast rate only costs a power cycle.
+  */
+-#define BT_DEFAULT_FAST     BT_SLOW
++/*
++ * S21BT129: 3 Mbaud. At 26 MHz a megabaud needs a UBRDIV of 0, which may be all that log 120 saw. The Linux port of this very
++ * phone (omnipha/linux-samsung-s21-exynos2100, issue 61) runs the UART from CMU_PERIC1's "IP0" clock at 200 MHz and has the
++ * whole patch in the controller in 2 s at 3 Mbaud; N1709/z3sios (MIT) does the same on the S20. bt_clk_fast() does so here and
++ * times the clock before trusting it. bt_baud=115200, or any step that fails, is as before.
++ */
++#define BT_DEFAULT_FAST     3000000U
++#define BT_MAX_FAST         4000000U
+ #define BT_UART_CLK_HZ      26000000U
++#define CMU_TOP_PHYS        0x1A330000U
++#define CMU_TOP_PERIC1_IP0_MUX  0x10d8U         /* bits 1:0, which PLL */
++#define CMU_TOP_PERIC1_IP0_DIV  0x18d0U         /* bits 3:0 */
++#define CMU_TOP_PERIC1_IP0_GAT  0x20d8U         /* bit 21 on, bit 20 by hand */
++#define CMU_PERIC1_IP0_USER     0x0610U         /* bit 4: 0 oscillator, 1 CMU_TOP's clock */
++#define CMU_PERIC1_UART_BT_MUX  0x1000U         /* bits 1:0: 0 oscillator, 1 IP0 */
++#define CMU_PERIC1_UART_BT_DIV  0x1800U         /* bits 3:0 */
++#define CMU_BUSY                (1U << 16)
+ #define BT_CTL_NAME         "com.apple.uart.bluetooth"
+ #define BT_HCD_PATH         "/usr/bin/bcm4389.hcd"
+ #define BT_HCD_MAX          (2U << 20)
+ #define BT_RING_SIZE        (64U << 10)
+ 
+ #define TIOCGETA_64         0x40487413U
+@@ -109,22 +124,29 @@
+ static volatile uint8_t *bt_sw;
+ static volatile uint8_t *bt_uart;
+ static volatile uint8_t *bt_gpq0;
+ static volatile uint8_t *bt_gpm8;
+ static volatile uint8_t *bt_gpp14;
+ 
++static volatile uint8_t *bt_top;
++
+ static uint32_t bt_fast = BT_DEFAULT_FAST;
++static uint32_t bt_clk_hz = BT_UART_CLK_HZ;
++static bool bt_rts;                     /* S21BT129: the UART works RTS itself, so a slow reader cannot lose bytes */
++static uint32_t bt_wait_ms = 20000;     /* S21BT129: how long a client waits for the controller; bluetoothd's watchdog is at 31 s */
++static uint32_t bt_nullcall = 1;        /* S21BT129 */
+ static uint32_t bt_speed = BT_SLOW;
+ static uint32_t bt_fake = 1;
+ static uint32_t bt_reup = 1;
+ static uint32_t bt_le = 1;              /* S21BT128 */
+ static bool bt_le_random_set;
+ static uint32_t bt_frag = 0;
+ static uint32_t bt_acl_max_override = 0;
+ 
+-static bool bt_ready;
++static volatile bool bt_ready;
++static volatile bool bt_failed;
+ static bool bt_had_client;
+ static uint8_t bt_address[6] = { 0x02, 0x43, 0x89, 0x99, 0x8b, 0x01 };
+ 
+ static uint8_t *bt_hcd_buf;
+ static uint32_t bt_hcd_len;
+ /*
+@@ -233,19 +255,19 @@
+ 	*con = (*con & ~(0xfU << (pin * 4U))) | (1U << (pin * 4U));
+ }
+ 
+ static void
+ bt_uart_baud(uint32_t baud)
+ {
+-	uint32_t div = BT_UART_CLK_HZ / baud;
++	uint32_t div = bt_clk_hz / baud;
+ 	if (div < 16U) {
+ 		div = 16U;
+ 	}
+-	if ((div & 15U) != 15U) {
+-		uint32_t rd_baud = BT_UART_CLK_HZ / div;
+-		uint32_t ru_baud = BT_UART_CLK_HZ / (div + 1U);
++	{
++		uint32_t rd_baud = bt_clk_hz / div;
++		uint32_t ru_baud = bt_clk_hz / (div + 1U);
+ 		uint32_t ed = rd_baud > baud ? rd_baud - baud : baud - rd_baud;
+ 		uint32_t eu = ru_baud > baud ? ru_baud - baud : baud - ru_baud;
+ 		if (ed > eu) {
+ 			div++;
+ 		}
+ 	}
+@@ -263,12 +285,131 @@
+ 	bt_wr(UFCON, bt_rd(UFCON) | (3U << 1));
+ 	for (int i = 0; i < 1000 && (bt_rd(UFCON) & (3U << 1)); i++) {
+ 		delay(1);
+ 	}
+ }
+ 
++/* CTS (and, at the fast rate, RTS below 128 bytes waiting) by the UART, or CTS not looked at and RTS on */
++static void
++bt_flow(bool cts)
++{
++	bt_wr(UMCON, cts ? (1U << 4) | (bt_rts ? 4U << 5 : 0U) : (bt_rts ? 1U : 0U));
++}
++
++/* S21BT129: how fast the UART's clock runs, from 64 bytes sent at 1/1600 of it. Nobody listens: the controller is off. */
++static uint32_t
++bt_clk_measure(void)
++{
++	uint64_t best = 0;
++
++	for (int k = 0; k < 3; k++) {
++		uint64_t t0, ns = 0;
++
++		bt_wr(UMCON, 0U);
++		bt_uart_reset_fifos();
++		bt_wr(UBRDIV, 99U);
++		bt_wr(UFRACVAL, 0U);
++		t0 = mach_absolute_time();
++		for (int i = 0; i < 64; i++) {
++			bt_wr(UTXH, 0x55U);
++		}
++		delay(100);
++		while (!(bt_rd(UTRSTAT) & UTRSTAT_TXE)) {
++			absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
++			if (ns > 200ULL * NSEC_PER_MSEC) {
++				return 0;       /* it does not run */
++			}
++			delay(2);
++		}
++		absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
++		if (best == 0 || ns < best) {
++			best = ns;              /* the least disturbed of three */
++		}
++	}
++	bt_uart_reset_fifos();
++	return best < 1000000ULL ? 0U : (uint32_t)(64ULL * 10ULL * 1600ULL * NSEC_PER_SEC / best);
++}
++
++static bool
++bt_cmu_set(uint32_t off, uint32_t mask, uint32_t v)
++{
++	volatile uint32_t *r = (volatile uint32_t *)(bt_cmu + off);
++
++	*r = (*r & ~mask) | v;
++	for (int i = 0; i < 1000; i++) {
++		if (!(*r & CMU_BUSY)) {
++			return true;
++		}
++		delay(1);
++	}
++	return false;
++}
++
++/* the oscillator again, as every kit up to 128 */
++static void
++bt_clk_slow(void)
++{
++	bool a = bt_cmu_set(CMU_PERIC1_UART_BT_MUX, 0x3U, 0U);
++	bool b = bt_cmu_set(CMU_PERIC1_UART_BT_DIV, 0xfU, 0U);
++
++	bt_clk_hz = BT_UART_CLK_HZ;
++	bt_rts = false;
++	bt_gpio_out(bt_gpq0, 2, 0);
++	bt_flow(true);
++	bt_uart_baud(BT_SLOW);
++	if (!a || !b) {
++		bt_log("bt: S21BT129 the clock did not go back to 26 MHz (%d %d)", a, b);
++	}
++}
++
++static bool
++bt_clk_fast(void)
++{
++	volatile uint32_t *gate;
++	uint32_t hz = 0, div = 1;
++	bool ok;
++
++	bt_top = (volatile uint8_t *)ml_io_map(CMU_TOP_PHYS, 0x4000);
++	if (bt_top == NULL) {
++		return false;
++	}
++	bt_gpio_out(bt_gpm8, 0, 0);     /* the controller off */
++	gate = (volatile uint32_t *)(bt_top + CMU_TOP_PERIC1_IP0_GAT);
++	bt_log("bt: S21BT129 clocks as found: top mux %08x div %08x gate %08x, user %08x, uart mux %08x div %08x",
++	    *(volatile uint32_t *)(bt_top + CMU_TOP_PERIC1_IP0_MUX), *(volatile uint32_t *)(bt_top + CMU_TOP_PERIC1_IP0_DIV), *gate,
++	    *(volatile uint32_t *)(bt_cmu + CMU_PERIC1_IP0_USER), *(volatile uint32_t *)(bt_cmu + CMU_PERIC1_UART_BT_MUX),
++	    *(volatile uint32_t *)(bt_cmu + CMU_PERIC1_UART_BT_DIV));
++	*gate = *gate | (1U << 21) | (1U << 20);
++	delay(10);
++	ok = bt_cmu_set(CMU_PERIC1_IP0_USER, 1U << 4, 1U << 4) && bt_cmu_set(CMU_PERIC1_UART_BT_DIV, 0xfU, div) &&
++	    bt_cmu_set(CMU_PERIC1_UART_BT_MUX, 0x3U, 1U);
++	if (ok) {
++		hz = bt_clk_measure();
++		if (hz > 210000000U || (hz != 0 && hz < 150000000U)) {
++			/* 200 MHz is what the other ports run; the divider is at 2 here */
++			div = (hz * 2U + 203999999U) / 204000000U - 1U;
++			ok = div <= 15U && bt_cmu_set(CMU_PERIC1_UART_BT_DIV, 0xfU, div);
++			hz = ok ? bt_clk_measure() : 0U;
++		}
++	}
++	if (hz > 196000000U && hz < 204000000U) {
++		hz = 200000000U;
++	}
++	bt_log("bt: S21BT129 UART clock from IP0: switch %s, divider %u, measured %u Hz", ok ? "ok" : "stuck", div + 1U, hz);
++	if (hz < 32U * bt_fast || hz > 210000000U) {
++		bt_clk_slow();
++		return false;
++	}
++	bt_clk_hz = hz;
++	bt_rts = true;
++	bt_gpio_cfg(bt_gpq0, 2, 2, 3);
++	bt_flow(true);
++	bt_uart_baud(BT_SLOW);
++	return true;
++}
++
+ static bool
+ bt_uart_setup(void)
+ {
+ 	volatile uint8_t *alive, *cmgp, *peric0;
+ 
+ 	bt_cmu = (volatile uint8_t *)ml_io_map(CMU_PERIC1_PHYS, 0x4000);
+@@ -369,39 +510,61 @@
+ }
+ 
+ /* Single-UFSTAT snapshot TX (fixes 256B FIFO corruption when full count wraps to 0). */
+ static void
+ bt_uart_write(const uint8_t *p, uint32_t n)
+ {
++	uint32_t held = 0;
++
+ 	lck_mtx_lock(&bt_tx_lock);
+ 	while (n > 0) {
+ 		uint32_t status = bt_rd(UFSTAT);
+ 		uint32_t room = (status & UFSTAT_TXFULL) ? 0U : FIFO_SIZE - UFSTAT_TXCOUNT(status);
+ 		if (room == 0U) {
+ 			delay(20);
++			if (++held == 25000U) {         /* S21BT129: half a second and not one byte left: CTS stays off */
++				static unsigned said;
++				if (said++ < 4) {
++					bt_log("bt: S21BT129 the controller holds CTS: sending without it (umstat=%02x)", bt_rd(UMSTAT) & 0xffU);
++				}
++				bt_flow(false);
++			}
+ 			continue;
+ 		}
++		held = 0;
+ 		while (room-- > 0 && n > 0) {
+ 			bt_wr(UTXH, *p++);
+ 			n--;
+ 			bt_tx_bytes++;
+ 		}
+ 	}
+ 	lck_mtx_unlock(&bt_tx_lock);
+ }
+ 
+ /*
+  * S21BT127: what bluetoothd says to the controller, so that one log shows how far it gets: the opcodes in the order they
+  * were sent, ten to a line, and each answer whose status is not 0. Bounded: 300 opcodes and 40 answers a boot.
++ * S21BT129: log 144 used both up before the speaker was paired. Three opcodes that iOS repeats all the time are left out,
++ * an answer is said once for each opcode and status, and there is room for 1200 and 60.
+  */
+ static struct {
+ 	uint16_t op[10];
+-	uint32_t n, total, bad;
++	uint32_t n, total, bad, said;
+ 	uint64_t at;
++	uint32_t seen[60];
+ } bt_say;
+ 
++static uint32_t
++bt_up(void)
++{
++	uint64_t ns = 0;
++
++	absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
++	return (uint32_t)(ns / NSEC_PER_SEC);
++}
++
+ static void
+ bt_say_flush(void)
+ {
+ 	char line[96];
+ 	int L = 0;
+ 
+@@ -415,33 +578,112 @@
+ 	bt_say.n = 0;
+ }
+ 
+ static void
+ bt_say_cmd(uint16_t op)
+ {
+-	if (bt_say.total >= 300) {
++	bt_say.total++;
++	if (op == 0xfce9 || op == 0xfce2 || op == 0xfd81 || bt_say.said >= 1200) {
+ 		return;
+ 	}
+-	bt_say.total++;
++	bt_say.said++;
+ 	bt_say.op[bt_say.n++] = op;
+ 	bt_say.at = mach_absolute_time();
+ 	if (bt_say.n == sizeof(bt_say.op) / sizeof(bt_say.op[0])) {
+ 		bt_say_flush();
+ 	}
+ }
+ 
+ static void
+ bt_say_answer(uint16_t op, uint8_t status, const char *how)
+ {
+-	if (op != 0 && status != 0 && bt_say.bad < 40) {
+-		bt_say.bad++;
++	uint32_t key = ((uint32_t)status << 16) | op;
++
++	if (op == 0 || status == 0) {
++		return;
++	}
++	for (uint32_t i = 0; i < bt_say.bad; i++) {
++		if (bt_say.seen[i] == key && op != 0x0405) {
++			return;
++		}
++	}
++	if (bt_say.bad < sizeof(bt_say.seen) / sizeof(bt_say.seen[0])) {
++		bt_say.seen[bt_say.bad++] = key;
+ 		bt_log("bt: S21BT127 %s %04x status %#x (after host cmd #%u)", how, op, status, bt_say.total);
+ 	}
+ }
+ 
+ /*
++ * S21BT129: how a connection goes, from the events the controller sends: no address, name, key or PIN is ever said.
++ * b: the event's parameters, n of them at hand (12 at most). Bounded: 200 lines a boot.
++ */
++static void
++bt_say_event(uint8_t ev, const uint8_t *b, uint32_t n)
++{
++	static unsigned said;
++	const char *what;
++	uint32_t status = b[0], more = 0;
++
++	switch (ev) {
++	case 0x03: what = "connected: status, type"; more = n > 9 ? b[9] : 0; break;
++	case 0x05: what = "disconnected: status, reason"; more = n > 3 ? b[3] : 0; break;
++	case 0x06: what = "authentication: status"; break;
++	case 0x08: what = "encryption: status, on"; more = n > 3 ? b[3] : 0; break;
++	case 0x10: what = "HARDWARE ERROR: code"; break;
++	case 0x16: what = "asks for a PIN"; status = 0; break;
++	case 0x17: what = "asks for the link key"; status = 0; break;
++	case 0x18: what = "new link key"; status = 0; break;
++	case 0x2c: what = "voice link: status, type"; more = n > 9 ? b[9] : 0; break;
++	case 0x33: what = "asks to confirm a number"; status = 0; break;
++	case 0x36: what = "pairing: status"; break;
++	case 0x3e:
++		if (b[0] != 0x01 && b[0] != 0x0a) {
++			return;
++		}
++		what = "LE connected: status";
++		status = n > 1 ? b[1] : 0;
++		break;
++	default:
++		return;
++	}
++	if (said++ < 200) {
++		bt_log("bt: S21BT129 %u s: %s %#x %#x", bt_up(), what, status, more);
++	}
++}
++
++/* S21BT129: what goes over the links, every 5 s while it is more than a trickle: is the music getting through */
++static struct {
++	uint64_t at;
++	uint32_t out, outb, in, waits, forced;
++	uint64_t ovr;
++} bt_flowed;
++
++static void
++bt_say_flow(uint64_t now)
++{
++	static unsigned said;
++	uint64_t span = 0;
++	uint32_t waits = bt_acl_waits, forced = bt_acl_forced;
++
++	nanoseconds_to_absolutetime(5ULL * NSEC_PER_SEC, &span);
++	if (now - bt_flowed.at < span) {
++		return;
++	}
++	if (bt_flowed.outb > 20000 && said++ < 80) {
++		bt_log("bt: S21BT129 %u s: ACL out %u packets %u bytes, in %u, waited %u, forced %u, overruns %llu, CTS umstat=%02x",
++		    bt_up(), bt_flowed.out, bt_flowed.outb, bt_flowed.in, waits - bt_flowed.waits, forced - bt_flowed.forced,
++		    bt_rx_overruns - bt_flowed.ovr, bt_rd(UMSTAT) & 0xffU);
++	}
++	bt_flowed.at = now;
++	bt_flowed.out = bt_flowed.outb = bt_flowed.in = 0;
++	bt_flowed.waits = waits;
++	bt_flowed.forced = forced;
++	bt_flowed.ovr = bt_rx_overruns;
++}
++
++/*
+  * S21BT128: keep iOS on the older LE commands. bluetoothd scans with 0x200b and 0x200c, but it also sends 0x204a when the
+  * controller lists Periodic Advertising. The Core specification (Vol 4 Part E 3.1.1) has a controller that was given an
+  * extended advertising command refuse the older ones, and this one does: 0x200b got status 0x0c in log 136, twice, and
+  * bluetoothd left at once. So Extended and Periodic Advertising (LE features 12 and 13) are taken out of the answer to
+  * 0x2003. bt_le=0: the controller's own answer, and what bluetoothd sends is not touched.
+  */
+@@ -592,13 +834,28 @@
+ 					bt_pending_answered((uint16_t)(body[1] | ((uint16_t)body[2] << 8)), body[3], "cc");
+ 				} else if (bt_rxp.hdr[0] == 0x0f) {
+ 					bt_pending_answered((uint16_t)(body[2] | ((uint16_t)body[3] << 8)), body[0], "cs");
+ 				}
+ 			}
+ 		}
++		if (bt_rxp.type == 0x04) {
++			static uint8_t evb[12];
++			if (bt_rxp.got == 0) {
++				bzero(evb, sizeof(evb));
++			}
++			if (bt_rxp.got < sizeof(evb)) {
++				evb[bt_rxp.got] = c;
++			}
++			if (bt_rxp.got + 1 >= bt_rxp.len) {
++				bt_say_event(bt_rxp.hdr[0], evb, bt_rxp.len < sizeof(evb) ? bt_rxp.len : (uint32_t)sizeof(evb));
++			}
++		}
+ 		if (++bt_rxp.got >= bt_rxp.len) {
++			if (bt_rxp.type == 0x02) {
++				bt_flowed.in++;
++			}
+ 			bt_rxp.state = 0;
+ 		}
+ 		break;
+ 	}
+ }
+ 
+@@ -608,12 +865,13 @@
+ 	uint64_t now = mach_absolute_time(), limit = 0;
+ 
+ 	nanoseconds_to_absolutetime(500ULL * NSEC_PER_MSEC, &limit);
+ 	if (bt_say.n != 0 && now > bt_say.at && now - bt_say.at > 4 * limit) {
+ 		bt_say_flush();         /* quiet for 2 s: say what is left */
+ 	}
++	bt_say_flow(now);
+ 	for (unsigned i = 0; i < BT_PENDING_MAX; i++) {
+ 		if (bt_pending[i].at != 0 && now - bt_pending[i].at > limit) {
+ 			uint16_t op = bt_pending[i].op;
+ 			bt_pending[i].at = 0;
+ 			if (bt_fake && unit != 0 && bt_rxp.state == 0) {
+ 				uint8_t ev[7] = { 0x04, 0x0e, 0x04, 0x01, (uint8_t)op, (uint8_t)(op >> 8), 0x00 };
+@@ -843,21 +1101,21 @@
+ 			bt_log("bt: S21BT112 rec %u op=%04x len %u attempt %d st=%d: tx +%llu of %u, rx +%llu "
+ 			    "(ring +%u:%s) ufstat=%08x umstat=%02x uerstat=%02x umcon=%x",
+ 			    rec, op, len, attempt + 1, st, bt_tx_bytes - tx0, 4U + len, bt_rx_bytes - rx0, n, hex,
+ 			    bt_rd(UFSTAT), bt_rd(UMSTAT) & 0xffU, bt_rd(UERSTAT) & 0xffU, bt_rd(UMCON));
+ 		}
+ 		static int probed;     /* S21BT114: the rate probe once, not every round */
+-		if (attempt == 0 && rec == 0 && !probed) {
++		if (attempt == 0 && rec == 0 && !probed && bt_speed == BT_SLOW) {
+ 			probed = 1;
+ 			bt_probe_minidriver();
+ 		}
+ 		bt_msleep(300);
+ 		(void)bt_uart_drain();
+ 		bt_ring_tail = bt_ring_head;
+ 		if (attempt == 1) {
+-			bt_wr(UMCON, 0U);
++			bt_flow(false);
+ 		}
+ 	}
+ 	return st;
+ }
+ 
+ static bool
+@@ -1000,19 +1258,19 @@
+  * and with CTS flow control off; then BT_WAKE low and high again, and the rate their device trees run at (3 Mbaud), in
+  * case the patch starts there. Every try says what came back.
+  */
+ static int
+ bt_wait_patched(void)
+ {
+-	static const struct { uint32_t baud, before, umcon; uint8_t wake; } tries[] = {
+-		{ BT_SLOW, 0, 1U << 4, 0 },
+-		{ BT_SLOW, 250, 0, 0 },
+-		{ BT_SLOW, 1000, 1U << 4, 0 },
+-		{ BT_SLOW, 100, 1U << 4, 1 },
+-		{ 3000000U, 100, 1U << 4, 0 },
+-		{ BT_SLOW, 2000, 0, 0 },
++	static const struct { uint32_t baud, before; bool cts; uint8_t wake; } tries[] = {
++		{ BT_SLOW, 0, true, 0 },
++		{ BT_SLOW, 250, false, 0 },
++		{ BT_SLOW, 1000, true, 0 },
++		{ BT_SLOW, 100, true, 1 },
++		{ 3000000U, 100, true, 0 },
++		{ BT_SLOW, 2000, false, 0 },
+ 	};
+ 	int st = -1;
+ 
+ 	for (unsigned i = 0; i < sizeof(tries) / sizeof(tries[0]); i++) {
+ 		char hex[3 * 12 + 1];
+ 		uint32_t h0, n;
+@@ -1027,32 +1285,53 @@
+ 			bt_msleep(100);
+ 		}
+ 		(void)bt_uart_drain();
+ 		before = bt_ring_count();       /* what the controller said on its own since the last try */
+ 		bt_uart_baud(tries[i].baud);
+ 		bt_uart_reset_fifos();
+-		bt_wr(UMCON, tries[i].umcon);
++		bt_flow(tries[i].cts);
+ 		bt_ring_head = bt_ring_tail = 0;
+ 		h0 = bt_ring_head;
+ 		st = bt_hci_cmd(0x0c03, NULL, 0, NULL, 0, 1000);
+ 		n = bt_ring_head - h0;
+ 		hex[0] = '\0';
+ 		for (uint32_t k = 0; k < n && k < 12; k++) {
+ 			L += snprintf(hex + L, sizeof(hex) - (size_t)L, " %02x", bt_ring[(h0 + k) % BT_RING_SIZE]);
+ 		}
+ 		bt_log("bt: S21BT126 after the patch, try %u: %u baud, cts %s%s: HCI_Reset st=%d rx %u:%s (%u bytes before) "
+-		    "ufstat=%08x umstat=%02x uerstat=%02x", i + 1, tries[i].baud, tries[i].umcon ? "on" : "off",
++		    "ufstat=%08x umstat=%02x uerstat=%02x", i + 1, tries[i].baud, tries[i].cts ? "on" : "off",
+ 		    tries[i].wake ? ", BT_WAKE toggled" : "", st, n, hex, before, bt_rd(UFSTAT), bt_rd(UMSTAT) & 0xffU,
+ 		    bt_rd(UERSTAT) & 0xffU);
+ 		if (st == 0) {
+ 			return 0;
+ 		}
+ 	}
+ 	return st;
+ }
+ 
++/* S21BT129: from 115200 to the fast rate, and proof that the controller came along. A refusal leaves both at 115200: true too. */
++static bool
++bt_go_fast(void)
++{
++	uint8_t reply[16];
++	int st = -1;
++
++	if (!bt_set_speed(bt_fast)) {
++		bt_uart_baud(BT_SLOW);
++		return bt_hci_cmd(0x1001, NULL, 0, reply, sizeof(reply), 500) == 0;
++	}
++	for (int i = 0; i < 3 && st != 0; i++) {
++		st = bt_hci_cmd(0x1001, NULL, 0, reply, sizeof(reply), 300);
++	}
++	if (st != 0) {
++		bt_log("bt: S21BT129 no answer at %u baud after 0xfc18 (st=%d uerstat=%02x umstat=%02x)", bt_fast, st,
++		    bt_rd(UERSTAT) & 0xffU, bt_rd(UMSTAT) & 0xffU);
++	}
++	return st == 0;
++}
++
+ /* No sleep mode, and our address: after every HCI_Reset of the kernel's. */
+ static void
+ bt_chip_setup(void)
+ {
+ 	uint8_t sleep_off[12], a[6];
+ 	int st;
+@@ -1082,18 +1361,18 @@
+ 	bt_gpio_out(bt_gpm8, 0, 0);
+ 	bt_msleep(100);
+ 	bt_uart_baud(BT_SLOW);
+ 	bt_gpio_out(bt_gpm8, 0, 1);
+ 	bt_msleep(200);
+ 	bt_uart_reset_fifos();
+-	bt_wr(UMCON, 1U << 4);          /* S21BT124: a failed round leaves CTS flow control off */
++	bt_flow(true);                  /* S21BT124: a failed round leaves CTS flow control off */
+ 	bt_ring_head = bt_ring_tail = 0;
+ 
+ 	st = bt_hci_cmd(0x0c03, NULL, 0, NULL, 0, 1000);
+ 	if (st != 0) {
+-		bt_wr(UMCON, 0U);
++		bt_flow(false);
+ 		st = bt_hci_cmd(0x0c03, NULL, 0, NULL, 0, 1000);
+ 	}
+ 	if (st != 0) {
+ 		bt_log("bt: S21BT110 HCI_Reset failed st=%d rx=%llu ufstat=%08x umstat=%02x",
+ 		    st, bt_rx_bytes, bt_rd(UFSTAT), bt_rd(UMSTAT) & 0xffU);
+ 		return -1;
+@@ -1131,13 +1410,15 @@
+ 					    bt_speed, st, bt_rx_bytes, bt_rx_overruns, bt_rd(UERSTAT) & 0xffU, bt_rd(UFSTAT));
+ 					return -2;
+ 				}
+ 				bt_log("bt: S21BT111 answering at %u baud", bt_speed);
+ 			}
+ 		}
+-		if (bt_speed == BT_SLOW) {
++		if (bt_speed != BT_SLOW) {
++			bt_log("bt: S21BT129 downloading patchram at %u baud, %u s since boot", bt_speed, bt_up());
++		} else {
+ 			uint64_t now_ns = 0;
+ 
+ 			absolutetime_to_nanoseconds(mach_absolute_time(), &now_ns);
+ 			bt_log("bt: S21BT111 downloading patchram at %u baud (about 30 s), %llu s since boot; "
+ 			    "first record %04x len %u", BT_SLOW, now_ns / NSEC_PER_SEC,
+ 			    (uint32_t)bt_hcd_buf[at] | ((uint32_t)bt_hcd_buf[at + 1] << 8), bt_hcd_buf[at + 2]);
+@@ -1191,14 +1472,15 @@
+ 		if ((st = bt_wait_patched()) != 0) {
+ 			bt_log("bt: S21BT110 post-patch HCI_Reset failed st=%d", st);
+ 			return -1;
+ 		}
+ 	}
+ 
+-	if (allow_fast && bt_fast != BT_SLOW && !bt_set_speed(bt_fast)) {
+-		bt_uart_baud(BT_SLOW);
++	bt_flow(true);
++	if (allow_fast && bt_fast != BT_SLOW && !bt_go_fast()) {
++		return -2;
+ 	}
+ 	bt_chip_setup();
+ 	bzero(reply, sizeof(reply));
+ 	if (bt_hci_cmd(0x1001, NULL, 0, reply, sizeof(reply), 500) == 0) {
+ 		bt_log("bt: S21BT110 READY hci=%u.%04x lmp=%u.%04x mfr=0x%04x baud=%u",
+ 		    reply[0], (unsigned)(reply[1] | (reply[2] << 8)),
+@@ -1215,16 +1497,17 @@
+ 
+ static bool
+ bt_bringup(void)
+ {
+ 	int r = bt_bringup_once(true, bt_stream == 1);
+ 
+-	if (r == -2) {
+-		/* S21BT111: power the chip down and do it all again at 115200 */
+-		bt_log("bt: S21BT111 fast baud %u failed: again at %u", bt_fast, BT_SLOW);
++	if (r != 0 && bt_fast != BT_SLOW) {
++		/* S21BT111: power the chip down and do it all again at 115200 (S21BT129: whatever failed, and on the old clock) */
++		bt_log("bt: S21BT111 fast baud %u failed (%d) at %u s: again at %u", bt_fast, r, bt_up(), BT_SLOW);
+ 		bt_fast = BT_SLOW;
++		bt_clk_slow();
+ 		r = bt_bringup_once(false, bt_stream == 1);
+ 	}
+ 	/*
+ 	 * S21BT114: the BCM4389 is one chip for Wi-Fi and Bluetooth, and the Wi-Fi side is brought up
+ 	 * (firmware written, ARM core reset) at about the same time as this. Log 122 (kit 113): after
+ 	 * 0xfc2e the controller answered nothing at any rate, with BT_WAKE high or low, and CTS moved
+@@ -1250,27 +1533,56 @@
+  */
+ static bool
+ bt_quick_reset(void)
+ {
+ 	int st = -1;
+ 
++	bt_flow(true);
+ 	for (int i = 0; i < 2 && st != 0; i++) {
+ 		(void)bt_uart_drain();
+ 		bt_ring_tail = bt_ring_head;
+ 		st = bt_hci_cmd(0x0c03, NULL, 0, NULL, 0, 1000);
+ 	}
++	if (st != 0 && bt_speed != BT_SLOW) {
++		/* S21BT129: a controller that went back to 115200 on its own */
++		bt_uart_baud(BT_SLOW);
++		(void)bt_uart_drain();
++		bt_ring_tail = bt_ring_head;
++		st = bt_hci_cmd(0x0c03, NULL, 0, NULL, 0, 1000);
++		if (st == 0 && !bt_go_fast()) {
++			st = -1;
++		}
++	}
+ 	if (st == 0) {
+ 		bt_chip_setup();
+ 	}
+ 	bt_log("bt: S21BT127 HCI_Reset for a new client: st=%d", st);
+ 	return st == 0;
+ }
+ 
+ static errno_t
+ bt_connect(__unused kern_ctl_ref ref, struct sockaddr_ctl *sac, void **unitinfo)
+ {
++	if (!bt_ready && !bt_failed) {
++		/*
++		 * S21BT129: the control is there from the start and the client waits here. Until kit 128 bluetoothd found no
++		 * Bluetooth, left and came back every 10 s until the controller was up, and whoever had asked it first (the
++		 * Control Center, log 144) went on seeing none.
++		 */
++		uint32_t waited = 0;
++
++		while (!bt_ready && !bt_failed && waited < bt_wait_ms) {
++			bt_msleep(50);
++			waited += 50;
++		}
++		bt_log("bt: S21BT129 %u s: a client waited %u ms for the controller: %s", bt_up(), waited,
++		    bt_ready ? "ready" : bt_failed ? "it failed" : "still loading, come back");
++	}
++	if (!bt_ready) {
++		return bt_failed ? ENXIO : EAGAIN;
++	}
+ 	if (bt_unit != 0) {
+ 		return EBUSY;
+ 	}
+ 	*unitinfo = NULL;
+ 	bt_ring_tail = bt_ring_head;
+ 	if (bt_had_client && bt_reup) {
+@@ -1285,13 +1597,13 @@
+ 	bzero(&bt_rxp, sizeof(bt_rxp));
+ 	bzero(bt_pending, sizeof(bt_pending));
+ 	bt_acl_max = bt_acl_out = 0;
+ 	bt_fragq_head = bt_fragq_tail = bt_frag_done = 0;
+ 	bt_parse_pos = bt_ring_tail;
+ 	bt_unit = sac->sc_unit;
+-	bt_log("bt: S21BT110 %s client connected (unit %u)", BT_CTL_NAME, sac->sc_unit);
++	bt_log("bt: S21BT110 %s client connected (unit %u) at %u s", BT_CTL_NAME, sac->sc_unit, bt_up());
+ 	return 0;
+ }
+ 
+ static errno_t
+ bt_disconnect(__unused kern_ctl_ref ref, u_int32_t unit, __unused void *unitinfo)
+ {
+@@ -1400,12 +1712,14 @@
+ 			uint16_t h2 = at == 0 ? hh : (uint16_t)((hh & 0xcfffU) | 0x1000U);
+ 			uint8_t hdr[5] = {
+ 				0x02, (uint8_t)h2, (uint8_t)(h2 >> 8),
+ 				(uint8_t)n, (uint8_t)(n >> 8)
+ 			};
+ 			bt_acl_take();
++			bt_flowed.out++;
++			bt_flowed.outb += n;
+ 			bt_uart_write(hdr, 5);
+ 			if (n > 0) {
+ 				bt_uart_write(pkt + 5 + at, n);
+ 			}
+ 			at += n;
+ 			nfrag++;
+@@ -1533,16 +1847,16 @@
+ 	struct kern_ctl_reg reg;
+ 	thread_t reader = NULL;
+ 	errno_t e;
+ 
+ 	bt_load_hcd_once();     /* S21APPS117: the root is mounted once this has read the patchram */
+ 	s21_apps_probe();
+-	if (!bt_bringup()) {
+-		bt_log("bt: S21BT110 bring-up failed: no Bluetooth");
+-		return;
++	if (bt_fast != BT_SLOW && !bt_clk_fast()) {
++		bt_fast = BT_SLOW;
+ 	}
++	bt_parse_addr_arg();
+ 	bzero(&reg, sizeof(reg));
+ 	strlcpy(reg.ctl_name, BT_CTL_NAME, sizeof(reg.ctl_name));
+ 	reg.ctl_flags = CTL_FLAG_REG_SOCK_STREAM;
+ 	reg.ctl_sendsize = 64 << 10;
+ 	reg.ctl_recvsize = 256 << 10;
+ 	reg.ctl_connect = bt_connect;
+@@ -1552,20 +1866,111 @@
+ 	reg.ctl_getopt = bt_getopt;
+ 	e = ctl_register(&reg, &bt_ctl);
+ 	if (e != 0) {
+ 		bt_log("bt: S21BT110 ctl_register %s failed (%d)", BT_CTL_NAME, e);
+ 		return;
+ 	}
++	s21_bluetooth_publish(bt_address, bt_fast);     /* S21BT129: at once; bt_connect waits for the rest */
++	if (!bt_bringup()) {
++		bt_failed = true;
++		bt_log("bt: S21BT110 bring-up failed: no Bluetooth");
++		return;
++	}
+ 	if (kernel_thread_start(bt_reader, NULL, &reader) != KERN_SUCCESS) {
++		bt_failed = true;
+ 		bt_log("bt: S21BT110 reader thread failed");
+ 		return;
+ 	}
+ 	thread_deallocate(reader);
+ 	bt_ready = true;
+-	s21_bluetooth_publish(bt_address, bt_speed);
+-	bt_log("bt: S21BT110 ready (%s H4 @ %u baud)", BT_CTL_NAME, bt_speed);
++	bt_log("bt: S21BT110 ready (%s H4 @ %u baud) at %u s", BT_CTL_NAME, bt_speed, bt_up());
++}
++
++/*
++ * S21BT129: switching Bluetooth off made bluetoothd jump to address 0 (log 144: pc 0, lr bluetoothd+0xf3b50), and launchd
++ * started it again. The H4 transport table of this build (20H392) has nothing in its "prepare to terminate" slot, and the code
++ * that shuts the stack down calls it all the same; scyx2611/fuxi-ios (record U-023) found it and runs with an empty function
++ * there, on and off again without a crash. The same with nothing changed in the iOS root: a call to address 0 from exactly that
++ * place in bluetoothd returns to its caller. From sleh.c, for a fault in user mode at address 0. bt_nullcall=0: as before.
++ */
++#define BT_NULLCALL_LR      0xf3b50ULL
++
++int s21_bt_null_call(uint64_t pc, uint64_t lr);
++int
++s21_bt_null_call(uint64_t pc, uint64_t lr)
++{
++	char name[MAXCOMLEN + 1];
++	uint32_t w = 0;
++	static unsigned said;
++
++	if (!bt_nullcall || pc != 0 || lr <= BT_NULLCALL_LR || (lr & 0xfffU) != (BT_NULLCALL_LR & 0xfffU)) {
++		return 0;
++	}
++	bzero(name, sizeof(name));
++	proc_selfname(name, sizeof(name));
++	if (strncmp(name, "bluetoothd", sizeof(name)) != 0) {
++		return 0;
++	}
++	if (copyin((user_addr_t)(lr - BT_NULLCALL_LR), &w, sizeof(w)) != 0 || w != 0xfeedfacfU) {
++		return 0;               /* not the program's own first page: another build */
++	}
++	if (copyin((user_addr_t)(lr - 4U), &w, sizeof(w)) != 0 || (w >> 26) != 0x25U) {
++		return 0;               /* not after a BL */
++	}
++	if (said++ < 8) {
++		bt_log("bt: S21BT129 %u s: bluetoothd's empty terminate slot: returned to its caller", bt_up());
++	}
++	return 1;
++}
++
++/*
++ * S21BT129: Apple's own audio plug-in for Bluetooth. tools/s21-root-fixes.py put it aside when this root was made, because
++ * without a bluetoothd it kept mediaserverd busy; without it no sound can go to a Bluetooth speaker. Before launchd starts:
++ *   s21btaudio=1  back in its place
++ *   s21btaudio=0  aside again
++ *   none          touches nothing
++ * A rename, nothing written or deleted. It stays that way for later kits.
++ */
++#define BT_AUDIO        "/System/Library/Audio/Plug-Ins/HAL/BTAudioHALPlugin.driver"
++#define BT_AUDIO_ASIDE  "/System/Library/Audio/Plug-Ins/HAL.disabled/BTAudioHALPlugin.driver"
++
++extern int s21_bt_rename(const char *from, const char *to);     /* vfs_syscalls.c */
++
++static bool
++bt_there(const char *path)
++{
++	vnode_t vp = NULLVP;
++
++	if (vnode_lookup(path, VNODE_LOOKUP_NOFOLLOW, &vp, vfs_context_kernel()) != 0) {
++		return false;
++	}
++	vnode_put(vp);
++	return true;
++}
++
++static void
++bt_audio_plugin(void)
++{
++	int on = -1, e = 0;
++	bool in, aside;
++
++	if (!PE_parse_boot_argn("s21btaudio", &on, sizeof(on)) || (on != 0 && on != 1)) {
++		return;
++	}
++	in = bt_there(BT_AUDIO);
++	aside = bt_there(BT_AUDIO_ASIDE);
++	if (in == (on == 1)) {
++		bt_log("bt: S21BT129 audio plug-in already %s", in ? "in place" : aside ? "aside" : "gone from this root");
++		return;
++	}
++	if (on ? !aside : aside) {
++		bt_log("bt: S21BT129 audio plug-in: %s, nothing changed", on ? "not in this root" : "two of them");
++		return;
++	}
++	e = on ? s21_bt_rename(BT_AUDIO_ASIDE, BT_AUDIO) : s21_bt_rename(BT_AUDIO, BT_AUDIO_ASIDE);
++	bt_log("bt: S21BT129 audio plug-in %s: %d", on ? "put back" : "put aside", e);
+ }
+ 
+ void
+ s21_bt_init(void)
+ {
+ 	int mode = 0;
+@@ -1577,22 +1982,28 @@
+ 	}
+ 	(void)PE_parse_boot_argn("sweetbt", &mode, sizeof(mode));
+ 	if (mode < 2) {
+ 		return;
+ 	}
+ 	started = 1;
++	bt_audio_plugin();
+ 	(void)PE_parse_boot_argn("bt_baud", &bt_fast, sizeof(bt_fast));
+ 	(void)PE_parse_boot_argn("bt_hcd_skip", &bt_hcd_skip, sizeof(bt_hcd_skip));
+ 	(void)PE_parse_boot_argn("bt_stream", &bt_stream, sizeof(bt_stream));
+ 	(void)PE_parse_boot_argn("bt_le", &bt_le, sizeof(bt_le));
+ 	(void)PE_parse_boot_argn("bt_fake", &bt_fake, sizeof(bt_fake));
+ 	(void)PE_parse_boot_argn("bt_acl_max", &bt_acl_max_override, sizeof(bt_acl_max_override));
+ 	(void)PE_parse_boot_argn("bt_frag", &bt_frag, sizeof(bt_frag));
+-	if (bt_fast < BT_SLOW || bt_fast > 1625000U) {
++	(void)PE_parse_boot_argn("bt_wait", &bt_wait_ms, sizeof(bt_wait_ms));
++	(void)PE_parse_boot_argn("bt_nullcall", &bt_nullcall, sizeof(bt_nullcall));
++	if (bt_fast < BT_SLOW || bt_fast > BT_MAX_FAST) {
+ 		bt_fast = BT_DEFAULT_FAST;
+ 	}
++	if (bt_wait_ms > 25000U) {
++		bt_wait_ms = 25000U;
++	}
+ 	bt_ring = kalloc_data(BT_RING_SIZE, Z_WAITOK | Z_ZERO);
+ 	if (bt_ring == NULL || !bt_uart_setup()) {
+ 		return;
+ 	}
+ 	if (kernel_thread_start(bt_start, NULL, &th) == KERN_SUCCESS) {
+ 		thread_deallocate(th);
+diff --git a/bsd/vfs/vfs_syscalls.c b/bsd/vfs/vfs_syscalls.c
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -9695,12 +9695,23 @@
+ 	}
+ 
+ 	return renameat_internal(vfs_context_current(), uap->fromfd, uap->from,
+ 	           uap->tofd, uap->to, UIO_USERSPACE, uap->flags);
+ }
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++/* S21BT129: rename() for the kernel's own use (s21_bt.c), absolute paths only */
++int s21_bt_rename(const char *from, const char *to);
++int
++s21_bt_rename(const char *from, const char *to)
++{
++	return renameat_internal(vfs_context_kernel(), AT_FDCWD, CAST_USER_ADDR_T(from),
++	           AT_FDCWD, CAST_USER_ADDR_T(to), UIO_SYSSPACE, 0);
++}
++#endif
++
+ int
+ renameat(__unused proc_t p, struct renameat_args *uap, __unused int32_t *retval)
+ {
+ 	return renameat_internal(vfs_context_current(), uap->fromfd, uap->from,
+ 	           uap->tofd, uap->to, UIO_USERSPACE, 0);
+ }
+diff --git a/osfmk/arm64/sleh.c b/osfmk/arm64/sleh.c
+--- a/osfmk/arm64/sleh.c
++++ b/osfmk/arm64/sleh.c
+@@ -1436,12 +1436,22 @@
+ 		 * If it does, we're leaking preemption disables somewhere in the kernel.
+ 		 */
+ 		if (__improbable(result == KERN_FAILURE)) {
+ 			panic("vm_fault() KERN_FAILURE from user fault on thread %p", thread);
+ 		}
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++		/* S21BT129: bluetoothd calls an empty slot of its transport table when Bluetooth is switched off (s21_bt.c) */
++		{
++			extern int s21_bt_null_call(uint64_t pc, uint64_t lr);
++			if (fault_addr == 0 && s21_bt_null_call(get_saved_state_pc(state), get_saved_state_lr(state))) {
++				set_saved_state_pc(state, get_saved_state_lr(state));
++				return;
++			}
++		}
++#endif
+ 		codes[0] = result;
+ 	} else if (is_alignment_fault(fault_code)) {
+ 		kern_return_t vmfkr = KERN_SUCCESS;
+ 		thread->machine.recover_esr = 0;
+ 		thread->machine.recover_far = 0;
+ 		int result = handle_alignment_fault_from_user(state, &vmfkr);

@@ -26,6 +26,7 @@ with tempfile.TemporaryDirectory() as t:
     zipfile.ZipFile(ZIP).extractall(t)
     kit, cache, bin_ = t / ('kit%d' % N), t / 'cache/s21xnu', t / 'bin'
     kits = {k['imagem'].split('-boot')[0]: k['sha256'] for k in json.loads((kit / 'kit.json').read_text())['kits']}
+    word, = [k.split('-')[1] for k in kits if '-' in k]
     boot, vendor, mark = t / 'BOOT', t / 'VENDOR', t / 'rebooted'
     boot.write_bytes((b'ANDROID!' + b'android').ljust(64 << 20, b'\0'))
     vendor.write_bytes(b'v' * (1 << 20))
@@ -46,7 +47,7 @@ with tempfile.TemporaryDirectory() as t:
     other = t / 'other.img'
     other.write_bytes((b'ANDROID!' + b'camera').ljust(64 << 20, b'\0'))
     sh('sh', DUAL / 's21-troca.sh', 'prepara', other)
-    for arg, name in (((), 'kit%d' % N), (('luz',), 'kit%d-luz' % N), ((str(N - 1),), 'kit%d' % (N - 1)), (('volta',), 'kit123'),
+    for arg, name in (((), 'kit%d' % N), ((word,), 'kit%d-%s' % (N, word)), ((str(N - 1),), 'kit%d' % (N - 1)), (('volta',), 'kit123'),
                       ((), 'kit%d' % N)):
         assert 'Pronto: %s ' % name in sh('bash', kit / 'preparar.sh', *arg)
         assert sha(cache / 'xnu-boot.img') == kits[name] and sha(boot) == android       # only prepared, BOOT untouched
@@ -56,8 +57,8 @@ with tempfile.TemporaryDirectory() as t:
     sh('sh', cache / 's21-troca.sh', 'android')
     assert sha(boot) == android
     # a damaged download changes nothing
-    f = kit / ('kit%d-luz-boot.img.gz' % N)
+    f = kit / ('kit%d-%s-boot.img.gz' % (N, word))
     f.write_bytes(f.read_bytes()[:-9] + b'x' * 9)
-    sh('bash', kit / 'preparar.sh', 'luz', ok=False)
+    sh('bash', kit / 'preparar.sh', word, ok=False)
     assert sha(cache / 'xnu-boot.img') == kits['kit%d' % N]
 print('kit %d package: ok' % N)

@@ -71,6 +71,9 @@ jobs:
       - name: Kit 128 host tests (older LE commands, own address)
         run: python3 tools/test_kit128.py
 
+      - name: Kit 129 host tests (the whole Bluetooth driver on a made-up controller)
+        run: python3 tools/test_kit129.py
+
       - name: Poster Metal registry regression
         run: python3 tools/test_poster_0215.py
 
@@ -194,6 +197,14 @@ jobs:
           if [ ! -f xnu/patches/0255-s21-p3s-bt-legacy-le.patch ]; then exit 0; fi
           grep -q 'bt_le_own_address(op, h + 4' dxb/xnu/bsd/dev/s21_bt.c
           LC_ALL=C grep -aqF 'S21BT128' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
+
+      - name: Verify the Kit 129 patch (0256) applied
+        run: |
+          if [ ! -f xnu/patches/0256-s21-p3s-bt-fast-early-off-audio.patch ]; then exit 0; fi
+          grep -q 'bt_clk_fast()' dxb/xnu/bsd/dev/s21_bt.c
+          grep -q 's21_bt_rename' dxb/xnu/bsd/vfs/vfs_syscalls.c
+          grep -q 's21_bt_null_call' dxb/xnu/osfmk/arm64/sleh.c
+          for s in S21BT129 s21btaudio bt_nullcall; do LC_ALL=C grep -aqF "$s" dxb/fakeroot/System/Library/Kernels/kernel.development.sweet; done
 
       - name: Verify Kit 77 extended GPU pool
         if: github.ref_name == 'codex/ci-kit77' || github.ref_name == 'codex/ci-kit84' || github.ref_name == 'codex/ci-kit85'

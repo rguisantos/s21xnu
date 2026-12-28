@@ -104,6 +104,15 @@ values); the code is ours. Patches 0248 and 0249 are left free for kit 124.
 
 ## Kit 124 (2026-12-26, branch claude/kit124 on top of claude/kit111 b8903cc, NOT run on the phone)
 Fixes brought from other ports after reading their code. What each rests on, and what would show it on the phone:
+- **Log 144 (kit 128, 2026-12-28; its lines and the owner's report).** The switch in Settings came on and stayed, the search ran (`0401`, `200b`/`200c`) and a
+  portable speaker connected (owner; the command log had stopped at its 300th line by then, after three `0405` with nothing behind them). The Control Center
+  showed no Bluetooth. Switching off crashed `bluetoothd` (sig 11, pc 0, lr `bluetoothd+0xf3b50`); launchd had it back in seconds, the short HCI_Reset answered.
+  Four `bluetoothd` came and went before the controller was ready (about 50 s). 95 C at most, with Safari open, no reset.
+- **Kit 129 (branch `claude/kit129-duet`, `0256`, `S21BT129`).** 3 Mbaud from a 200 MHz UART clock (IP0 of `CMU_PERIC1`, timed first; RTS worked by the UART;
+  115200 again if any step fails); the control and the IOService at once, with a client waiting for the controller up to 20 s; the empty terminate slot of the
+  H4 table (fuxi-ios U-023) answered in `sleh.c`; `s21btaudio=1` puts Apple's `BTAudioHALPlugin.driver` back, which `tools/s21-root-fixes.py` had moved aside.
+  Registers and rate from omnipha/linux-samsung-s21-exynos2100 (issue 61), which runs this phone at 3 Mbaud; facts only. The 26 MHz clock needed a UBRDIV of 0
+  for 1 Mbaud, a likely reason for log 120's failure. `tools/test_kit129.py` runs the whole driver on a made-up controller. Not run on the phone.
 - **Bluetooth (`0246`, `S21BT124`).** Samsung's `bcm4389C1_semco.hcd` starts with an 11-byte record that is not part of the
   patch (`4c fc 08 e8 23 2c 00 99 92 02 00`). Logs 120-122 stop on record 0, `0xfc4c`, 12 bytes on the wire: that record. Two
   Linux ports of the SM-G998B (`omnipha/linux-samsung-s21-exynos2100`, `papadopouloskyriakos/unboundsrv`) leave it out and

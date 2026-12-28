@@ -2,9 +2,11 @@
 """Make the zip that the S21 Kits app installs: a new kernel on the owner's kit 123 BOOT, with the way back to the last kits.
 
   make_kit.py N KERNEL LAST_KIT.zip OUT_DIR --run RUN_ID [--sha KERNEL_SHA256] [--note TEXT]
+              [--args ARGS] [--second WORD ARGS NAME NOTE]
 
 N is the kit's number; LAST_KIT.zip is kitN-1.zip of the private s21-kits repository, which holds the kit 123 image and its own.
-docs/kitN.md becomes the package's LEIA-ME. The result is read back the way the app and preparar.sh do it. Nothing is sent or
+ARGS are boot arguments added to kit 123's, which stay as they are. The second image is the light sensor's unless --second says
+otherwise. docs/kitN.md becomes the package's LEIA-ME. The result is read back the way the app and preparar.sh do it. Nothing is sent or
 installed. See docs/kit-app.md (branch claude/kit-app) for the format.
 """
 import argparse
@@ -29,7 +31,7 @@ LIGHT = ('O mesmo kit com o sensor de luz ligado. Ligue o Brilho Automático em 
 
 PREPARAR = '''#!/data/data/com.termux/files/usr/bin/bash
 # bash preparar.sh        kit {n}
-# bash preparar.sh luz    kit {n} com o brilho automático
+# bash preparar.sh {w}    {wname}
 # bash preparar.sh {p}    kit {p}, para voltar
 # bash preparar.sh volta  kit 123, para voltar
 # Só copia a imagem para /cache/s21xnu; a BOOT só é gravada depois, por "s21-troca.sh teste".
@@ -37,10 +39,10 @@ set -eu
 cd "$(dirname "$0")"
 case "${{1:-}}" in
   "") nome=kit{n} quer={new} ;;
-  luz) nome=kit{n}-luz quer={luz} ;;
+  {w}) nome=kit{n}-{w} quer={luz} ;;
   {p}) nome=kit{p} quer={last} ;;
   volta) nome=kit123 quer={k123} ;;
-  *) echo "uso: bash preparar.sh [luz|{p}|volta]" >&2; exit 1 ;;
+  *) echo "uso: bash preparar.sh [{w}|{p}|volta]" >&2; exit 1 ;;
 esac
 sha256sum -c SHA256SUMS
 atual="$(su -c 'sha256sum /cache/s21xnu/xnu-boot.img')" || atual=
@@ -96,8 +98,13 @@ def main():
     ap.add_argument('--run', required=True)
     ap.add_argument('--sha')
     ap.add_argument('--note', default='Deixe o aparelho esfriar e tire o cabo USB antes. Este kit ainda não rodou no aparelho.')
+    ap.add_argument('--args')
+    ap.add_argument('--second', nargs=4, default=['luz', 's21als=1', 'Kit %d com brilho automático', LIGHT])
     a = ap.parse_args()
     n, p = a.n, a.n - 1
+    w, wargs, wname, wnote = a.second
+    wname = wname.replace('%d', str(n))
+    sk.need(re.fullmatch('[a-z]+', w) and w != 'volta', 'the second image needs a plain word')
     kernel = sha(open(a.kernel, 'rb').read())
     sk.need(a.sha in (None, kernel), 'the kernel is %s, not %s' % (kernel, a.sha))
     d = os.path.join(a.out, 'kit%d' % n)
@@ -111,17 +118,17 @@ def main():
     with tempfile.TemporaryDirectory() as t:
         pem = os.path.join(t, 'key.pem')
         subprocess.run(['openssl', 'genrsa', '-out', pem, '4096'], check=True, capture_output=True)
-        new, info = sk.swap(base, a.kernel, pem=pem)
-        luz, more = sk.swap(base, a.kernel, 's21als=1', pem)
+        new, info = sk.swap(base, a.kernel, a.args, pem)
+        luz, more = sk.swap(base, a.kernel, wargs, pem)
     old = sk.read_payload(sk.split(last)[3])
     sk.need(sk.split(last)[1] == sk.split(new)[1] and old['cmdline'] == info['cmdline'], 'shim or command line differ from the last kit')
-    sk.need(more['extra'] == 's21als=1', 'the light sensor argument is not in the image')
+    sk.need(info['extra'] == a.args and more['extra'] == wargs, 'the arguments asked for are not in the images')
 
-    images = [('kit%d' % n, new), ('kit%d-luz' % n, luz), ('kit%d' % p, last), ('kit123', base)]
+    images = [('kit%d' % n, new), ('kit%d-%s' % (n, w), luz), ('kit%d' % p, last), ('kit123', base)]
     for name, img in images:
         with open(os.path.join(d, name + '-boot.img.gz'), 'wb') as f:
             f.write(gzip.compress(img, 9, mtime=0))
-    words = [('Kit %d' % n, a.note), ('Kit %d com brilho automático' % n, LIGHT), ('Kit %d (voltar)' % p, 'Volta ao kit anterior.'),
+    words = [('Kit %d' % n, a.note), (wname, wnote), ('Kit %d (voltar)' % p, 'Volta ao kit anterior.'),
              ('Kit 123 (voltar)', 'Volta à BOOT de antes do kit 125.')]
     kits = [dict(nome=w, imagem=name + '-boot.img.gz', sha256=sha(img), aviso=note) for (name, img), (w, note) in zip(images, words)]
 
@@ -130,17 +137,18 @@ def main():
             f.write(s)
 
     text('kit.json', json.dumps({'kits': kits}, ensure_ascii=False, indent=1))
-    text('preparar.sh', PREPARAR.format(n=n, p=p, new=sha(new), luz=sha(luz), last=said, k123=K123))
+    text('preparar.sh', PREPARAR.format(n=n, p=p, w=w, wname=wname, new=sha(new), luz=sha(luz), last=said, k123=K123))
     guide = open(os.path.join(HERE, '../docs/kit%d.md' % n), encoding='utf-8').read()
     text('LEIA-ME.txt', plain(guide) + '''
 Pelo Termux, dentro desta pasta:
   bash preparar.sh
   su -c 'sh /cache/s21xnu/s21-troca.sh teste'     (grava a BOOT e reinicia)
 Voltar ao Android, na Fox:  mount /cache ; sh /cache/s21xnu/s21-troca.sh android
+%s: bash preparar.sh %s
 Kit %d: bash preparar.sh %d      Kit 123: bash preparar.sh volta
 
 Kernel: run %s, SHA-256 %s
-''' % (p, p, a.run, kernel))
+''' % (wname, w, p, p, a.run, kernel))
     names = sorted(os.listdir(d))
     text('SHA256SUMS', ''.join('%s  %s\n' % (sha(open(os.path.join(d, x), 'rb').read()), x) for x in names))
     path = os.path.join(a.out, 'kit%d.zip' % n)
