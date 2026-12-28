@@ -108,6 +108,13 @@ Sem som e sem travar, com máxima de 90 °C. Parou na etapa 3, antes de o amplif
 O kit 4 corrige a rota. O teste no computador agora compara os 30 registradores com os que o driver do t2s deixa, obtidos rodando o código dele.
 Se o DMA não andar, o kit tenta mais uma vez com as unidades de sincronismo ligadas e anota o estado do caminho no log.
 
+`alto-falante-4.zip` (SHA256 `6a8152cb...cbdd`, kernel da run 52379083400) foi montado e conferido no computador em 28/12/2026. Ainda não rodou no
+aparelho. O que o log deve dizer:
+
+- `3: DMA` perto de 48000 Hz e bipes ouvidos: caminho completo.
+- `3: DMA` perto de 48000 Hz e nenhum bipe: o DMA anda, mas pode estar lendo zeros (tradução de endereços) ou o amplificador não abriu.
+- `3: DMA` em 0 nas duas tentativas: a rota não era a única causa; as linhas do estado do caminho dizem onde parou.
+
 ## O que falta para o som do iOS
 
 1. Ouvir os bipes no aparelho.

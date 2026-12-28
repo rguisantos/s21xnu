@@ -49,6 +49,8 @@ A kit of its own on purpose: it may hang the phone. Kit 126 has been merged into
   if the DMA does not move, a register dump and one retry with 0x800/0x810/0x820 = 1 and the Q-channels' enable bits.
 - CI run 52379083400 on 84ce2dc (macos-15): SUCCESS; kernel SHA256 fd6733731db3dd4f393b85b1447f99d61427ffae1980beb8365ed501c7d7444f, artifact
   `kernel-52379083400`.
+- **Test kit 4, `alto-falante-4.zip`** (SHA256 6a8152cbde622a517e902a5dc9907e502f28055c006cd64b60d16048c4adbcdd, in the project's files): made with
+  `tools/pack_sound.py` from that kernel (hash checked). Host tests pass; `preparar.sh` 1, 4, 4 topo and volta pass with stand-ins. Not run on the phone.
 - Next: the owner's log of step 4 with kit 4.
 - Left for iOS sound: a kernel audio device with a high-pass filter, limiter and volume ceiling; `SweetAudio.driver` writing to it, and a rebuilt root.
 
