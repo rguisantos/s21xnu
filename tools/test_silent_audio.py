@@ -29,8 +29,6 @@ SHIM = r'''
 #include <sys/stat.h>
 #include <unistd.h>
 #define ARM64_BOARD_CONFIG_SWEET 1
-#undef FREAD            /* the Mac's headers have these two */
-#undef FWRITE
 typedef struct vn { int fd; int dir; } *vnode_t; typedef void *vfs_context_t; typedef char *caddr_t;
 static const char *root; static int arg = -1, fail_write, fail_rename;
 static char *at(const char *p) { static char b[4][512]; static int i; i = (i + 1) & 3; assert(p[0] == '/'); snprintf(b[i], 512, "%s%s", root, p); return b[i]; }
@@ -85,6 +83,8 @@ static int PE_parse_boot_argn(const char *n, void *v, int s) { assert(!strcmp(n,
 void sweet_mali_log_str(const char *s) { assert(!strncmp(s, "sweetaudio: S21AUD1 ", 20) && strlen(s) < 150); puts(s); }
 int s21_rename(const char *a, const char *b) { char x[512]; strcpy(x, at(a)); if (fail_rename) return EIO; return rename(x, at(b)) ? errno : 0; }
 '''
+# a Mac's headers have some of these names already
+SHIM = re.sub(r'^#define (\w+)', lambda m: ('' if m[1] == '_GNU_SOURCE' else '#undef %s\n' % m[1]) + m[0], SHIM, flags=re.M)
 MAIN = r'''
 int main(int c, char **v) { assert(c == 5); root = v[1]; arg = atoi(v[2]); fail_write = atoi(v[3]); fail_rename = atoi(v[4]); umask(0);
 	s21_silent_audio(); assert(open_vnodes == 0); return 0; }
