@@ -66,6 +66,9 @@ values); the code is ours. Patches 0248 and 0249 are left free for kit 124.
 - **Kit 127 (branch `claude/kit127`, `0254`, `S21BT127`).** The kernel gives `bluetoothd` `BT_HCI_TRANSPORT=H4:POSIX:com.apple.uart.bluetooth` (`bt_env=0`
   leaves it out), as N1709/z3sios does in its launchd job. The iOS root does not change. The log lists the commands `bluetoothd` sends and the answers
   that fail. A second client gets an HCI_Reset in place of the 33 s download. Still 115200 baud: pairing, not music. `tools/test_kit127.py` passes.
+  Build: run 52215083325 (`macos-15-intel`). Kernel SHA-256 `90baed6faa5b27d8b7f0e3736bd201351923b01d0ddf3d04541d67899548a8fe`. On the kit 123 BOOT: kit 127
+  `c9f49f9bfd0ad08db5cc776d6f8ca6911145fe696028ab94193437e67e34a241`, with `s21als=1` `c201bc1ba05fbf24c382094aed4064d62212d6070d8557852e07757dc49d32f7`.
+  Package `kit127.zip` in the private s21-kits repo, guide `docs/kit127.md`. Not run on the phone.
 - Was next, with the phone cool: Bluetooth lines `S21BT126`, whether `S21HOT126` holds the gallery, and the power off (cable out). A power off erases the RAM
   log, so its result is in the `S21OFF125` lines of the *next* iOS start. The older plan was:
 - Next: the owner installs it and tests on the phone: power off (cable out) and Bluetooth first, then `s21als=1`. After that, kit 124's `libs21ci`
