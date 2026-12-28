@@ -6,6 +6,8 @@
   no disk write, no CP memory. Steps for the phone and the expected lines: `docs/modem.md`. Study and later stages: S21-baremetal `docs/modem-s5123-p3s.md`.
 - Observed off the phone: the CRC in the index is plain CRC-32 (the BOOT part of the owner's phone gives c27a3a1a, as its index says).
 - `tools/test_modem.py` passes (ASan/UBSan). Applies on kit 126 and together with the camera and video branches' patches.
+- Build: run 52198924257 on the Intel machine, SUCCESS (2026-12-28 01:02-01:18 UTC). `xnu-kernel` artifact 18012501449, `kernel.development.sweet` SHA256
+  ca8265e4267793dce1285e7dbc8ca5c054483b92f245cded915a1582341f20a3. 0280 and 0281 are in; the skipped patches are the usual old and upstream ones.
 - Next: the kit 126 heat result, then this kernel with `s21cp=1`. Stage 2 (power) needs the owner's yes and backups of efs, sec_efs, cpefs and radio.
 
 ## Kit 125 (2026-12-26, branch claude/kit125 on top of claude/kit124 95c53b4, NOT run on the phone)
