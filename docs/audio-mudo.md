@@ -49,6 +49,8 @@ Se `installed` aparecer sem `initialized`, o `mediaserverd` não carregou o driv
 Kernel compilado em 28/12/2026 na run 52343365170: SHA-256 `9aabe185a98ad2199047c1ca57a665924a580479b8d0d9a167b62dffcc5c1df5`, com o SweetAudio
 `a6f7c2b4646276c2299bea51b800afa34b41a5f4bd63256836be2221db643f49`.
 
+Pacote `audio-mudo-1.zip`: SHA-256 `b5dc62762d08afc523feba163636ae022b450c2af78beecc37d66afd6b72ad30`.
+
 ## Riscos
 
 - O `mediaserverd` pode cair em laço e deixar o iOS lento. O Android, a recovery e o modem não são tocados.
