@@ -1,5 +1,13 @@
 # iOS 16 on sweet (Redmi Note 10 Pro, SM7150) & Galaxy S21 Ultra (p3s, Exynos 2100) - working notes
 
+## Silent audio output for iOS (2026-12-28, branch claude/audio-mudo on top of claude/kit128-duet, NOT run on the phone)
+Full write-up, in Portuguese: `docs/audio-mudo.md`. YouTube in Safari stands at its first picture (owner, boot of log 139): no audio device, no clock.
+- `0264` (`bsd/dev/s21_silent_audio.c`) with `s21audio=1` writes `SweetAudio.driver` into the root before launchd and puts `VirtualAudio.plugin` back;
+  `s21audio=0` takes both aside; without it nothing is touched. The change stays in the root for later kits. `0265`: the call, `s21_rename()`, kept log lines.
+- The driver's bytes travel in the kernel: CI builds `audio/SweetAudio.c` and `tools/audio_blob.py` makes `0263` from it (never in git).
+- On the S21+ the same driver made Safari play (run 239, `8b53185`), after rate 0 without it (run 234, `ecb87f4`).
+- `tools/pack_audio.py` makes `audio-mudo-1.zip` from kit 128's BOOT.
+
 ## Kit 125 (2026-12-26, branch claude/kit125 on top of claude/kit124 95c53b4, NOT run on the phone)
 Two kernel pieces whose facts come from the Linux ports of the same SM-G998B. Only facts were taken from the GPL trees (registers, order,
 values); the code is ours. Patches 0248 and 0249 are left free for kit 124.
