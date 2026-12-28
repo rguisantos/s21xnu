@@ -13,7 +13,8 @@
   `51a15ed6babc44bcb0529e459c6e4826f6003a69ba7640ba224c77a8ecf59110`; read back with the app's `Kit.java`. In the project files, not in a repository.
 - **Third package (`s21cam=3`), branch claude/camera-3, NOT built yet:** CI run 52221354103 (cba3826) passed. `tools/camera/make_kit.py` builds the
   package from `camera-2.zip` and that kernel; tested with a made-up kernel only. The session that wrote it could not download the run's artifact
-  (its storage host is blocked there), so the `camera-kernel` workflow packs the kernel alone for the owner to hand over.
+  (its storage host is blocked there), so the `camera-kernel` workflow packs the kernel alone for the owner to hand over (run 52224358416,
+  artifact 18020814412, kernel SHA-256 `3d4f3b875f8f0272990f4fe7f569436768eb71617c86843eb98079382f098ff8`).
 - The Camera app is in the root (`S21APPS117`) but hidden: iOS wants `/arm-io/isp` with `camera-rear`/`camera-front` in the ADT (ios-redfin's
   `mkadt.py --camera`). Left for the step that delivers frames.
 - `0270` (`bsd/dev/sweet_camera.c`, `S21CAM1`), off by default, `s21cam=1` turns it on: 20 s after boot (`s21camwait=`) it dumps the camera PMIC
