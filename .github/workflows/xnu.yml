@@ -15,6 +15,11 @@ on:
       keep_going:
         description: make -k (collect all compile errors in one run)
         default: "true"
+      runner:
+        description: hosted runner; the Intel one when no Apple silicon machine is free
+        type: choice
+        options: [macos-15, macos-15-intel]
+        default: macos-15
   push:
     branches: [main, codex/ci-battery-0211, codex/ci-kit65, codex/ci-kit66, codex/ci-kit67, codex/ci-kit77, codex/ci-kit84, codex/ci-kit85, codex/ci-kit86]
     paths:
@@ -22,7 +27,7 @@ on:
       - ".github/workflows/xnu.yml"
 
 concurrency:
-  group: xnu-${{ github.ref }}
+  group: xnu-${{ github.ref }}-${{ inputs.runner || 'macos-15' }}
   cancel-in-progress: true
 
 env:
@@ -34,10 +39,10 @@ env:
 
 jobs:
   build:
-    # Use the Intel macOS 15 pool: the arm64 macOS 15 hosted pool repeatedly
-    # failed to acquire a runner during the early-fault diagnostic build.
+    # The arm64 macOS 15 pool can go for hours without a free machine; the Intel
+    # one is the way round it (runner=macos-15-intel).
     # Xcode 16.0 is still selected below, preserving the known-good toolchain.
-    runs-on: macos-15
+    runs-on: ${{ inputs.runner || 'macos-15' }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -87,7 +92,18 @@ jobs:
           HOMEBREW_NO_INSTALLED_DEPENDENTS_CHECK: '1'
           HOMEBREW_NO_ANALYTICS: '1'
         run: |
-          brew install jq gum bash cmake ninja
+          if [ "$(uname -m)" = x86_64 ]; then
+            # Homebrew has no Intel bottles any more and would compile these for hours. build.sh uses gum only to ask
+            # for a version, which is given here, and runs on the system's bash.
+            printf '#!/bin/sh\nexit 1\n' | sudo tee /usr/local/bin/gum >/dev/null
+            sudo chmod +x /usr/local/bin/gum
+            for t in cmake ninja; do
+              command -v $t || { python3 -m pip install --break-system-packages --user $t; python3 -c 'import site; print(site.USER_BASE + "/bin")' >> "$GITHUB_PATH"; }
+            done
+            jq --version
+          else
+            brew install jq gum bash cmake ninja
+          fi
           # build.sh only checks that xcodes exists (Xcode is preinstalled); no bottle on macOS 14
           printf '#!/bin/sh\nexit 0\n' | sudo tee /usr/local/bin/xcodes >/dev/null
           sudo chmod +x /usr/local/bin/xcodes
