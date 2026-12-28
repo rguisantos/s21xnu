@@ -52,9 +52,9 @@ sensor, então uma etapa serve para as duas. A principal (108 MP) e a frontal (4
 3. Receptor: domínio CSIS, PHY e contador de quadros do CSIS (0x500). No S20 esta foi a parte que mais demorou.
 4. DMA e uma foto crua, conferida no computador.
 5. `/dev/redwood-camera` e a parte do iOS (mediaserverd, app Câmera), com cor e exposição na CPU.
-   Pista de outra conversa do projeto, ainda não conferida aqui: DenialOfGravity/ios-redfin (96c45b3, MIT) usa a mesma interface no iOS 16.7.16, com
-   ganchos por classe e método em vez de endereços do 16.5. O uso desse código espera o sim do dono. O nosso substituto do
-   AppleM2ScalerCSCDriver (`0145`/`0219`) ignoraria o giro de 90 graus da prévia. Ver `docs/namios-comparacao-p3s.md`, PR 138 do S21-baremetal.
+   A parte do iOS virá do DenialOfGravity/ios-redfin (96c45b3, MIT): mesma interface, no iOS 16.7.16, com ganchos por classe e método em vez de
+   endereços do 16.5. O dono disse sim em 2026-12-28. Comparação em `docs/namios-comparacao-p3s.md`, PR 138 do S21-baremetal.
+   Já pronto para esta etapa: o giro da prévia (`0273`, abaixo).
 6. Foco e estabilizador; depois ultra-angular, principal e frontal, cada uma com driver próprio.
 
 ## Testar a etapa 1
@@ -86,6 +86,13 @@ câmera traseira do S20.
 
 O driver só escreve nos registradores 0x0D e 0x21 a 0x23 do S2MPB02, nos quatro registradores de cada relógio e nos pinos da tabela, e devolve
 os valores que leu. No sensor, só com `s21cam=2`, escreve as tabelas e os registradores 0x0118 e 0x0100. `tools/test_camera.py` confere isso com um PMIC e dois sensores simulados, inclusive com falhas.
+
+## Giro da imagem (`0273`)
+A prévia da câmera pede ao conversor de imagem um quarto de volta (opções em +0x20: bit 0 vertical, bit 1 horizontal, bit 2 90 graus à
+direita; 7 = 90 à esquerda). O nosso substituto copiava sem girar. Agora gira e espelha entre BGRA, 420v, 420f e w30r, com recorte e escala.
+Fica ligado, porque pedidos sem esses bits seguem o caminho antigo; `s21turn=0` desliga. No log, `S21TURN` mostra os primeiros giros e o tempo.
+Adaptado do ios-redfin (APSL 2.0, crédito em `LICENSES/README.md`). `tools/test_scaler_turn.py` confere todos os formatos. Não rodou no aparelho e não
+está no `camera-1.zip`.
 
 ## Kit de teste 1
 `camera-1.zip`, entregue ao dono nos arquivos do projeto e não publicado: instala pelo app S21 Kits ("Escolher kit"), com `s21cam=2` e a volta

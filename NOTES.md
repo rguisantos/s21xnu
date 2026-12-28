@@ -9,6 +9,9 @@
 - `0272` + `s21cam=2` (`S21CAM2`), includes step 1: Samsung's setB tables for the 3J1 (global, 1824x1368 at 30), stream on, 0.6 s of the sensor's own
   counter (0x0005; about 18 frames expected), stream off, power off; a second, plain start if the first counts nothing. No receiver. Unproven:
   page 0x4000 is selected again before the stream write, which Samsung's code does not do.
+- `0273` (`S21TURN`, on, `s21turn=0` undoes it): the scaler stand-in does the flips and quarter turns of request +0x20, which the camera preview needs.
+  Adapted from ios-redfin (the owner said yes to ios-redfin and NamiOS code for camera and video on 2026-12-28). Requests without the bits
+  are unchanged. Host test `tools/test_scaler_turn.py`. Not in `camera-1.zip`, not run on the phone.
 - The tables are GPL-2.0 (the owner said yes on 2026-12-28, with licence and credit): `LICENSES/README.md`, with the open GPL/APSL point about
   handing out a kernel binary that carries them. `tools/camera/import_3j1.py` regenerates the patch; the result was compared entry by entry.
 - Hardware map, sources, next steps and how to read the log: `docs/camera.md` (Portuguese). Host test: `tools/test_camera.py`.

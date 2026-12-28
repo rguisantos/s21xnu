@@ -1,0 +1,201 @@
+0273: flips and quarter turns in the AppleM2ScalerCSCDriver stand-in ("S21TURN" in the log).
+
+The camera preview asks IOSurfaceAccelerator for a quarter turn (request +0x20, bit 2); the stand-in logged the bits and
+copied the picture straight. s21turn=0 goes back to that. Requests without the bits take the same path as before.
+
+The meaning of the bits, the mapping and the walk in tiles are adapted from ios-redfin's SweetM2Scaler.cpp
+(DenialOfGravity/ios-redfin 96c45b3, kernel part under the APSL 2.0); LICENSES/README.md has the credit.
+Not run on the phone. Host test: tools/test_scaler_turn.py.
+
+diff --git a/iokit/Kernel/arm/SweetMali.cpp b/iokit/Kernel/arm/SweetMali.cpp
+index a509c3e..085ba57 100644
+--- a/iokit/Kernel/arm/SweetMali.cpp
++++ b/iokit/Kernel/arm/SweetMali.cpp
+@@ -2735,6 +2735,141 @@ sc_thumb_report(const char *caller, uint32_t sid, uint32_t did,
+ 
+ static uint32_t sc_last_sum, sc_last_dw, sc_last_dh;
+ 
++/* SC-TURN-BEGIN: tools/test_scaler_turn.py compiles from here to SC-TURN-END */
++/*
++ * 0273: flips and quarter turns (the camera preview asks for them). Request +0x20: bit 0 upside down, bit 1 mirrored,
++ * bit 2 a quarter turn clockwise, done before the two flips, so 3 = 180 degrees and 7 = a quarter turn the other way.
++ * The meaning of the bits, the mapping and the walk in tiles are adapted from ios-redfin's SweetM2Scaler.cpp
++ * (DenialOfGravity/ios-redfin 96c45b3, APSL 2.0); written again for this file's formats, scaling and sub-rects.
++ */
++#define SC_FLIP_V       1U
++#define SC_FLIP_H       2U
++#define SC_CW90         4U
++#define SC_TURN         (SC_FLIP_V | SC_FLIP_H | SC_CW90)
++#define SC_TILE         16U
++struct sc_rect { uint32_t x, y, w, h; };
++struct sc_turn_map { uint32_t opt, sx0, sy0, dw, dh, sw, sh, xs, ys; };
++static void
++sc_turn_init(struct sc_turn_map *t, const struct sc_rect *s, const struct sc_rect *d, uint32_t opt)
++{
++	bool q = (opt & SC_CW90) != 0;
++	t->opt = opt;
++	t->sx0 = s->x;
++	t->sy0 = s->y;
++	t->sw = s->w;
++	t->sh = s->h;
++	t->dw = d->w;
++	t->dh = d->h;
++	/* source steps for one pixel along the destination's row and column */
++	t->xs = (uint32_t)(((uint64_t)(q ? s->h : s->w) << 16) / (d->w ? d->w : 1));
++	t->ys = (uint32_t)(((uint64_t)(q ? s->w : s->h) << 16) / (d->h ? d->h : 1));
++}
++/* where destination pixel (x, y) comes from; always inside the source rect */
++static inline __attribute__((always_inline)) void
++sc_turn_at(const struct sc_turn_map *t, uint32_t x, uint32_t y, uint32_t *sx, uint32_t *sy)
++{
++	uint32_t ux = (t->opt & SC_FLIP_H) ? t->dw - 1 - x : x, uy = (t->opt & SC_FLIP_V) ? t->dh - 1 - y : y;
++	if (t->opt & SC_CW90) {
++		*sx = t->sx0 + (uint32_t)(((uint64_t)uy * t->ys) >> 16);
++		*sy = t->sy0 + (uint32_t)(((uint64_t)(t->dw - 1 - ux) * t->xs) >> 16);
++	} else {
++		*sx = t->sx0 + (uint32_t)(((uint64_t)ux * t->xs) >> 16);
++		*sy = t->sy0 + (uint32_t)(((uint64_t)uy * t->ys) >> 16);
++	}
++}
++/* one plane, moved as it is; bpe is 1 (Y), 2 (CbCr) or 4 */
++static inline __attribute__((always_inline)) void
++sc_turn_plane(const struct sc_plane *s, struct sc_rect sr, const struct sc_plane *d, struct sc_rect dr, uint32_t opt, uint32_t bpe)
++{
++	struct sc_turn_map t;
++	sc_turn_init(&t, &sr, &dr, opt);
++	for (uint32_t ty = 0; ty < dr.h; ty += SC_TILE) {
++		for (uint32_t tx = 0; tx < dr.w; tx += SC_TILE) {
++			for (uint32_t y = ty; y < dr.h && y < ty + SC_TILE; y++) {
++				uint8_t *o = d->p + (uint64_t)(dr.y + y) * d->bpr + (uint64_t)(dr.x + tx) * bpe;
++				for (uint32_t x = tx; x < dr.w && x < tx + SC_TILE; x++, o += bpe) {
++					uint32_t sx, sy;
++					sc_turn_at(&t, x, y, &sx, &sy);
++					memcpy(o, s->p + (uint64_t)sy * s->bpr + (uint64_t)sx * bpe, bpe);
++				}
++			}
++		}
++	}
++}
++static void
++sc_turn_get(int kind, const struct sc_plane s[2], const struct sc_mat *m, uint32_t x, uint32_t y, int c[3])
++{
++	if (kind == SC_YUV_V || kind == SC_YUV_F) {
++		const uint8_t *uv = s[1].p + (uint64_t)(y >> 1) * s[1].bpr + (x & ~1U);
++		int Y = ((int)s[0].p[(uint64_t)y * s[0].bpr + x] - m->yo) * m->ky, U = (int)uv[0] - 128, V = (int)uv[1] - 128;
++		c[0] = sc_c8((Y + m->crr * V + 128) >> 8);
++		c[1] = sc_c8((Y - m->cbg * U - m->crg * V + 128) >> 8);
++		c[2] = sc_c8((Y + m->cbb * U + 128) >> 8);
++		return;
++	}
++	uint32_t w;
++	memcpy(&w, s[0].p + (uint64_t)y * s[0].bpr + (uint64_t)x * 4, 4);
++	for (int i = 0; i < 3; i++) {
++		c[i] = kind == SC_W30R ? sc_c8((((int)((w >> (20 - 10 * i)) & 0x3FFU) - 384) * 255 + 255) / 511) : (int)((w >> (16 - 8 * i)) & 0xFFU);
++	}
++}
++static void
++sc_turn_copy(int sk, const struct sc_plane s[2], struct sc_rect sr, int dk, const struct sc_plane d[2], struct sc_rect dr,
++    const struct sc_mat *m, uint32_t opt)
++{
++	if (sr.w == 0 || sr.h == 0 || dr.w == 0 || dr.h == 0) {
++		return;
++	}
++	if (sk == dk && SC_ONE_PLANE(sk)) {
++		sc_turn_plane(&s[0], sr, &d[0], dr, opt, 4);
++		return;
++	}
++	if (!SC_ONE_PLANE(sk) && !SC_ONE_PLANE(dk)) {
++		/* like the straight copy: no change of range between 420v and 420f */
++		struct sc_rect sc = { sr.x >> 1, sr.y >> 1, (sr.w + 1) >> 1, (sr.h + 1) >> 1 };
++		struct sc_rect dc = { dr.x >> 1, dr.y >> 1, (dr.w + 1) >> 1, (dr.h + 1) >> 1 };
++		sc_turn_plane(&s[0], sr, &d[0], dr, opt, 1);
++		sc_turn_plane(&s[1], sc, &d[1], dc, opt, 2);
++		return;
++	}
++	struct sc_turn_map t;
++	bool full = dk == SC_YUV_F;
++	sc_turn_init(&t, &sr, &dr, opt);
++	for (uint32_t ty = 0; ty < dr.h; ty += SC_TILE) {
++		for (uint32_t tx = 0; tx < dr.w; tx += SC_TILE) {
++			for (uint32_t y = ty; y < dr.h && y < ty + SC_TILE; y++) {
++				uint8_t *o = d[0].p + (uint64_t)(dr.y + y) * d[0].bpr;
++				for (uint32_t x = tx; x < dr.w && x < tx + SC_TILE; x++) {
++					uint32_t sx, sy, w, dx = dr.x + x, dy = dr.y + y;
++					int c[3];
++					sc_turn_at(&t, x, y, &sx, &sy);
++					sc_turn_get(sk, s, m, sx, sy, c);
++					if (dk == SC_BGRA) {
++						w = 0xFF000000U | ((uint32_t)c[0] << 16) | ((uint32_t)c[1] << 8) | (uint32_t)c[2];
++						memcpy(o + (uint64_t)dx * 4, &w, 4);
++					} else if (dk == SC_W30R) {
++						w = 0;
++						for (int i = 0; i < 3; i++) {
++							w = (w << 10) | (384U + ((uint32_t)c[i] * 511U + 127U) / 255U);
++						}
++						memcpy(o + (uint64_t)dx * 4, &w, 4);
++					} else {
++						/* RGB -> YCbCr (BT.601), as the straight copy */
++						int R = c[0], G = c[1], B = c[2];
++						o[dx] = sc_c8(full ? (77 * R + 150 * G + 29 * B + 128) >> 8 : ((66 * R + 129 * G + 25 * B + 128) >> 8) + 16);
++						if (!(dx & 1) && !(dy & 1)) {
++							uint8_t *uv = d[1].p + (uint64_t)(dy >> 1) * d[1].bpr + dx;
++							uv[0] = sc_c8((full ? (-43 * R - 85 * G + 128 * B + 128) >> 8 : (-38 * R - 74 * G + 112 * B + 128) >> 8) + 128);
++							uv[1] = sc_c8((full ? (128 * R - 107 * G - 21 * B + 128) >> 8 : (112 * R - 94 * G - 18 * B + 128) >> 8) + 128);
++						}
++					}
++				}
++			}
++		}
++	}
++}
++/* SC-TURN-END */
++
+ static int
+ sc_transfer(uint32_t sid, uint32_t did, const uint32_t *req, uint32_t req_sz, const char *caller, char *why, size_t whylen)
+ {
+@@ -2790,7 +2925,15 @@ sc_transfer(uint32_t sid, uint32_t did, const uint32_t *req, uint32_t req_sz, co
+ 		uint32_t xs = (uint32_t)(((uint64_t)sw << 16) / (dw ? dw : 1)), ys = (uint32_t)(((uint64_t)sh << 16) / (dh ? dh : 1));
+ 		struct sc_thumb_grid thumb;
+ 		struct sc_thumb_grid source;
+-		bool probe = (dx0 == 0 && dy0 == 0 && dw == dp[0].w && dh == dp[0].h) &&
++		/* 0273: s21turn=0 leaves flips and turns undone, as before */
++		static int turn_on = -1;
++		if (turn_on < 0) {
++			int v = 1;
++			PE_parse_boot_argn("s21turn", &v, sizeof(v));
++			turn_on = v != 0;
++		}
++		uint32_t turn = turn_on && req != NULL && req_sz >= 0x24 ? req[0x20 / 4] & SC_TURN : 0;
++		bool probe = !turn && (dx0 == 0 && dy0 == 0 && dw == dp[0].w && dh == dp[0].h) &&
+ 		    sc_thumb_wanted(caller, sk, dk, sp[0], dp[0]);
+ 		if (probe) {
+ 			sc_thumb_sample(sp[0], dw, dh, xs, ys, thumb);
+@@ -2800,7 +2943,10 @@ sc_transfer(uint32_t sid, uint32_t did, const uint32_t *req, uint32_t req_sz, co
+ 		struct sc_mat m;
+ 		sc_matrix(sk, sp[0].h, &m);
+ 		bool dfull = dk == SC_YUV_F;
+-		if (((sk == SC_BGRA && dk == SC_BGRA) || (sk == SC_W30R && dk == SC_W30R)) && sw == dw && sh == dh) {
++		if (turn) {
++			struct sc_rect sr = { sx0, sy0, sw, sh }, dr = { dx0, dy0, dw, dh };
++			sc_turn_copy(sk, sp, sr, dk, dp, dr, &m, turn);
++		} else if (((sk == SC_BGRA && dk == SC_BGRA) || (sk == SC_W30R && dk == SC_W30R)) && sw == dw && sh == dh) {
+ 			for (uint32_t y = 0; y < dh; y++) {
+ 				memcpy(dp[0].p + (uint64_t)(dy0 + y) * dp[0].bpr + (uint64_t)dx0 * 4,
+ 				    sp[0].p + (uint64_t)(sy0 + y) * sp[0].bpr + (uint64_t)sx0 * 4,
+@@ -2962,11 +3108,14 @@ AppleM2ScalerCSCDriverUserClient::externalMethod(uint32_t selector, IOExternalMe
+ 		/* 0237: every CollectionsPoster tile (the clownfish comes out as a scrambled puzzle of
+ 		 * 512x512 HEIC tiles, kit 110): where each one is put is only in its request */
+ 		bool say = slot >= 0 && ++pcount[slot] <= (strncmp(pn, "CollectionsP", 12) == 0 ? 80U : 2U);   /* 0242: 80, the fourth row of 1380x1812 */
+-		if (say || (r && nfail <= 12) || (nt % 1000) == 0) {
++		/* 0273: the first turned ones too, and one in 300 for their time */
++		static uint32_t nturn;
++		bool turned = !r && args->structureInputSize >= 0x24 && (w[8] & SC_TURN) != 0 && (++nturn <= 6 || nturn % 300 == 0);
++		if (say || turned || (r && nfail <= 12) || (nt % 1000) == 0) {
+ 			uint64_t ns = 0;
+ 			absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
+ 			char line[176];
+-			snprintf(line, sizeof(line), "fb scaler xfer %u %.12s: %u -> %u %s (%s) %llu us, %u failed, flags %x", nt, pn, w[0], w[1], r ? "FAILED" : "done", why, ns / 1000, nfail,
++			snprintf(line, sizeof(line), "fb scaler xfer %u %.12s: %u -> %u %s%s (%s) %llu us, %u failed, flags %x", nt, pn, w[0], w[1], r ? "FAILED" : "done", turned ? " S21TURN" : "", why, ns / 1000, nfail,
+ 			    args->structureInputSize >= 0x24 ? w[8] : 0);
+ 			sweet_mali_log_str(line);
+ 			/* 0238: 0237 raised the CollectionsPoster budget of the xfer line and not this one */

@@ -68,6 +68,9 @@ jobs:
       - name: Camera host tests (identity and stream of the telephotos)
         run: python3 tools/test_camera.py
 
+      - name: Scaler host test (flips and quarter turns)
+        run: python3 tools/test_scaler_turn.py
+
       - name: Poster Metal registry regression
         run: python3 tools/test_poster_0215.py
 
@@ -179,11 +182,13 @@ jobs:
           LC_ALL=C grep -aqF 'S21HOT126' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
           LC_ALL=C grep -aqF 'S21BT126' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
 
-      - name: Verify the camera patches (0270-0272) applied
+      - name: Verify the camera patches (0270-0273) applied
         run: |
           if [ ! -f xnu/patches/0270-s21-camera.sh ]; then exit 0; fi
           grep -q '"cam:", 4' dxb/xnu/bsd/dev/sweet_mali.c
           test -f dxb/xnu/bsd/dev/sweet_camera_3j1.h
+          grep -q 'sc_turn_copy(sk, sp, sr, dk, dp, dr, &m, turn);' dxb/xnu/iokit/Kernel/arm/SweetMali.cpp
+          LC_ALL=C grep -aqF 'S21TURN' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
           LC_ALL=C grep -aqF 'S21CAM2' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
           LC_ALL=C grep -aqF 'S21CAM1' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
 
