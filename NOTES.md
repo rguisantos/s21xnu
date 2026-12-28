@@ -114,7 +114,9 @@ Fixes brought from other ports after reading their code. What each rests on, and
   Registers and rate from omnipha/linux-samsung-s21-exynos2100 (issue 61), which runs this phone at 3 Mbaud; facts only. The 26 MHz clock needed a UBRDIV of 0
   for 1 Mbaud, a likely reason for log 120's failure. `tools/test_kit129.py` runs the whole driver on a made-up controller.
   Built: run 52378398145 (`macos-15-intel`), SUCCESS, host tests and every verify step included. `kernel.development.sweet` SHA-256
-  `ce17bc9b707a855b0b200246732ce29c53ea6dcc9fb9d6f35a7dc43905308d59`, artifact `kernel-52378398145`. Not run on the phone.
+  `ce17bc9b707a855b0b200246732ce29c53ea6dcc9fb9d6f35a7dc43905308d59`, artifact `kernel-52378398145`. On the kit 123 BOOT: kit 129 (`s21btaudio=1`)
+  `704ec6687843ebf22096807154620d8d257de3d27ea262f3ae1b46ee1c931977`, `kit129-lento` (`s21btaudio=0 bt_baud=115200`) `d0e1a442515885d0c62995795628538309c9b50439023e0596d6ed3b934b26b7`.
+  Package `kit129.zip` (`190adbe8d5bac9838fdaecfb02cad80f847a56958932050fc6432ccee4e7dcfd`) in the private s21-kits repo. Not run on the phone.
 - **Bluetooth (`0246`, `S21BT124`).** Samsung's `bcm4389C1_semco.hcd` starts with an 11-byte record that is not part of the
   patch (`4c fc 08 e8 23 2c 00 99 92 02 00`). Logs 120-122 stop on record 0, `0xfc4c`, 12 bytes on the wire: that record. Two
   Linux ports of the SM-G998B (`omnipha/linux-samsung-s21-exynos2100`, `papadopouloskyriakos/unboundsrv`) leave it out and
