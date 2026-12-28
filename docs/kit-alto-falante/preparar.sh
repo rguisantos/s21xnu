@@ -2,7 +2,7 @@
 # bash preparar.sh 1        etapa 1: só olhar (a mesma imagem que o app S21 Kits instala)
 # bash preparar.sh 2|3|4    etapas seguintes; usam o calliope_sram.bin deste aparelho
 # bash preparar.sh 4 topo   etapa 4 no alto-falante de cima
-# bash preparar.sh volta    kit 125, para voltar
+# bash preparar.sh volta    kit 126, para voltar
 # Só copia a imagem para /cache/s21xnu; a BOOT só é gravada depois, por "s21-troca.sh teste".
 set -eu
 cd "$(dirname "$0")"
@@ -11,7 +11,7 @@ trap 'rm -f base.img kernel.sweet calliope_sram.bin pronto.img' EXIT
 rm -f base.img kernel.sweet calliope_sram.bin pronto.img
 case "${1:-}" in
   1) gzip -dc som1-boot.img.gz > pronto.img ;;
-  volta) gzip -dc kit125-boot.img.gz > pronto.img ;;
+  volta) gzip -dc kit126-boot.img.gz > pronto.img ;;
   2|3|4)
     command -v python3 >/dev/null && command -v openssl >/dev/null || { echo "Falta: pkg install python openssl" >&2; exit 1; }
     args="s21snd=$1"

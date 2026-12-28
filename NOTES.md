@@ -1,7 +1,7 @@
 # iOS 16 on sweet (Redmi Note 10 Pro, SM7150) & Galaxy S21 Ultra (p3s, Exynos 2100) - working notes
 
 ## Loudspeaker bring-up (2026-12-27, branch claude/project-thread-fl577n on top of claude/kit125 263886e, NOT run on the phone)
-Separate from kit 126 on purpose: it may hang the phone. User-facing steps in `docs/alto-falante.md` (Portuguese).
+A kit of its own on purpose: it may hang the phone. Kit 126 has been merged into this branch since. User-facing steps in `docs/alto-falante.md` (Portuguese).
 - **`0260` (`bsd/dev/s21_sound.c`), `0261` (its start, and `snd:` lines kept for the replay). Off unless `s21snd=1..4`.** Route RDMA8 > SIFS1 > UAIF2 >
   CS35L41, 48 kHz, 2 slots of 32 bits, BCLK 3.072 MHz, DSP never started. Steps: 1 look (LDO2, AUD domain, amplifier ids), 2 ABOX power and the
   hypervisor's unlock, 3 clocks, routing and a DMA of silence whose speed is measured, 4 four short quiet 1 kHz tones. `s21sndamp=1|2` (bottom, top),
@@ -23,6 +23,10 @@ Separate from kit 126 on purpose: it may hang the phone. User-facing steps in `d
 - Test kit `alto-falante-1.zip` (SHA256 82e7eaef579aec7c0e51224cd3d4ce3d25ddd5efd264baae7eda81fa234a8dbd), in the project's files, not in git; its scripts and
   texts are in `docs/kit-alto-falante`. Step 1 image 9d181092ed486e01... is kit 125's BOOT with this kernel and `s21snd=1`; steps 2-4 are made on the phone
   by `preparar.sh`, which takes the phone's `calliope_sram.bin`. `preparar.sh` was tried here with stand-in paths and a made-up firmware file.
+- **Second test kit, on kit 126.** Kit 126 is merged here since the owner's run of it peaked at 87 C without a restart. Run 52215646419 on bf87387
+  (macos-15-intel): SUCCESS; kernel SHA256 ad9f2d858ef151c7655b1e0d7abdfd01ed4357b4270fac5b739263f66334dd4a. `alto-falante-2.zip` (SHA256
+  2a86cb44c1db20d7069537223b304fd436467bfb49149acf8c1fa93204a55cec), step 1 image 95c115d059d6db95..., made on kit 126's BOOT. It replaces
+  `alto-falante-1.zip`, which was never installed.
 - Next: the owner's log of step 1, then step 4.
 - Left for iOS sound: a kernel audio device with a high-pass filter, limiter and volume ceiling; `SweetAudio.driver` writing to it, and a rebuilt root.
 
