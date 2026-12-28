@@ -82,7 +82,10 @@ values); the code is ours. Patches 0248 and 0249 are left free for kit 124.
   (passes with kit 127's zip, and with a stand-in kernel for 128).
   Built: run 52226276565 on 1984109 (`macos-15-intel`), SUCCESS, host tests and every 0246-0255 verify step included. `kernel.development.sweet` SHA-256
   `3979ec3d4928c9e4be79d027a358939ee1e056f65501fc2a2256bda10dd12d3b`; artifact `kernel-52226276565`, zip sha256 `1729166ca91bcff09e5bd17aa3f39f3471ee1e8cf947e3037f1f9c13dd987bc7`.
-  Not packaged yet: the artifact has to be downloaded by the owner, this session's network does not reach GitHub's artifact storage. Not run on the phone.
+  On the kit 123 BOOT: kit 128 `e5c642605c85832b7f69a1d790d41ceaba4896c8e1c8d4d1bbf3d175c6879d28`, with `s21als=1`
+  `1bffef8c1c536c026819178eded7ea82994f1844858f5770edc729abfc586404`. `kit128.zip` `1bf895203521ce298571b5acd69f8027d1c7034d6e8313d220db00768968e25e` in the private
+  s21-kits repo, with kits 127 and 123 to go back. `test_swap_kernel.py` with this kernel, `test_make_kit.py`, and the app's own `Kit.java` and `s21kit.sh`
+  on the finished zip all pass. The owner downloaded the artifact (GitHub's storage is out of reach here). **Not run on the phone.**
 - Was next, with the phone cool: Bluetooth lines `S21BT126`, whether `S21HOT126` holds the gallery, and the power off (cable out). A power off erases the RAM
   log, so its result is in the `S21OFF125` lines of the *next* iOS start. The older plan was:
 - Next: the owner installs it and tests on the phone: power off (cable out) and Bluetooth first, then `s21als=1`. After that, kit 124's `libs21ci`
