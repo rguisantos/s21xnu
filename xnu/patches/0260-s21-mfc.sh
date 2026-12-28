@@ -43,6 +43,7 @@ cat > bsd/dev/s21_mfc.c <<'EOF_SWEET_SRC'
 #include <kern/thread.h>
 #include <kern/sched_prim.h>
 #include <machine/machine_routines.h>
+#include <vm/memory_types.h>
 #include <pexpert/pexpert.h>
 #include <stdarg.h>
 #include <libkern/crc.h>
