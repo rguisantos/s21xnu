@@ -76,6 +76,10 @@ values); the code is ours. Patches 0248 and 0249 are left free for kit 124.
 - **Kit 128 (branch `claude/kit128`, `0255`, `S21BT128`).** Takes Extended and Periodic Advertising out of the answer to `0x2003`, and makes scans use the
   public address until a random one is set; `bt_le=0` undoes both. The same two steps brought the switch up on another port with a Qualcomm controller
   (scyx2611/fuxi-ios, records K; facts only). `tools/test_kit128.py` passes.
+  Builds: runs 52220561859 and 52220559707 on 31dc2eb never got a machine (15 min in the queue, no step ran), so they say nothing about the code.
+  Branch `claude/kit128-duet` goes on from there: `xnu.yml` also uploads the kernel alone (`kernel-<run id>`) and notes its SHA-256;
+  `tools/make_kit.py` makes the app's zip and reads it back, `tools/test_make_kit.py` runs it on a made-up phone with the real switch scripts
+  (passes with kit 127's zip, and with a stand-in kernel for 128).
 - Was next, with the phone cool: Bluetooth lines `S21BT126`, whether `S21HOT126` holds the gallery, and the power off (cable out). A power off erases the RAM
   log, so its result is in the `S21OFF125` lines of the *next* iOS start. The older plan was:
 - Next: the owner installs it and tests on the phone: power off (cable out) and Bluetooth first, then `s21als=1`. After that, kit 124's `libs21ci`
