@@ -80,6 +80,9 @@ values); the code is ours. Patches 0248 and 0249 are left free for kit 124.
   Branch `claude/kit128-duet` goes on from there: `xnu.yml` also uploads the kernel alone (`kernel-<run id>`) and notes its SHA-256;
   `tools/make_kit.py` makes the app's zip and reads it back, `tools/test_make_kit.py` runs it on a made-up phone with the real switch scripts
   (passes with kit 127's zip, and with a stand-in kernel for 128).
+  Built: run 52226276565 on 1984109 (`macos-15-intel`), SUCCESS, host tests and every 0246-0255 verify step included. `kernel.development.sweet` SHA-256
+  `3979ec3d4928c9e4be79d027a358939ee1e056f65501fc2a2256bda10dd12d3b`; artifact `kernel-52226276565`, zip sha256 `1729166ca91bcff09e5bd17aa3f39f3471ee1e8cf947e3037f1f9c13dd987bc7`.
+  Not packaged yet: the artifact has to be downloaded by the owner, this session's network does not reach GitHub's artifact storage. Not run on the phone.
 - Was next, with the phone cool: Bluetooth lines `S21BT126`, whether `S21HOT126` holds the gallery, and the power off (cable out). A power off erases the RAM
   log, so its result is in the `S21OFF125` lines of the *next* iOS start. The older plan was:
 - Next: the owner installs it and tests on the phone: power off (cable out) and Bluetooth first, then `s21als=1`. After that, kit 124's `libs21ci`
