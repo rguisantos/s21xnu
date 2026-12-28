@@ -142,4 +142,9 @@ está no `camera-1.zip`. Compilado no run 52205236371 (7a1165b), SHA-256 do kern
 ## Kit de teste 1
 `camera-1.zip`, entregue ao dono nos arquivos do projeto e não publicado: instala pelo app S21 Kits ("Escolher kit"), com `s21cam=2` e a volta
 para o kit 126. Kernel do run 52198864374 (622a4eb), SHA-256 `2b3ad2f5310e0c5c834950f4e5121658d1b4921ff413731f7f26d1c886690b1c`; BOOT
-`7759cc539469d961ed783071c9beeafd7b45b81ee4f1f78ee23d68cd8db5a011`. Ainda não rodou no aparelho.
+`7759cc539469d961ed783071c9beeafd7b45b81ee4f1f78ee23d68cd8db5a011`. Rodou em 2026-12-27: log 134, acima.
+
+## Kit de teste 2
+`camera-2.zip`, nos arquivos do projeto e não publicado: `s21cam=3` e a volta para o kit 126. Kernel do run 52217348422 (22a0cd8), SHA-256
+`f98921024d0ae263b7216e751ca1a946e9b8178e592115c24d5e664f45c2d914`; BOOT `51a15ed6babc44bcb0529e459c6e4826f6003a69ba7640ba224c77a8ecf59110`.
+Ainda não rodou no aparelho.
