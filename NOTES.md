@@ -37,6 +37,8 @@ A kit of its own on purpose: it may hang the phone. Kit 126 has been merged into
   0260/0261 are also the numbers of the video kit's patches: renumber one when both are merged.
 - **Step 1 passed on the phone (log 140, 2026-12-28 01:25, kit alto-falante-2).** LDO2 EC; AUD domain on (1/1, pad 00200860); both amplifiers 35a40 rev A0 over
   the bit-banged bus, SCL gpp9-2; no hang, CPU peak 84 C. The first CI run of this branch (52224640098) never got a machine, no code error.
+- CI run 52231813798 on aff7e3d (macos-15-intel): SUCCESS; kernel SHA256 0a72ef9d5b89a7c105648b8b1a3e0b28c384f0456492aee33d6d125f5ac08d08, artifact
+  `kernel-52231813798` (6.7 MB). `tools/pack_sound.py` makes the kit from it.
 - Next: step 4 with the kernel of this branch (`alto-falante-3.zip`).
 - Left for iOS sound: a kernel audio device with a high-pass filter, limiter and volume ceiling; `SweetAudio.driver` writing to it, and a rebuilt root.
 
