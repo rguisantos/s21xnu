@@ -6,11 +6,16 @@
   (S2MPB02, 0x59 on gpm0), powers the two S5K3J1 telephotos one at a time, reads model and revision (0x30A1 / A2 expected, from the S20 port) and puts
   every rail, clock and pin back. No table, no stream, no receiver. It starts from a STARTUP hook, so it needs no line in another driver.
   `0271` keeps the `cam:` lines in the log. Patch numbers 0270-0289 are this branch's.
+- `0272` + `s21cam=2` (`S21CAM2`), includes step 1: Samsung's setB tables for the 3J1 (global, 1824x1368 at 30), stream on, 0.6 s of the sensor's own
+  counter (0x0005; about 18 frames expected), stream off, power off; a second, plain start if the first counts nothing. No receiver. Unproven:
+  page 0x4000 is selected again before the stream write, which Samsung's code does not do.
+- The tables are GPL-2.0 (the owner said yes on 2026-12-28, with licence and credit): `LICENSES/README.md`, with the open GPL/APSL point about
+  handing out a kernel binary that carries them. `tools/camera/import_3j1.py` regenerates the patch; the result was compared entry by entry.
 - Hardware map, sources, next steps and how to read the log: `docs/camera.md` (Portuguese). Host test: `tools/test_camera.py`.
 - Guesses until a log says otherwise: SCL is pin 0 of each bus (as on the haptics bus), the autofocus and stabiliser rails are not needed to answer,
   and which 3J1 is the 3x one.
-- Next: the owner's boot with `s21cam=1`, then the sensor's tables and its own frame counter, then the CSIS receiver.
-- CI: see below.
+- Next: the owner's boot with `s21cam=2`, then the CSIS receiver (domain, PHY, its frame counter).
+- CI: run 52198226083 (4741f51, step 1 only) never left the queue and was replaced by the run of the step 2 commit; no result yet.
 
 ## Kit 125 (2026-12-26, branch claude/kit125 on top of claude/kit124 95c53b4, NOT run on the phone)
 Two kernel pieces whose facts come from the Linux ports of the same SM-G998B. Only facts were taken from the GPL trees (registers, order,

@@ -1,5 +1,6 @@
 #!/bin/bash
-# S21 Ultra cameras, first step: power the two S5K3J1 telephotos one at a time and read who they are.
+# S21 Ultra cameras: power the two S5K3J1 telephotos one at a time, read who they are (s21cam=1) and see them count frames
+# (s21cam=2, with the tables of 0272).
 # dxb runs patches/*.sh from the XNU source root before applying *.patch.
 set -euo pipefail
 
@@ -8,10 +9,11 @@ set -euo pipefail
 
 cat > bsd/dev/sweet_camera.c <<'EOF_SWEET_SRC'
 /*
- * S21 Ultra (SM-G998B, board p3s) cameras: identity probe of the two S5K3J1 telephoto sensors.
+ * S21 Ultra (SM-G998B, board p3s) cameras: the two S5K3J1 telephoto sensors.
  *
  * For each sensor: rails on, master clock on, sensor out of reset, read model and revision over I2C, and put
- * everything back as it was. Nothing is streamed, no table is loaded, and the MIPI receiver is not touched.
+ * everything back as it was. With s21cam=2 the sensor also gets its tables (1824x1368, 30 a second), streams for
+ * 0.6 s while its own frame counter is read, and is stopped. The MIPI receiver is not touched in either.
  *
  *              I2C (0x2D)      reset     master clock              analog 2.8 V    core 1.05 V    CSIS
  *   3x  tele1  gpm6 (hsi2c44)  gpm19-0   gpg1-0, CIS_CLK0 26 MHz   gpp11-2 (LDO)   S2MPB02 LDO4   3
@@ -20,9 +22,10 @@ cat > bsd/dev/sweet_camera.c <<'EOF_SWEET_SRC'
  * The autofocus and stabiliser rails stay off: they are not needed to answer on I2C.
  *
  * These are facts read in Samsung's GPL source for this phone (p3s_eur_openx_w01_r22.dts, s2mpb02-regulator.c,
- * cmucal-sfr.c, pinctrl-exynos-arm64.c); the code is ours. docs/camera.md has the full map.
+ * cmucal-sfr.c, pinctrl-exynos-arm64.c); the code is ours. The register tables in sweet_camera_3j1.h are
+ * Samsung's (GPL-2.0). docs/camera.md has the full map.
  *
- * Boot-args: s21cam=1 turns it on (default off: nothing is touched), s21camwait=N seconds after boot (default 20).
+ * Boot-args: s21cam=1 or 2 turns it on (default off: nothing is touched), s21camwait=N seconds after boot (default 20).
  */
 #if defined(ARM64_BOARD_CONFIG_SWEET)
 #include <sys/param.h>
@@ -34,6 +37,7 @@ cat > bsd/dev/sweet_camera.c <<'EOF_SWEET_SRC'
 #include <machine/machine_routines.h>
 #include <pexpert/pexpert.h>
 #include <stdarg.h>
+#include "sweet_camera_3j1.h"
 
 extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
 extern void sweet_mali_log_str(const char *s);
@@ -66,6 +70,16 @@ cm_wait(unsigned ms)
 	thread_block(THREAD_CONTINUE_NULL);
 }
 
+static uint64_t
+cm_ms(void)
+{
+	uint64_t t, ns;
+
+	clock_get_uptime(&t);
+	absolutetime_to_nanoseconds(t, &ns);
+	return ns / NSEC_PER_MSEC;
+}
+
 /* HOST-TEST-BEGIN: tools/test_camera.py compiles from here to HOST-TEST-END against a made-up PMIC and sensors */
 #define CM_PMIC     0x59U
 #define CM_SENSOR   0x2DU
@@ -96,6 +110,8 @@ static const struct cm_cam cm_cams[2] = {
 	{ "tele 3x",  0xC0, 0x260, 2, 0, PB_LDO4 },
 	{ "tele 10x", 0xE0, 0x280, 0, 2, PB_LDO5 },
 };
+
+static int cm_level = 1;                /* s21cam */
 
 #define CM_GPP11    0x40U
 #define CM_GPG1     0xE0U
@@ -382,6 +398,114 @@ cm_mclk_off(uint32_t n, const uint32_t was[4])
 	}
 }
 
+/* 3J1 registers, page 0x4000 */
+#define SN_COUNT    0x0005U         /* frames since the stream started, 8 bits; 0xFF = stopped (seen on the S20) */
+#define SN_STREAM   0x0100U
+#define SN_EMBED    0x0118U
+#define SN_LINES    0x0340U
+#define SN_WIDTH    0x034CU
+#define SN_PAGE     0xFCFCU
+#define CM_COUNT(t) (sizeof(t) / sizeof((t)[0]))
+
+static int
+sn_wr(const struct cm_bus *b, uint32_t reg, uint32_t v, int bytes)
+{
+	uint8_t w[4] = { (uint8_t)(reg >> 8), (uint8_t)reg, (uint8_t)(v >> 8), (uint8_t)v };
+
+	if (bytes == 1) {
+		w[2] = (uint8_t)v;
+	}
+	/* once more on no answer: every one of these can be written twice */
+	return cm_xfer(b, w, 2 + bytes, NULL, 0) && cm_xfer(b, w, 2 + bytes, NULL, 0) ? -1 : 0;
+}
+
+static int
+sn_rd(const struct cm_bus *b, uint32_t reg, uint8_t *v, int n)
+{
+	uint8_t w[2] = { (uint8_t)(reg >> 8), (uint8_t)reg };
+
+	return cm_xfer(b, w, 2, v, n);
+}
+
+static int
+sn_table(const struct cm_cam *c, const struct cm_bus *b, const char *what, const struct cm_reg *t, unsigned n)
+{
+	cm_wait(3);
+	for (unsigned i = 0; i < n; i++) {
+		if (!t[i].bytes) {
+			cm_wait((t[i].data + 999U) / 1000U);
+		} else if (sn_wr(b, t[i].addr, t[i].data, t[i].bytes)) {
+			cm_log("cam: S21CAM2 %s: %s table stopped at %u of %u (%04x)", c->name, what, i, n, t[i].addr);
+			return -1;
+		}
+	}
+	return 0;
+}
+
+/*
+ * Tables in, stream on, 0.6 s of the sensor's own frame counter, stream off. How 0 = alone, as Samsung starts these
+ * two on this phone; how 1 = the plain start of the global table, for a sensor that waits for a partner in how 0.
+ * Samsung leaves page 0x2000 selected before the stream write; we go back to 0x4000, where the register is.
+ * Returns 0 = frames counted, 1 = none, -1 = the sensor stopped answering.
+ */
+static int
+cm_stream(const struct cm_cam *c, const struct cm_bus *b, int how)
+{
+	uint8_t v[4] = { 0 }, n[2] = { 0 }, prev = 0xFF, cur = 0xFF, first = 0xFF;
+	unsigned frames = 0, lost = 0, ms;
+	uint64_t t0;
+	int ret = -1, off;
+
+	if (sn_table(c, b, "global", cm_3j1_global, CM_COUNT(cm_3j1_global)) ||
+	    sn_table(c, b, "mode", cm_3j1_1824x1368, CM_COUNT(cm_3j1_1824x1368)) || sn_wr(b, SN_EMBED, 0, 1)) {
+		return -1;
+	}
+	if (sn_rd(b, SN_WIDTH, v, 4) || sn_rd(b, SN_LINES, n, 2)) {
+		cm_log("cam: S21CAM2 %s: no answer after the tables", c->name);
+		return -1;
+	}
+	cm_log("cam: S21CAM2 %s: tables in, %ux%u, %u lines a frame", c->name, v[0] << 8 | v[1], v[2] << 8 | v[3],
+	    n[0] << 8 | n[1]);
+	cm_wait(8);
+	if (how == 0 && (sn_table(c, b, "single", cm_3j1_single, CM_COUNT(cm_3j1_single)) || sn_wr(b, SN_PAGE, 0x4000, 2))) {
+		return -1;
+	}
+	if (how == 0 ? sn_wr(b, SN_STREAM, 0x0103, 2) : sn_wr(b, SN_STREAM, 1, 1)) {
+		cm_log("cam: S21CAM2 %s: stream on was refused", c->name);
+		goto stop;                      /* it may have landed all the same */
+	}
+	t0 = cm_ms();
+	do {
+		cm_wait(10);
+		if (sn_rd(b, SN_COUNT, &cur, 1)) {
+			lost++;
+			continue;
+		}
+		if (cur == 0xFF) {
+			continue;
+		}
+		if (prev == 0xFF) {
+			first = cur;
+		} else {
+			frames += (uint8_t)(cur - prev);
+		}
+		prev = cur;
+	} while (cm_ms() - t0 < 600);
+	ms = (unsigned)(cm_ms() - t0);
+	ret = frames >= 5 ? 0 : 1;
+	cm_log("cam: S21CAM2 %s: start %d, %u frames in %u ms (counter %02x to %02x, %u reads lost)%s", c->name, how, frames,
+	    ms, first, cur, lost, ret ? ", NOT streaming" : " = streaming");
+stop:
+	off = sn_wr(b, SN_STREAM, 0, 1);
+	cur = 0;
+	for (int i = 0; i < 20 && cur != 0xFF; i++) {
+		cm_wait(10);
+		(void)sn_rd(b, SN_COUNT, &cur, 1);
+	}
+	cm_log("cam: S21CAM2 %s: stream off%s (counter %02x)", c->name, off ? " refused" : cur == 0xFF ? "" : " not seen", cur);
+	return ret;
+}
+
 /* 0 = the sensor answered and is a 3J1; 1 = something else; -1 = no answer; -2 = not everything was put back */
 static int
 cm_probe(const struct cm_cam *c)
@@ -435,6 +559,9 @@ cm_probe(const struct cm_cam *c)
 	} else {
 		cm_log("cam: S21CAM1 %s: model %02x%02x rev %02x%s (%02x %02x %02x)", c->name, d[0], d[1], d[2],
 		    ret ? ", NOT a 3J1" : " = S5K3J1", d[3], d[4], d[5]);
+	}
+	if (ret == 0 && cm_level == 2 && cm_stream(c, &bus, 0) == 1) {
+		(void)cm_stream(c, &bus, 1);
 	}
 	cm_mclk_off(c->mclk, was);
 	cm_restore(&mclk);
@@ -516,7 +643,7 @@ cm_thread(void *arg, wait_result_t wr)
 		return;
 	}
 	/* the receiver's power domain, only read: the next step needs it on */
-	cm_log("cam: S21CAM1 start, CSIS domain %x/%x", R32(pmu + 0x1E80), R32(pmu + 0x1E84));
+	cm_log("cam: S21CAM1 start, step %d, CSIS domain %x/%x", cm_level, R32(pmu + 0x1E80), R32(pmu + 0x1E84));
 	cm_run();
 }
 
@@ -527,9 +654,10 @@ s21_camera_start(void)
 	thread_t th;
 
 	PE_parse_boot_argn("s21cam", &on, sizeof(on));
-	if (on != 1) {
+	if (on != 1 && on != 2) {
 		return;
 	}
+	cm_level = on;
 	if (kernel_thread_start(cm_thread, NULL, &th) == KERN_SUCCESS) {
 		thread_deallocate(th);
 	}

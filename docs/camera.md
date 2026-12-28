@@ -1,6 +1,6 @@
 # Câmeras do S21 Ultra: mapa do hardware e plano
 
-Estado em 2026-12-28: primeira etapa escrita (`0270`, `s21cam=1`). **Nada disto rodou no aparelho.** O que está nas tabelas foi
+Estado em 2026-12-28: etapas 1 e 2 escritas (`0270` e `0272`, `s21cam=1` e `s21cam=2`). **Nada disto rodou no aparelho.** O que está nas tabelas foi
 lido no código, não medido.
 
 ## O que há no aparelho
@@ -38,7 +38,8 @@ Mux 0x1018 bit 0 (0 = oscilador de 26 MHz), divisor 0x1814 bits 4:0, porta 0x201
 
 Fonte: kernel da Samsung para o SM-G998B (GPL-2.0), espelho Exy2100-LOS/android_kernel_samsung_p3s, commit
 1c0a146d413e72d25404993f698e1b0160a31963: `p3s_eur_openx_w01_r22.dts` (revisões 0x16 a 0x20), `exynos2100.dts`, `s2mpb02-regulator.h`,
-`cmucal-sfr.c`, `pinctrl-exynos-arm64.c`, `flexpmu_cal_local_exynos2100.h`. Só fatos; o código do driver é nosso.
+`cmucal-sfr.c`, `pinctrl-exynos-arm64.c`, `flexpmu_cal_local_exynos2100.h`. O código do driver é nosso. As
+tabelas do 3J1 (`0272`) são da Samsung, GPL-2.0: origem, crédito e a ressalva sobre distribuir o kernel estão em `LICENSES/README.md`.
 
 ## Por que começar pelas teleobjetivas
 O Jesvi-iOS (S20, Exynos 990) já usa o 3J1, como câmera frontal, e lá ele responde modelo 30A1, revisão A2. As duas teles usam D-PHY e o mesmo
@@ -46,7 +47,8 @@ sensor, então uma etapa serve para as duas. A principal (108 MP) e a frontal (4
 
 ## Etapas
 1. **Identificação (`0270`, `S21CAM1`).** Liga uma tele por vez, lê o modelo e desfaz tudo. *Escrita, falta o aparelho.*
-2. Tabelas do 3J1 e contador de quadros do próprio sensor (registrador 0x0005), ainda sem receptor.
+2. **Tabelas e contador de quadros (`0272`, `S21CAM2`).** Carrega as tabelas do 3J1 e lê o contador do próprio sensor (registrador 0x0005),
+   ainda sem receptor. *Escrita, falta o aparelho.*
 3. Receptor: domínio CSIS, PHY e contador de quadros do CSIS (0x500). No S20 esta foi a parte que mais demorou.
 4. DMA e uma foto crua, conferida no computador.
 5. `/dev/redwood-camera` e a parte do iOS (mediaserverd, app Câmera), com cor e exposição na CPU.
@@ -61,5 +63,23 @@ minuto sem usar a lanterna e colete o log. Procure `cam:`:
 - `left alone`: algo já estava em uso ou com outra tensão, e o driver não mexeu.
 - `NOT restored`: um regulador não voltou ao que era. Reinicie e mande o log.
 
+## Testar a etapa 2
+Mesmo kernel, com `s21cam=2`, que já inclui a etapa 1 (se der tempo só para um teste, use este). Para cada tele, depois da identificação:
+
+1. Carrega a tabela global (366 entradas) e a de 1824x1368 a 30 qps (91), do conjunto B, o que a Samsung escolhe para o p3s.
+2. Liga a transmissão como a Samsung faz nas duas teles deste aparelho ("sozinha", sem sincronizar com outra câmera).
+3. Lê o contador por 0,6 s, desliga a transmissão e corta a energia. Se não contou nada, recarrega tudo e tenta uma vez a partida simples.
+
+Linhas do log:
+- `tables in, 1824x1368, 1431 lines a frame`: as tabelas foram aceitas.
+- `start 0, 18 frames in 600 ms ... = streaming`: o sensor gera quadros. Esperado: perto de 18. `start 1` = só funcionou a partida simples.
+- `NOT streaming` nas duas partidas: energia ou relógio insuficientes, ou o conjunto de tabelas não é o deste sensor.
+- `table stopped at N of 366 (xxxx)`: o sensor parou de responder naquele registrador.
+- `stream off not seen`: o contador não voltou a FF; a energia é cortada de qualquer forma.
+
+A Samsung deixa a página 0x2000 selecionada antes de ligar a transmissão; o driver volta à 0x4000, onde o registrador 0x0100 fica. É uma
+diferença proposital, ainda não provada. O sensor transmite por 0,6 s com o receptor do chip desligado; o Jesvi-iOS tem o mesmo teste para a
+câmera traseira do S20.
+
 O driver só escreve nos registradores 0x0D e 0x21 a 0x23 do S2MPB02, nos quatro registradores de cada relógio e nos pinos da tabela, e devolve
-os valores que leu. `tools/test_camera.py` confere isso com um PMIC e dois sensores simulados, inclusive com falhas.
+os valores que leu. No sensor, só com `s21cam=2`, escreve as tabelas e os registradores 0x0118 e 0x0100. `tools/test_camera.py` confere isso com um PMIC e dois sensores simulados, inclusive com falhas.
