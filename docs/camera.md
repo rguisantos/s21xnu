@@ -172,6 +172,12 @@ Rodou em 2026-12-28: log 137, acima.
 `3d4f3b875f8f0272990f4fe7f569436768eb71617c86843eb98079382f098ff8`; BOOT `39865de9d337b4a364fa761fda583c2841e9dc82d2167808633c788cd0804e9b`; zip
 `f1acbd641fec971c3ba803be74f42b015c77a596d636d64ae54cc60c1ebfa890`. Relido com o `Kit.java` do app. Rodou em 2026-12-28: log 148, acima.
 
+## Kit de teste 4
+`camera-4.zip`, entregue ao dono e não publicado: `s21cam=3` e a volta para o kit 126. Kernel do run 52394203013 (ec0f7ef), SHA-256
+`9dd87a16a076ca2d6d6f92aa9fcb81ade8d5a80d79179d235f8d7b80bfd67fe9`; BOOT `8d9251ca4330c5ecf251303d846734f53673d5729312438ec4ad523aadaa7c5a`; zip
+`c50b7ce0b801f81ca3d65e420618e0074b61cebd350ff1cecb7e1b8bd4a165d9`. Relido com o `Kit.java` do app. Ainda não rodou no aparelho.
+É o primeiro que deve configurar o receptor (PHY e CSIS), então um acesso recusado ainda pode derrubar o kernel.
+
 Montagem: `tools/camera/make_kit.py` tira a BOOT do kit 126 do pacote anterior, põe o kernel e o argumento, escreve o guia e relê tudo.
 `tools/test_camera_kit.py CAMERA-N.zip` confere o montador com um kernel inventado. O fluxo `camera-kernel` (run 52224358416) separa só o kernel em um
 arquivo de cerca de 6 MB, para quando a sessão não alcança o servidor de artefatos do GitHub: o dono baixa e anexa.

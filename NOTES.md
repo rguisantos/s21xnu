@@ -12,7 +12,10 @@
   `f98921024d0ae263b7216e751ca1a946e9b8178e592115c24d5e664f45c2d914`, BOOT
   `51a15ed6babc44bcb0529e459c6e4826f6003a69ba7640ba224c77a8ecf59110`; read back with the app's `Kit.java`. In the project files, not in a repository.
 - **Fourth step, branch claude/camera-4:** the receiver takes LDO13 at 0.80 V, and a telephoto whose receiver saw nothing gets the other receiver once
-  (`now with the other receiver`). Host tests pass; the kernel is built by a dispatched `xnu` run, which now also uploads the kernel alone.
+  (`now with the other receiver`). Host tests pass. CI run 52394203013 (ec0f7ef, `macos-15`) passed, kernel SHA-256
+  `9dd87a16a076ca2d6d6f92aa9fcb81ade8d5a80d79179d235f8d7b80bfd67fe9`; `camera-4.zip`, BOOT
+  `8d9251ca4330c5ecf251303d846734f53673d5729312438ec4ad523aadaa7c5a`, delivered to the owner, NOT run yet. `xnu` runs of this branch also upload the
+  kernel alone (`kernel-RUN`). Next: his log; with `= receiving`, DMA of one raw frame.
 - **Third package, `camera-3.zip` (`s21cam=3`), the owner's log 148:** both 3J1s answer (30A1 A2) and stream, 17 to 18 frames in 600 ms, four times
   over, no read lost. EL3 opened the CSIS domain, the clocks took and the version read back, no crash. The receiver was not configured: LDO13 is
   on at 0.80 V (0xC6) and the driver wanted 0.825 V or more. Branch claude/camera-3: CI run 52221354103 (cba3826) passed, kernel SHA-256
