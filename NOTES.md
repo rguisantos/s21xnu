@@ -47,6 +47,8 @@ A kit of its own on purpose: it may hang the phone. Kit 126 has been merged into
   phone asserted the same wrong value. That it is why the DMA stood still is inferred.
 - **Kit 4 driver:** route fixed; `tools/test_sound.py` checks 30 registers against what t2s's own functions write (compiled against a register file, not in git);
   if the DMA does not move, a register dump and one retry with 0x800/0x810/0x820 = 1 and the Q-channels' enable bits.
+- CI run 52379083400 on 84ce2dc (macos-15): SUCCESS; kernel SHA256 fd6733731db3dd4f393b85b1447f99d61427ffae1980beb8365ed501c7d7444f, artifact
+  `kernel-52379083400`.
 - Next: the owner's log of step 4 with kit 4.
 - Left for iOS sound: a kernel audio device with a high-pass filter, limiter and volume ceiling; `SweetAudio.driver` writing to it, and a rebuilt root.
 
