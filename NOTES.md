@@ -53,7 +53,8 @@ values); the code is ours. Patches 0248 and 0249 are left free for kit 124.
   - Light sensor: `TSL2510 id 5c`, 10 to 11 lux, five readings. Whether the screen followed was not looked at.
   - Power off: not tried. `S21OFF125` there shows a warm restart (`rst_stat 40000000`, `pwronsrc 04`).
 - **Kit 126 (branch `claude/kit126`, `0253`).** `S21HOT126`: step 4 at 90 C, new step 5 at 95 C with the A78/X1 clusters at 533 MHz until 91 C (`s21hot=0`
-  undoes it). `S21BT126`: six HCI_Reset tries after the patch (time, CTS off, BT_WAKE, 3 Mbaud), each logged. `tools/test_kit126.py` passes. Build: run 52196414311, waiting for a runner.
+  undoes it). `S21BT126`: six HCI_Reset tries after the patch (time, CTS off, BT_WAKE, 3 Mbaud), each logged. `tools/test_kit126.py` passes. Guide: `docs/kit126.md`.
+  Build: run 52198135219 on `macos-15-intel` (`runner` input of `xnu.yml`); run 52196414311 never got an arm64 machine.
 - Next, with the phone cool: Bluetooth lines `S21BT126`, whether `S21HOT126` holds the gallery, and the power off (cable out). A power off erases the RAM
   log, so its result is in the `S21OFF125` lines of the *next* iOS start. The older plan was:
 - Next: the owner installs it and tests on the phone: power off (cable out) and Bluetooth first, then `s21als=1`. After that, kit 124's `libs21ci`
