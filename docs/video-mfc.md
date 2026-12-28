@@ -1,7 +1,7 @@
 # Vídeo pelo decodificador do chip (MFC do Exynos 2100)
 
-Estado em 28/12/2026: primeira etapa escrita e testada só no computador. **Nada rodou no aparelho e nenhum vídeo é
-decodificado pelo chip ainda.** Sem `s21mfc=` na linha de boot o kernel não toca no bloco.
+Estado em 28/12/2026: etapas 1 a 4 escritas e testadas só no computador. **Nada rodou no aparelho, então ainda não se sabe se o
+chip decodifica.** O iOS também não usa nada disto ainda. Sem `s21mfc=` na linha de boot o kernel não toca no bloco.
 
 ## O que foi descoberto
 
@@ -28,9 +28,11 @@ decodificado pelo chip ainda.** Sem `s21mfc=` na linha de boot o kernel não toc
 | Memória | 128 MB reservados pelo carregador | `0xA0000000`, RAM que o Android usa e o XNU não |
 
 Fontes: kernel GPL da Samsung em `GoRhanHee/android_kernel_samsung_exynos2100_o1s` (5fdc9b765eb3, é o do S21, mesmo chip) e
-`Scion-Project/scion-kernel`. Do kernel da Samsung só foram usados fatos (endereços, valores, ordem). Do Scion nenhum código entrou até aqui.
+`Scion-Project/scion-kernel`. Do kernel da Samsung só foram usados fatos (endereços, valores, ordem). Do Scion entraram, sem
+mudança e com o sim do Romário de 28/12/2026, a sessão de decodificação e os vídeos de teste (`0259`, licença MIT-0, em
+`xnu/patches/THIRD_PARTY_SCION.md`).
 
-## O que o kernel faz agora (`0260`, `0261`)
+## O que o kernel faz agora (`0259` a `0261`)
 
 `s21mfc=N` vai até a etapa N, 25 segundos depois de a raiz montar. Uma etapa que falha encerra tudo até o próximo boot, e o
 vídeo continua por software.
@@ -39,26 +41,31 @@ vídeo continua por software.
 2. **Ligar o bloco:** energia, proteção de barramento, relógio; lê os registradores do MFC e dos SysMMUs.
 3. **Firmware:** lê `/usr/bin/mfc_fw.bin`, pede ao hipervisor que confira a assinatura, liga o processador do bloco e espera a resposta.
    Sem o arquivo, a etapa 2 ainda roda e a 3 é dada como parada.
+4. **Decodificar:** passa pelo chip dois vídeos curtos embutidos no kernel, um H.264 e um HEVC, de seis quadros de 176x144. Cada
+   quadro tem o CRC-32 comparado com o que o ffmpeg produz. As tabelas de CRC foram refeitas aqui com o ffmpeg e batem.
 
-No log, procure `mfc: S21MFC`. O resultado esperado da etapa 3 é `S21MFC 3 PASS: the firmware runs`, com a data do firmware.
+No log, procure `mfc: S21MFC`. O resultado esperado da etapa 3 é `S21MFC 3 PASS: the firmware runs`, com a data do firmware. O da etapa 4 são
+duas linhas: `S21MFC 4 H.264 PASS: 6 of 6 frames right` e a mesma para HEVC. O HEVC desse teste ainda não tinha rodado em aparelho nem no Scion
+quando a tabela deles foi escrita, então uma falha só no HEVC não condena o H.264.
 
 ## Riscos do teste
 
 - Ler um registrador de um bloco sem relógio trava o aparelho e causa reinício. Por isso a etapa 2 confirma a energia antes.
 - Que `0xA0000000` está livre vem do mapa de memória do Android e do Wi-Fi, que usa `0x92400000` do mesmo modo. Não foi testado.
+- O hipervisor pode deixar o firmware rodar e mesmo assim barrar o acesso do bloco à memória da sessão. Nesse caso a etapa 4 para sem
+  resposta, desliga o processador do bloco e registra.
 - Se o domínio estava desligado, o hipervisor pode recusar devolver a proteção que nunca foi guardada. O driver para e registra.
 
 ## O que falta
 
-1. Testar `s21mfc=2` e depois `s21mfc=3` no aparelho.
-2. Levar o firmware à raiz do iOS. Ele é da Samsung e não vai para o git: sai do próprio Android do aparelho
-   (`/vendor/firmware/mfc_fw.bin`), pelo mesmo pacote que já leva a Mesa. Falta a ferramenta que o acrescenta ao pacote.
-3. Decodificar um vídeo curto no boot e comparar cada quadro com o do ffmpeg.
-4. Criar o dispositivo para o `mediaserverd` e registrar o decodificador no VideoToolbox do iOS 16.
-5. Entregar os quadros direto em superfícies do iOS, sem cópia, e ligar a interrupção no lugar da espera.
-
-As etapas 3 a 5 ficam bem menores com o código do Scion (MIT-0 e APSL), que só entra com o sim do Romário.
+1. No aparelho: `s21mfc=2`, depois `3`, depois `4`.
+2. Antes do `3`, levar o firmware à raiz do iOS. Ele é da Samsung e não vai para o git: sai do próprio Android do aparelho
+   (`/vendor/firmware/mfc_fw.bin`). A ferramenta é `lab/s21xnu-p3s/video/mfc_drop_add.py` do S21-baremetal (ramo `claude/kit-video`).
+3. Criar o dispositivo para o `mediaserverd` e registrar o decodificador no VideoToolbox do iOS 16, com o código do Scion.
+4. Entregar os quadros direto em superfícies do iOS, sem cópia, e ligar a interrupção no lugar da espera.
 
 ## Teste no computador
 
-`python3 tools/test_mfc.py` compila o código do kernel contra um chip simulado: 19 casos, com a ordem dos passos e cada falha.
+`python3 tools/test_mfc.py` compila o código do kernel contra um chip simulado: 26 casos, com a ordem dos passos e cada falha.
+O chip simulado não decodifica: ele confere o que recebe e devolve quadros feitos para ter o CRC certo, ou errado de propósito. O teste também confere que
+os arquivos do Scion são os originais, pelo SHA-256.

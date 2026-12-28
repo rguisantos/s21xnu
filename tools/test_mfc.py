@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 """Host test of the video codec's bring-up (patch 0260): the kernel's own source against a made-up Exynos 2100 (power
 domain, clocks, hypervisor, secure monitor, codec firmware). It shows that the code does the steps in Samsung's order,
-that every failure ends in a stop, and that a lower s21mfc does not reach further; not that the phone agrees.
-Needs a C compiler."""
+that every failure ends in a stop, that a lower s21mfc does not reach further, and that a decoded picture that is not the
+right one is seen; not that the phone agrees. The made-up firmware does not decode: it checks the stream and the addresses it
+is given and writes a picture made up to have the expected CRC-32. It also checks that the Scion Project's headers (0259)
+are the originals. Needs a C compiler."""
+import hashlib
 import os
 import re
 import subprocess
@@ -12,6 +15,23 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CC = os.environ.get('CC', 'cc')
 sh = open(os.path.join(ROOT, 'xnu/patches/0260-s21-mfc.sh')).read()
 src = re.search(r"<<'EOF_SWEET_SRC'\n(.*?)\nEOF_SWEET_SRC\n", sh, re.S)[1]
+
+scion = open(os.path.join(ROOT, 'xnu/patches/0259-s21-mfc-scion-headers.sh')).read()
+HEADERS = dict(re.findall(r"cat > bsd/dev/(\S+) <<'EOF_SCION_HDR'\n(.*?)EOF_SCION_HDR\n", scion, re.S))
+# drivers/media/mfc/ of Scion-Project/scion-kernel at 00d42ed413d2683aa591f801abf581af106f48d6
+ORIGINALS = {
+    'hakios.mfc_check.h': '55c94e0d9dbc7b9de504d25fea73c544d8e5e59f8a645014c0627e090c9e34f2',
+    'hakios.mfc_stream.h': '955d79674928bc918e0beacc95badd68409f349266fbb6f76bf1c28ca19b5161',
+    'hakios.mfc_session.h': '377f5c73cbf87836ede8d05ccb05521cd97c18bd12d397012c929dd5d3af068c',
+    'hakios.mfc_selftest.h': '60e909bf3f8d61503c55f0089df3ce43060a28958f8a572729af70bf00671869',
+    'hakios.exynos_mfc_test.h': '0caf2f05523dae13f4fc406c48420fb5f98d30780297a4dbba7afc5ecbf2088c',
+    'hakios.mfc_hevc_test.h': '09151ae07c39fbef2367eeeaca80a1fcbf2c560c851a83e2efe6cbd282c54ab4',
+}
+assert set(HEADERS) == set(ORIGINALS)
+for name, text in HEADERS.items():
+    # this one has no newline at its end in the original
+    original = text[:-1] if name == 'hakios.exynos_mfc_test.h' else text
+    assert hashlib.sha256(original.encode()).hexdigest() == ORIGINALS[name], name + ' is not the original'
 
 
 def drop(text, head):
@@ -74,6 +94,14 @@ static void thread_deallocate(thread_t t) { (void)t; }
 static uint32_t arg;
 static int PE_parse_boot_argn(const char *n, void *v, int s) { (void)s; assert(!strcmp(n, "s21mfc")); *(uint32_t *)v = arg; return arg != 0; }
 
+static uint32_t crc_table(uint32_t i) { for (int k = 0; k < 8; k++) { i = (i & 1) ? 0xEDB88320u ^ (i >> 1) : i >> 1; } return i; }
+static uint32_t crc32(uint32_t crc, const void *b, size_t n) {
+	const uint8_t *p = b;
+	static uint32_t t[256];
+	if (t[1] == 0) { for (uint32_t i = 0; i < 256; i++) { t[i] = crc_table(i); } }
+	for (crc = ~crc; n > 0; n--) { crc = t[(crc ^ *p++) & 0xff] ^ (crc >> 8); }
+	return ~crc; }
+
 static uint32_t mf_rd(volatile uint8_t *b, uint32_t off);
 static void mf_wr(volatile uint8_t *b, uint32_t off, uint32_t v);
 static uint64_t mf_hvc(uint64_t f, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4);
@@ -83,15 +111,16 @@ static void mf_msleep(uint32_t ms);
 
 MODEL = r'''
 static uint32_t pmu[0x1000], top[0x2000], cmu[0x2000], codec[0x4000], mmu0[0x2400], mmu1[0x2400];
-static uint64_t mem[0x200000 / 8];
+static uint64_t mem[0x1000000 / 8];
 static int domain_on, verified, allowed, started, inited, maps;
 static uint64_t slept;
 /* what goes wrong */
-static int no_power, bad_smc, bad_restore, bad_sig, no_ap, mute, no_init, bad_ip, stuck_mux;
-static char order[64], logs[8000];
+static int no_power, bad_smc, bad_restore, bad_sig, no_ap, mute, no_init, bad_ip, stuck_mux, bad_header, bad_picture, hang, busy, bad_close;
+static int opened, playing, frame, frames_total;
+static char order[128], logs[8000];
 
 void sweet_mali_log_str(const char *s) { assert(!strncmp(s, "mfc: S21MFC", 11)); strcat(logs, s); strcat(logs, "\n"); }
-static void step(char c) { size_t n = strlen(order); assert(n < 60); order[n] = c; order[n + 1] = 0; }
+static void step(char c) { size_t n = strlen(order); assert(n < 120); order[n] = c; order[n + 1] = 0; }
 vm_offset_t ml_io_map(vm_offset_t p, vm_size_t s) { maps++;
 	switch (p) {
 	case MF_PMU: assert(s <= sizeof(pmu)); return (vm_offset_t)pmu;
@@ -110,6 +139,77 @@ static uint32_t mf_rd(volatile uint8_t *b, uint32_t off)
 	uint32_t *r = (uint32_t *)(void *)(uintptr_t)b;
 	if (r == cmu || r == codec || r == mmu0 || r == mmu1) { assert(domain_on); }     /* the phone would hang here */
 	return r[off / 4];
+}
+static uint8_t *at(uint32_t a, uint32_t bytes) { assert(a >= 0xA0200000 && (uint64_t)a + bytes <= 0xA1000000); return (uint8_t *)mem + (a - 0xA0000000); }
+static void answer(uint32_t a);
+#define C(o) codec[(o) / 4]
+static void given(uint32_t from, uint32_t bytes)
+{
+	const struct mfc_selftest t = mfc_selftest_of((uint32_t)playing);
+	assert(C(MFC_R_D_STREAM_SIZE) == bytes && C(MFC_R_D_CPB_OFFSET) == 0 && C(MFC_R_INSTANCE_ID) == 3);
+	assert(!memcmp(at(C(MFC_R_D_CPB_ADDR), C(MFC_R_D_CPB_SIZE)), t.stream + from, bytes));
+}
+/* a picture whose CRC-32 is `want`: noise, its last four bytes solved for */
+static void picture(uint8_t *y, uint8_t *uv, uint32_t want)
+{
+	uint32_t c, x = ~want;
+	for (int i = 0; i < 176 * 144; i++) { y[i] = (uint8_t)rand(); }
+	for (int i = 0; i < 176 * 72; i++) { uv[i] = (uint8_t)rand(); }
+	c = ~crc32(crc32(0, y, 176 * 144), uv, 176 * 72 - 4);
+	for (int k = 0; k < 4; k++) {
+		uint32_t j = 0;
+		while (crc_table(j) >> 24 != x >> 24) { j++; }
+		x = ((x ^ crc_table(j)) << 8) | j;
+	}
+	x ^= c;
+	memcpy(uv + 176 * 72 - 4, &x, 4);
+}
+static void session(uint32_t cmd)
+{
+	assert(inited);
+	switch (cmd) {
+	case MFC_H2R_OPEN_INSTANCE:
+		assert(!opened);
+		playing = C(MFC_R_CODEC_TYPE) == 17;
+		assert(playing || C(MFC_R_CODEC_TYPE) == 0);
+		assert(C(MFC_R_CONTEXT_MEM_SIZE) == 0x200000);
+		for (uint32_t i = 0; i < 0x200000; i++) { assert(at(C(MFC_R_CONTEXT_MEM_ADDR), 0x200000)[i] == 0); }
+		opened = 1; frame = 0; C(MFC_R_RET_INSTANCE_ID) = 3; step('O'); answer(2); break;
+	case MFC_H2R_SEQ_HEADER:
+		given(0, mfc_selftest_header_bytes((uint32_t)playing)); step('H');
+		if (bad_header) { C(R_ERROR_CODE) = 0x21; answer(32); break; }
+		C(MFC_R_D_DISPLAY_WIDTH) = 176; C(MFC_R_D_DISPLAY_HEIGHT) = 144;
+		C(MFC_R_D_MIN_FIRST_PLANE) = 176 * 144 + 64; C(MFC_R_D_MIN_SECOND_PLANE) = 176 * 72 + 64;
+		C(MFC_R_D_MIN_NUM_DPB) = 2; C(MFC_R_D_MIN_NUM_MV) = 3; C(MFC_R_D_MIN_SCRATCH) = 300001;
+		answer(3); if (busy) { C(R_FW_STATUS) = 0; } break;
+	case MFC_H2R_INIT_BUFFERS:
+		assert(C(MFC_R_D_FIRST_STRIDE) == 176 && C(MFC_R_D_SECOND_STRIDE) == 176 && C(MFC_R_D_NUM_MV) == 3);
+		(void)at(C(MFC_R_D_SCRATCH_ADDR), C(MFC_R_D_SCRATCH_SIZE)); assert(C(MFC_R_D_SCRATCH_SIZE) >= 300001);
+		for (uint32_t i = 0; i < 3; i++) { (void)at(C(MFC_R_D_MV0 + 4 * i), C(MFC_R_D_MV_SIZE)); }
+		step('B'); answer(4); break;
+	case MFC_H2R_NAL_START: {
+		const struct mfc_selftest t = mfc_selftest_of((uint32_t)playing);
+		uint32_t slot = 0, y, uv;
+		assert(frame < 6);
+		given(t.units[frame], t.units[frame + 1] - t.units[frame]);
+		while (C(MFC_R_D_DYNAMIC_LOWER) != 1u << slot) { slot++; assert(slot < 32); }
+		y = C(MFC_R_D_FIRST_DPB0 + 4 * slot); uv = C(MFC_R_D_SECOND_DPB0 + 4 * slot);
+		assert(y >= 0xA0C00000 && uv >= y + C(MFC_R_D_FIRST_SIZE));
+		(void)at(uv, C(MFC_R_D_SECOND_SIZE));
+		step('F'); frames_total++;
+		if (hang && frame == 2) { C(R_FW_STATUS) = 0; break; }
+		picture(at(y, 176 * 144), at(uv, 176 * 72), t.crc[frame]);
+		if (bad_picture && frame == 4) { at(y, 1000)[999] ^= 1; }
+		C(MFC_R_D_DECODED_STATUS) = 1; C(MFC_R_D_DECODED_FIRST) = y; C(MFC_R_D_DISPLAY_STATUS) = 1;
+		C(MFC_R_D_DISPLAY_FIRST) = y; C(MFC_R_D_DISPLAY_SECOND) = uv; C(MFC_R_D_RET_TAG_TOP) = C(MFC_R_D_PICTURE_TAG);
+		C(MFC_R_D_USED_LOWER) = 1u << slot;
+		frame++; answer(13); break; }
+	case MFC_H2R_CLOSE_INSTANCE:
+		assert(opened && C(MFC_R_INSTANCE_ID) == 3);
+		step('C'); if (bad_close) { answer(32); break; }
+		opened = 0; answer(6); break;
+	default: abort();
+	}
 }
 static void answer(uint32_t a) { codec[R_R2H_CMD / 4] = a; codec[R_R2H_INT / 4] = 1; codec[R_FW_STATUS / 4] = 1; }
 static void mf_wr(volatile uint8_t *b, uint32_t off, uint32_t v)
@@ -132,6 +232,11 @@ static void mf_wr(volatile uint8_t *b, uint32_t off, uint32_t v)
 			if (!mute) { answer(12); }
 		} else if (off == R_RISC_ON) {
 			step('x'); started = 0;
+		} else if (off == R_H2R_CMD && v != 0) {
+			assert(codec[R_FW_STATUS / 4] & 1);     /* no command to a firmware that takes none */
+		} else if (off == R_H2R_INT && v == 1 && codec[R_H2R_CMD / 4] != 1) {
+			codec[R_ERROR_CODE / 4] = 0;
+			session(codec[R_H2R_CMD / 4]);
 		} else if (off == R_H2R_INT && v == 1) {
 			assert(started && codec[R_H2R_CMD / 4] == 1 && codec[R_CTX_ADDR / 4] == 0xA0100000 && codec[R_CTX_SIZE / 4] == 0x8000);
 			step('I');
@@ -146,8 +251,8 @@ static uint64_t mf_hvc(uint64_t f, uint64_t a1, uint64_t a2, uint64_t a3, uint64
 	switch (f) {
 	case 0xC6000110:
 		assert(a1 == 2 && a2 == 0xA0000000 && a3 == file_bytes && a4 == 0x100000);
-		for (uint32_t i = 0; i < 0x200000; i++) {
-			assert(((uint8_t *)mem)[i] == (i < file_bytes ? (uint8_t)(i * 7 + 1) : 0));
+		for (uint32_t i = 0; i < sizeof(mem); i++) {
+			assert(((uint8_t *)mem)[i] == (i >= 0x200000 ? 0x5a : i < file_bytes ? (uint8_t)(i * 7 + 1) : 0));
 		}
 		step('V'); verified = !bad_sig; return bad_sig ? 0x5 : 0;
 	case 0xC6000102: assert(a1 == 2 && domain_on); step('A'); allowed = !no_ap; return no_ap ? 0x9 : 0;
@@ -169,14 +274,14 @@ static void run(const char *name, uint32_t steps, int on, uint32_t file, const c
 	memset(mmu0, 0, sizeof(mmu0)); memset(mmu1, 0, sizeof(mmu1));
 	mmu0[0] = 2; mmu1[0] = 3; codec[0xF800 / 4] = 5;
 	domain_on = on; pmu[PMU_MFC0_STATUS / 4] = (uint32_t)on;
-	verified = allowed = started = inited = maps = 0; slept = 0;
+	verified = allowed = started = inited = maps = opened = frames_total = 0; slept = 0;
 	order[0] = logs[0] = 0; file_bytes = file; arg = steps; mf_steps = 0;
 	s21_mfc_start();
 	if (strcmp(order, want) || !strstr(logs, say)) { printf("%s: order %s, wanted %s; no \"%s\" in\n%s", name, order, want, say, logs); exit(1); }
-	assert(slept < 40000);
+	assert(slept < 45000);
 	assert(inited || !started);                     /* never a processor left running that did not answer */
 	if (inited && !bad_ip) { assert(codec[0xF800 / 4] == 0); }
-	no_power = bad_smc = bad_restore = bad_sig = no_ap = mute = no_init = bad_ip = stuck_mux = 0;
+	no_power = bad_smc = bad_restore = bad_sig = no_ap = mute = no_init = bad_ip = stuck_mux = bad_header = bad_picture = hang = busy = bad_close = 0;
 	printf("ok %s\n", name);
 }
 
@@ -201,15 +306,27 @@ int main(void)
 	mute = 1; run("firmware silent", 3, 1, 700000, "VARx", "does not start");
 	no_init = 1; run("SYS_INIT refused", 3, 1, 700000, "VARIx", "SYS_INIT (answer 20 error 7)");
 	bad_ip = 1; run("another codec", 3, 1, 700000, "VARI", "not the 1500010c expected"); assert(strstr(logs, "stopped"));
+#define VIDEO "OHBFFFFFFC"
+	run("two videos", 4, 0, 700000, "VPTSARI" VIDEO VIDEO, "HEVC PASS: 6 of 6");
+	assert(strstr(logs, "H.264 PASS: 6 of 6") && strstr(logs, "every step asked for passed") && started && !strstr(logs, "WRONG"));
+	bad_picture = 1; run("a wrong picture", 4, 1, 700000, "VARI" VIDEO VIDEO, "H.264 FAIL: 5 of 6"); assert(strstr(logs, "WRONG") && strstr(logs, "stopped;"));
+	bad_header = 1; run("header refused", 4, 1, 700000, "VARIOHCOHC", "H.264 stopped at SEQ_HEADER"); assert(!strstr(logs, "PASS: 6"));
+	hang = 1; run("a frame never comes", 4, 1, 700000, "VARIOHBFFFx", "4 FAIL: the firmware is not understood any more"); assert(!started);
+	busy = 1; run("takes no command", 4, 1, 700000, "VARIOHx", "H.264 stopped at INIT_BUFFERS"); assert(!started);
+	bad_close = 1; run("close refused", 4, 1, 700000, "VARI" VIDEO "x", "H.264 FAIL: 6 of 6"); assert(!started);
+	no_ap = 1; run("step 4 without step 3", 4, 1, 700000, "VA", "stopped"); assert(frames_total == 0);
 	return 0;
 }
 '''
 
 with tempfile.TemporaryDirectory() as d:
     c = os.path.join(d, 't.c')
+    for name, text in HEADERS.items():
+        with open(os.path.join(d, name), 'w') as f:
+            f.write(text)
     with open(c, 'w') as f:
         f.write(HEAD + src + MODEL)
-    subprocess.run([CC, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-g', '-fsanitize=address,undefined',
+    subprocess.run([CC, '-std=gnu11', '-Wall', '-Wextra', '-Werror', '-Wno-unused-function', '-Wno-unknown-pragmas', '-g', '-fsanitize=address,undefined',
                     '-o', os.path.join(d, 't'), c], check=True)
     subprocess.run([os.path.join(d, 't')], check=True)
 print('mfc: all passed')

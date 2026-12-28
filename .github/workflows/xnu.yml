@@ -167,7 +167,7 @@ jobs:
         run: |
           if [ ! -f xnu/patches/0260-s21-mfc.sh ]; then exit 0; fi
           grep -q 's21_mfc_start();' dxb/xnu/bsd/dev/sweet_s21keys.c
-          LC_ALL=C grep -aqF 'S21MFC 3 PASS' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
+          LC_ALL=C grep -aqF 'S21MFC 4 %s stopped at' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
 
       - name: Verify Kit 77 extended GPU pool
         if: github.ref_name == 'codex/ci-kit77' || github.ref_name == 'codex/ci-kit84' || github.ref_name == 'codex/ci-kit85'
