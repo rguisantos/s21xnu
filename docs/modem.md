@@ -1,6 +1,6 @@
 # Modem do S21 Ultra: etapa 1, só leitura
 
-**Nada disto rodou no aparelho.** O estudo, os endereços e o plano completo estão em `docs/modem-s5123-p3s.md` do repositório
+**Rodou no aparelho em 27/12/2026 (log 135) e passou.** O estudo, os endereços e o plano completo estão em `docs/modem-s5123-p3s.md` do repositório
 S21-baremetal. Este kernel traz só a etapa 1 (`0280`, `0281`), desligada: sem `s21cp=1` nada é lido.
 
 ## O que faz

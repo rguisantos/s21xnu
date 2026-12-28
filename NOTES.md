@@ -1,6 +1,6 @@
 # iOS 16 on sweet (Redmi Note 10 Pro, SM7150) & Galaxy S21 Ultra (p3s, Exynos 2100) - working notes
 
-## Modem, stage 1 (2026-12-27, branch claude/kit-modem on top of claude/kit126 ea78be6, NOT run on the phone)
+## Modem, stage 1 (2026-12-27, branch claude/kit-modem on top of claude/kit126 ea78be6, stage 1 RAN on the phone, log 135)
 - `0280` (`bsd/dev/sweet_modem.c`) and `0281` (`sweet_ufs_radio_read()`, log prefix `cp:` kept), `S21CP1`, off by default, `s21cp=1` turns it on.
   Reads only: SoC revision, the modem's PMU bits, the `radio` partition's index and CRC-32s, the ECT's MIF/CP_CPU/CP levels. No register store, no SMC,
   no disk write, no CP memory. Steps for the phone and the expected lines: `docs/modem.md`. Study and later stages: S21-baremetal `docs/modem-s5123-p3s.md`.
@@ -11,7 +11,10 @@
 - Package `modem-1.zip` (project files, `kits/modem/`, SHA256 8e90801fee79709edc1b2ed2d19c1b883c5a4e23a5bfa9e2b1a9a894b4b1a6b6): kit 126's BOOT with this
   kernel and `s21cp=1`, image 33737c7f45695963735cfee1a6b980cfcae592fa219122e4c605b85eedb562b4, plus kit 126 to go back. Owner's yes to this kit on
   2026-12-27 (log 133 peaked at 86 C). It has no camera and no Bluetooth name fix (kit 127). Not run on the phone.
-- Next: the owner's log with the `cp:` lines, after the camera test. Stage 2 (power) needs the owner's yes and backups of efs, sec_efs, cpefs and radio.
+- **Log 135 (modem-1, 2026-12-27, private s21-kits; SHA256 9f32f4fb34bf474e…): stage 1 passed, every line there.** Chip 00111b09 = EVT1.1; modem off (conf 0,
+  status 0, out 00800003, in 0000000c, sysout 80400000, vgpio cde10000); radio 17920 blocks, CRC ok for BOOT, MAIN, VSS and INFO; clocks MIF 13, CP_CPU 9
+  and CP 3 levels, the same as unboundsrv's. No panic, no thermal reset; bluetoothd's crashes are kit 126's.
+- Next: stage 2 (power on, read, power off), only with the owner's yes and after the backups. Stage 2 (power) needs the owner's yes and backups of efs, sec_efs, cpefs and radio.
 
 ## Kit 125 (2026-12-26, branch claude/kit125 on top of claude/kit124 95c53b4, NOT run on the phone)
 Two kernel pieces whose facts come from the Linux ports of the same SM-G998B. Only facts were taken from the GPL trees (registers, order,
