@@ -5,7 +5,7 @@ Estado em 28/12/2026, ramo `claude/video-mfc-2`:
 | Etapa | O que faz | Estado |
 | --- | --- | --- |
 | 1 e 2 | olhar e ligar o bloco | **passou no aparelho** (log 138, `video-chip-1.zip`, teste 1) |
-| 3 e 4 | firmware e dois vídeos curtos | o teste 2 parou sem o firmware (logs 139 e 143) e, com ele, o log perdeu o resultado (log 145); precisa ser repetido; ainda não se sabe se o chip decodifica |
+| 3 e 4 | firmware e dois vídeos curtos | **passou no aparelho** (log 146, `video-teste2b.zip`): H.264 e HEVC, 6 de 6 quadros iguais à referência |
 | 5 | o iOS usa o decodificador | escrita e testada só no computador; nada dela rodou no aparelho |
 
 Sem `s21mfc=` na linha de boot o kernel não toca no bloco, e o `mediaserverd` não recebe biblioteca nenhuma.
@@ -53,6 +53,26 @@ o que veio depois. Não dá para dizer se a raiz recebeu o firmware nem se o chi
 
 - Repetir com o mesmo kit, voltando 1 minuto depois da tela de bloqueio (nos logs 139 e 143 as linhas ainda estavam no anel).
 - O `0266` dá 12 KiB próprios às linhas `mfc:` e `drop:`, repetidas no fim do log. Entra no kernel do teste 3.
+
+## Log 146: o chip decodificou H.264 e HEVC
+
+O mesmo `video-teste2b.zip`, com volta aos 111 s. Pela primeira vez o firmware chegou à raiz:
+
+```
+mfc: S21MFC 3 firmware 1048576 bytes at a0000000: signature check 0 (good)
+mfc: S21MFC 3 PASS: the firmware runs, date 24-02-20 (45240220), codec version 1500010c
+mfc: S21MFC 4 H.264: 176x144 shown 176x144, stride 176, planes 28160 + 15616, 3 pictures held at least, 10496 + 1 x 8064 bytes of its own
+mfc: S21MFC 4 H.264 PASS: 6 of 6 frames right
+mfc: S21MFC 4 HEVC: 176x144 shown 176x144, stride 176, planes 25600 + 15616, 4 pictures held at least, 30976 + 4 x 2816 bytes of its own
+mfc: S21MFC 4 HEVC PASS: 6 of 6 frames right
+mfc: S21MFC end: every step asked for passed
+```
+
+- O CRC de cada um dos 12 quadros é o da referência. Não houve erro, travamento nem reinício. Bateria a 45,2 °C, pico de 90 °C no processador.
+- Fica provado neste aparelho: a assinatura pelo hipervisor, a memória em `0xA0000000`, o acesso com os SysMMUs desligados (endereço físico) e os registradores
+  herdados do driver do Scion. O `s21mfcwin=1` não foi preciso.
+- Não fica provado: resoluções maiores que 176x144, fluxos longos, velocidade e o uso pelo iOS (etapa 5).
+- Nos logs 139 e 143 a causa era a falta do firmware no pacote, não a cópia do kernel: o mesmo kernel o achou quando o script o gravou.
 
 ## YouTube parado no Safari: é a falta de saída de áudio, não o decodificador
 
@@ -126,7 +146,7 @@ O kernel (`0260`) faz as etapas 1 a 4 e só então abre `/dev/s21-mfc`. Um codec
   limpo antes de cada leitura.
 - A assinatura do firmware agora é conferida depois de o bloco ligar, como a Samsung pede.
 - `s21mfcwin=1` pede ao hipervisor que abra a memória da sessão ao bloco. É para o caso de o firmware rodar e o teste de decodificação ficar sem
-  resposta; sem ele, o pedido não é feito.
+  resposta; sem ele, o pedido não é feito. O log 146 mostrou que não é preciso neste aparelho.
 
 No log: `S21MFC 5 /dev/s21-mfc ready: H.264 HEVC`, `S21MFC mediaserverd: decoders registered for avc1 (0) and hvc1 (0)` e, a cada vídeo,
 `S21MFC 5 session N ...`, com quadros entregues, erros e tempo por quadro.
@@ -135,8 +155,9 @@ No log: `S21MFC 5 /dev/s21-mfc ready: H.264 HEVC`, `S21MFC mediaserverd: decoder
 
 1. `.github/workflows/xnu.yml` compila o kernel e `s21mfc.yml` compila e testa a biblioteca no macOS.
 2. `.github/workflows/mfc2-files.yml` junta os dois em um arquivo pequeno, `mfc2-files`.
-3. `python3 tools/pack_video2.py kit127.zip mfc2-files.zip S21-baremetal video-chip-2.zip` põe o kernel na BOOT do kit 127 e confere tudo de novo.
-   `tools/test_pack_video2.py` testa o empacotador.
+3. `python3 tools/pack_video2.py kit127.zip mfc2-files.zip S21-baremetal video-teste3.zip` põe o kernel na BOOT do kit 127 e confere tudo de novo.
+   `tools/test_pack_video2.py` testa o empacotador e o `teste3.sh` com um celular de mentira. O `teste3.sh` é o `teste2.sh` que já rodou no aparelho, com a
+   biblioteca. Não há `kit.json`, para o app não instalar a BOOT sem o firmware e a biblioteca.
 
 Compilados em 28/12/2026: kernel na run 52225438283 (SHA-256 `64f5323df951ba13254f7a7de172e8108330f91c58fe75e0504fbc31ca8ea18b`), biblioteca na run
 52228021619 (`d154ba87d483665ea8046b20f715fbcff0691db25835d3467672c9ca6068aa91`, passou no teste no macOS), os dois juntos na run 52230786838. O kit ainda não
@@ -145,7 +166,7 @@ foi montado.
 ## Riscos do teste
 
 - Ler um registrador de um bloco sem relógio trava o aparelho e causa reinício. Por isso a etapa 2 confirma a energia antes.
-- Que `0xA0000000` está livre vem do mapa de memória do Android e do Wi-Fi, que usa `0x92400000` do mesmo modo. Não foi testado.
+- Que `0xA0000000` está livre vem do mapa de memória do Android e do Wi-Fi, que usa `0x92400000` do mesmo modo. Funcionou no log 146, com vídeos pequenos.
 - O hipervisor pode deixar o firmware rodar e mesmo assim barrar o acesso do bloco à memória da sessão. Nesse caso a etapa 4 para sem
   resposta, desliga o processador do bloco e registra.
 - Se o domínio estava desligado, o hipervisor pode recusar devolver a proteção que nunca foi guardada. O driver para e registra.
@@ -155,12 +176,10 @@ foi montado.
 
 ## O que falta
 
-1. No aparelho: `s21mfc=4`, que passa também pela etapa 3 (o `s21mfc=2` já passou). Kernel compilado na run 52202170988 (SHA-256
-   `b264bb40d7b6bad7da040417a3fd010bc81efc24dddd5fcdda100e1b6b81aed1`); o kit `video-chip-1.zip` traz as duas BOOTs e a ferramenta do firmware.
-2. Antes do `4`, levar o firmware à raiz do iOS. Ele é da Samsung e não vai para o git: sai do próprio Android do aparelho
-   (`/vendor/firmware/mfc_fw.bin`). A ferramenta é `lab/s21xnu-p3s/video/mfc_drop_add.py` do S21-baremetal (ramo `claude/kit-video`).
-3. No aparelho, só depois do teste 2: a etapa 5, com o kit que `tools/pack_video2.py` monta.
-4. Entregar os quadros direto em superfícies do iOS, sem cópia, e ligar a interrupção no lugar da espera.
+1. No aparelho: a etapa 5 (`s21mfc=5`), com o `video-teste3.zip` que `tools/pack_video2.py` monta. O firmware é da Samsung e não vai para o git: o script o
+   tira do próprio Android (`/vendor/firmware/mfc_fw.bin`).
+2. Medir vídeos maiores (720p e 1080p), a velocidade e o calor, e comparar com o decodificador por software.
+3. Entregar os quadros direto em superfícies do iOS, sem cópia, e ligar a interrupção no lugar da espera.
 
 ### Para a etapa do VideoToolbox (informação de outro estudo, não conferida aqui)
 

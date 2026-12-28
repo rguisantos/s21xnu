@@ -3,7 +3,6 @@
 
 Checks the package the owner would get, and that a wrong kernel, a wrong BOOT or a changed library is refused."""
 import gzip
-import json
 import os
 import struct
 import sys
@@ -13,6 +12,7 @@ import zipfile
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import pack_video2 as p  # noqa: E402
 import swap_kernel as sk  # noqa: E402
+from test_pack_video_t2 import exercise  # noqa: E402
 
 
 def refused(what, *a):
@@ -61,20 +61,19 @@ def main():
         p.pack(kit127, files('good.zip', new), baremetal, out)
         with zipfile.ZipFile(out) as z:
             names = {n.split('/', 1)[1] for n in z.namelist()}
-            assert names == {'kit.json', 'LEIA-ME.txt', 'SHA256SUMS', 'firmware.sh', p.LIB, p.BACK, 'video5-boot.img.gz', 'video4w-boot.img.gz'} \
-                | {'ferramentas/' + t for t in p.TOOLS}, names
+            assert names == {'LEIA-ME.txt', 'SHA256SUMS', 'teste3.sh', p.LIB, p.IMAGE} | {'ferramentas/' + t for t in p.TOOLS}, names
             assert not any('mfc_fw' in n for n in names)        # Samsung's file is taken from the phone, never packed
-            for line in z.read('video-chip-2/SHA256SUMS').decode().splitlines():
+            for line in z.read('video-teste3/SHA256SUMS').decode().splitlines():
                 h, n = line.split('  ')
-                assert sk.sha(z.read('video-chip-2/' + n)) == h, n
-            for e, (image, args, _, _) in zip(json.loads(z.read('video-chip-2/kit.json'))['kits'], p.TESTS):
-                b = gzip.decompress(z.read('video-chip-2/' + image))
-                assert e['imagem'] == image and e['sha256'] == sk.sha(b) and p.extra(b) == args
-                assert all(m in sk.split(b)[3] for m in p.MARKS)
+                assert sk.sha(z.read('video-teste3/' + n)) == h, n
+            b = gzip.decompress(z.read('video-teste3/' + p.IMAGE))
+            assert p.extra(b) == p.ARGS and all(m in sk.split(b)[3] for m in p.MARKS)
+            assert ('QUER=%s\n' % sk.sha(b)).encode() in z.read('video-teste3/teste3.sh')
             z.extractall(os.path.join(d, 'x'))
         print('ok  the package holds what its papers say')
-        assert os.system('cd %s/x/video-chip-2 && sha256sum -c SHA256SUMS >/dev/null && bash -n firmware.sh' % d) == 0
+        assert os.system('cd %s/x/video-teste3 && sha256sum -c SHA256SUMS >/dev/null && bash -n teste3.sh' % d) == 0
         print('ok  its sums and script check in a shell')
+        exercise(out, 'video-teste3', 'teste3', d)
         no = os.path.join(d, 'no.zip')
         refused('a kernel without step 5', kit127, files('old.zip', before), baremetal, no)
         refused('a library that changed', kit127, files('lib.zip', new, b'other', '%s  %s\n%s  %s\n' % (sk.sha(new), p.KERNEL, sk.sha(b'library'), p.LIB)),
