@@ -153,4 +153,10 @@ para o kit 126. Kernel do run 52198864374 (622a4eb), SHA-256 `2b3ad2f5310e0c5c83
 ## Kit de teste 2
 `camera-2.zip`, nos arquivos do projeto e não publicado: `s21cam=3` e a volta para o kit 126. Kernel do run 52217348422 (22a0cd8), SHA-256
 `f98921024d0ae263b7216e751ca1a946e9b8178e592115c24d5e664f45c2d914`; BOOT `51a15ed6babc44bcb0529e459c6e4826f6003a69ba7640ba224c77a8ecf59110`.
-Ainda não rodou no aparelho.
+Rodou em 2026-12-28: log 137, acima.
+
+## Kit de teste 3 (em montagem, ramo claude/camera-3)
+Kernel do run 52221354103 (cba3826), que passou. O kit se monta com `tools/camera/make_kit.py`: tira a BOOT do kit 126 do `camera-2.zip`, põe o
+kernel e `s21cam=3`, escreve o guia e relê tudo como o app S21 Kits. `tools/test_camera_kit.py CAMERA-N.zip` confere o montador com um kernel
+inventado (passou). O fluxo `camera-kernel` separa só o kernel daquele run em um arquivo de cerca de 6 MB, e o SHA-256 dele aparece no aviso do run.
+Cada boot repete o teste. Este é o primeiro kit que deve chegar aos sensores e, se eles gerarem quadros, ao receptor: o risco de reinício é maior que no 2.

@@ -1,0 +1,50 @@
+name: camera-kernel
+
+# Only the kernel of a finished xnu run on claude/camera, small enough (about 6 MB) for the owner to hand over by phone; the
+# run's own artifact is 60 MB. The BOOT image is made elsewhere (tools/camera/make_kit.py), from an image in no repository.
+on:
+  push:
+    branches: [claude/camera-3]
+    paths:
+      - .github/workflows/camera-kernel.yml
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  KERNEL_RUN: '52221354103'
+  KERNEL_COMMIT: cba38264f348501077e9d624da00ce8c337b2d10
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: The run is the one of that commit, and it passed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$KERNEL_RUN" --jq '.head_sha + " " + .conclusion')" = "$KERNEL_COMMIT success"
+      - uses: actions/download-artifact@v4
+        with:
+          name: xnu-kernel
+          path: kernel
+          run-id: ${{ env.KERNEL_RUN }}
+          github-token: ${{ github.token }}
+      - name: Test and pack
+        run: |
+          K=kernel/kernel.development.sweet
+          (cd kernel && grep ' [ *]\{0,1\}\(\./\)\{0,1\}kernel\.development\.sweet$' SHA256SUMS | sha256sum -c)
+          python3 tools/test_camera.py
+          python3 tools/test_swap_kernel.py "$K"
+          for m in S21CAM1 S21CAM2 S21CAM3 S21TURN S21BT126 S21HOT126 sweet-boot-args; do LC_ALL=C grep -aqF "$m" "$K"; done
+          mkdir out
+          gzip -9nc "$K" > out/camera3-kernel.gz
+          echo "::notice title=camera3-kernel::kernel $(sha256sum < "$K" | cut -d' ' -f1) gz $(sha256sum < out/camera3-kernel.gz | cut -d' ' -f1) $(stat -c %s out/camera3-kernel.gz) bytes"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: camera3-kernel
+          path: out/camera3-kernel.gz
+          retention-days: 30

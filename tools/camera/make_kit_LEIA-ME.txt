@@ -1,0 +1,44 @@
+Câmera do S21 Ultra: teste @TESTE@ (duas teleobjetivas, sem imagem)
+
+ESTE KIT AINDA NÃO RODOU NO APARELHO. É o kit 126 com o driver da câmera e o
+argumento s21cam=3. O app Câmera continua escondido.
+
+O QUE MUDOU
+  No teste 2 (log 137) a alimentação das câmeras ligou, mas o driver exigia a
+  resposta exata do regulador e desligou tudo antes dos sensores. Agora ele
+  ignora os dois bits que o próprio regulador acende. Também aceita pinos em
+  modo de interrupção, usa o resistor interno se o barramento do sensor não
+  subir sozinho, e aceita qualquer receptor de versão 5.
+
+O QUE ELE FAZ
+  Uns 20 segundos depois de o kernel ligar, liga uma teleobjetiva de cada vez,
+  lê o modelo, carrega as tabelas e conta os quadros por 0,6 s. Se um sensor
+  gerar quadros, repete com o receptor de imagem do chip e desliga tudo.
+
+TESTE
+  1. Aparelho frio, bateria acima de 30% e sem cabo USB.
+  2. No app S21 Kits: Escolher kit (.zip), este arquivo, "Câmera, teste @TESTE@".
+  3. No iOS, não use a lanterna. Espere 2 minutos.
+  4. Volte pela Fox (Volume + e Volume - por 3 segundos) e mande o log.
+
+O QUE PROCURAR NO LOG (linhas "cam:")
+  camera supply on           a alimentação ligou
+  model 30a1 ... = S5K3J1    o sensor respondeu
+  ... = streaming            o sensor está gerando quadros
+  ... = receiving            o chip está recebendo esses quadros
+  NOT restored               um regulador não voltou ao normal: reinicie
+
+SE TRAVAR OU REINICIAR SOZINHO
+  O risco é maior que no teste 2, que parou antes dos sensores. O receptor pode
+  ser recusado pela proteção do chip, e aí o kernel cai. Segure Volume para
+  baixo e o botão de ligar até reiniciar, entre na Fox, volte e mande o log. O
+  teste se repete a cada vez que o iOS liga, até você instalar outro kit.
+
+VOLTAR (na Fox)
+  mount /cache
+  sh /cache/s21xnu/s21-log.sh volta
+Depois instale o "Kit 126 (voltar)", que está neste mesmo arquivo.
+
+Não repasse este kit: o kernel leva tabelas da Samsung sob GPL-2.0, e a licença
+não combina com a do kernel da Apple. Origem e crédito: LICENSES/README.md em
+github.com/rguisantos/s21xnu, ramo claude/camera. Run @RUN@.

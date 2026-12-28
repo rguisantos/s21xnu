@@ -11,6 +11,9 @@
   internal pull-up is used when the sensor bus does not rise. CI run 52217348422 (22a0cd8, `macos-15-intel`) passed, kernel SHA-256
   `f98921024d0ae263b7216e751ca1a946e9b8178e592115c24d5e664f45c2d914`, BOOT
   `51a15ed6babc44bcb0529e459c6e4826f6003a69ba7640ba224c77a8ecf59110`; read back with the app's `Kit.java`. In the project files, not in a repository.
+- **Third package (`s21cam=3`), branch claude/camera-3, NOT built yet:** CI run 52221354103 (cba3826) passed. `tools/camera/make_kit.py` builds the
+  package from `camera-2.zip` and that kernel; tested with a made-up kernel only. The session that wrote it could not download the run's artifact
+  (its storage host is blocked there), so the `camera-kernel` workflow packs the kernel alone for the owner to hand over.
 - The Camera app is in the root (`S21APPS117`) but hidden: iOS wants `/arm-io/isp` with `camera-rear`/`camera-front` in the ADT (ios-redfin's
   `mkadt.py --camera`). Left for the step that delivers frames.
 - `0270` (`bsd/dev/sweet_camera.c`, `S21CAM1`), off by default, `s21cam=1` turns it on: 20 s after boot (`s21camwait=`) it dumps the camera PMIC
