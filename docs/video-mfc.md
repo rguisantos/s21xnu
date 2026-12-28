@@ -6,8 +6,8 @@ decodificado pelo chip ainda.** Sem `s21mfc=` na linha de boot o kernel não toc
 ## O que foi descoberto
 
 - O chip tem dois núcleos MFC, versão `1500010c` e `1500010d`. Usamos só o primeiro.
-- O driver do Scion para o Galaxy S9 (Exynos 9810, MFC v10) usa 50 registradores na sessão de decodificação. Comparados por
-  nome com o cabeçalho da Samsung para o Exynos 2100, os 50 têm o mesmo endereço, e as opções de início batem. É um bom
+- O driver do Scion para o Galaxy S9 (Exynos 9810, MFC v10) usa 56 registradores na sessão de decodificação. Comparados por
+  nome com o cabeçalho da Samsung para o Exynos 2100, os 56 têm o mesmo endereço, e as opções de início batem. É um bom
   sinal, não uma prova: o firmware é outro.
 - O Scion tem duas partes para o lado do iOS: a do 16.5 (`userland/src/mfc_decoder.c`, que registra decodificadores no
   VideoToolbox dentro do `mediaserverd`) e a do 27. A do 16.5 é a que interessa ao nosso 16.7.16. Segundo a documentação deles, a etapa

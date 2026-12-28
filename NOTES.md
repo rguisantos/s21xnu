@@ -4,7 +4,7 @@
 Hardware video decoding, first steps. Full write-up, in Portuguese: `docs/video-mfc.md`. Nothing decodes yet.
 - `0260` (`bsd/dev/s21_mfc.c`) and `0261` (its start), off unless `s21mfc=N`: 1 looks, 2 powers core 0 and reads it, 3 has the hypervisor check
   `/usr/bin/mfc_fw.bin`, starts the codec's processor and sends SYS_INIT. Log lines `mfc: S21MFC`.
-- Facts from Samsung's GPL kernel (o1s, same SoC; no code taken). All 50 register offsets that Scion's S9 decode session uses are the same in the
+- Facts from Samsung's GPL kernel (o1s, same SoC; no code taken). All 56 register offsets that Scion's S9 decode session uses are the same in the
   Exynos 2100's header (compared by script). New against the S9: the firmware's signature is checked by HVC 0xC6000110, subsystem 2 (MFC0).
 - Guesses, for the log to settle: 0xA0000000 is free (Android's /proc/iomem, not tried); the SysMMUs left off pass physical addresses; the
   hypervisor accepts a restore of S2MPU state that nobody saved, should the domain be off at boot.
