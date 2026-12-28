@@ -107,6 +107,10 @@ No log: `S21MFC 5 /dev/s21-mfc ready: H.264 HEVC`, `S21MFC mediaserverd: decoder
 3. `python3 tools/pack_video2.py kit127.zip mfc2-files.zip S21-baremetal video-chip-2.zip` põe o kernel na BOOT do kit 127 e confere tudo de novo.
    `tools/test_pack_video2.py` testa o empacotador.
 
+Compilados em 28/12/2026: kernel na run 52225438283 (SHA-256 `64f5323df951ba13254f7a7de172e8108330f91c58fe75e0504fbc31ca8ea18b`), biblioteca na run
+52228021619 (`d154ba87d483665ea8046b20f715fbcff0691db25835d3467672c9ca6068aa91`, passou no teste no macOS), os dois juntos na run 52230786838. O kit ainda não
+foi montado.
+
 ## Riscos do teste
 
 - Ler um registrador de um bloco sem relógio trava o aparelho e causa reinício. Por isso a etapa 2 confirma a energia antes.
