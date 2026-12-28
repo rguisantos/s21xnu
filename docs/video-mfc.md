@@ -1,0 +1,64 @@
+# Vídeo pelo decodificador do chip (MFC do Exynos 2100)
+
+Estado em 28/12/2026: primeira etapa escrita e testada só no computador. **Nada rodou no aparelho e nenhum vídeo é
+decodificado pelo chip ainda.** Sem `s21mfc=` na linha de boot o kernel não toca no bloco.
+
+## O que foi descoberto
+
+- O chip tem dois núcleos MFC, versão `1500010c` e `1500010d`. Usamos só o primeiro.
+- O driver do Scion para o Galaxy S9 (Exynos 9810, MFC v10) usa 50 registradores na sessão de decodificação. Comparados por
+  nome com o cabeçalho da Samsung para o Exynos 2100, os 50 têm o mesmo endereço, e as opções de início batem. É um bom
+  sinal, não uma prova: o firmware é outro.
+- O Scion tem duas partes para o lado do iOS: a do 16.5 (`userland/src/mfc_decoder.c`, que registra decodificadores no
+  VideoToolbox dentro do `mediaserverd`) e a do 27. A do 16.5 é a que interessa ao nosso 16.7.16. Segundo a documentação deles, a etapa
+  final da linha 16.5 não tem registro de teste em aparelho; a do iOS 27 rodou H.264 e HEVC até 1080p no S9.
+- Codecs que o iOS entregaria ao chip: H.264 e HEVC. VP9 e AV1 não passam por esse caminho no Safari. Vídeo protegido (DRM) fica
+  de fora.
+
+## O que muda do S9 para o S21 Ultra
+
+| Assunto | S9 | S21 Ultra |
+| --- | --- | --- |
+| Registradores do MFC | `0x178D0000` | `0x186D0000`, interrupção SPI 428 |
+| Energia | PMU `0x14064068` | PMU `0x15860000` + `0x2780`, estado em `+0x2784` |
+| Relógio | CMU_MFC `0x17800000` | CMU_MFC0 `0x18600000`; origem em CMU_TOP `0x1A330000` (`0x10B8`, `0x18B0`, `0x20BC`) |
+| SysMMU | `0x17880000`, `0x178A0000` | v8, `0x18670000`, `0x186A0000` |
+| Firmware | carregado sem conferência | assinatura conferida pelo hipervisor: HVC `0xC6000110`, depois `0xC6000102`, subsistema 2 |
+| Religar a energia | SMC `0x82000410` (`0x17810204`) | SMC `0x82000410` (`0x18610204`) e HVC `0xC6000108` |
+| Memória | 128 MB reservados pelo carregador | `0xA0000000`, RAM que o Android usa e o XNU não |
+
+Fontes: kernel GPL da Samsung em `GoRhanHee/android_kernel_samsung_exynos2100_o1s` (5fdc9b765eb3, é o do S21, mesmo chip) e
+`Scion-Project/scion-kernel`. Do kernel da Samsung só foram usados fatos (endereços, valores, ordem). Do Scion nenhum código entrou até aqui.
+
+## O que o kernel faz agora (`0260`, `0261`)
+
+`s21mfc=N` vai até a etapa N, 25 segundos depois de a raiz montar. Uma etapa que falha encerra tudo até o próximo boot, e o
+vídeo continua por software.
+
+1. **Olhar:** lê o estado da energia e do relógio. Não escreve nada.
+2. **Ligar o bloco:** energia, proteção de barramento, relógio; lê os registradores do MFC e dos SysMMUs.
+3. **Firmware:** lê `/usr/bin/mfc_fw.bin`, pede ao hipervisor que confira a assinatura, liga o processador do bloco e espera a resposta.
+   Sem o arquivo, a etapa 2 ainda roda e a 3 é dada como parada.
+
+No log, procure `mfc: S21MFC`. O resultado esperado da etapa 3 é `S21MFC 3 PASS: the firmware runs`, com a data do firmware.
+
+## Riscos do teste
+
+- Ler um registrador de um bloco sem relógio trava o aparelho e causa reinício. Por isso a etapa 2 confirma a energia antes.
+- Que `0xA0000000` está livre vem do mapa de memória do Android e do Wi-Fi, que usa `0x92400000` do mesmo modo. Não foi testado.
+- Se o domínio estava desligado, o hipervisor pode recusar devolver a proteção que nunca foi guardada. O driver para e registra.
+
+## O que falta
+
+1. Testar `s21mfc=2` e depois `s21mfc=3` no aparelho.
+2. Levar o firmware à raiz do iOS. Ele é da Samsung e não vai para o git: sai do próprio Android do aparelho
+   (`/vendor/firmware/mfc_fw.bin`), pelo mesmo pacote que já leva a Mesa. Falta a ferramenta que o acrescenta ao pacote.
+3. Decodificar um vídeo curto no boot e comparar cada quadro com o do ffmpeg.
+4. Criar o dispositivo para o `mediaserverd` e registrar o decodificador no VideoToolbox do iOS 16.
+5. Entregar os quadros direto em superfícies do iOS, sem cópia, e ligar a interrupção no lugar da espera.
+
+As etapas 3 a 5 ficam bem menores com o código do Scion (MIT-0 e APSL), que só entra com o sim do Romário.
+
+## Teste no computador
+
+`python3 tools/test_mfc.py` compila o código do kernel contra um chip simulado: 19 casos, com a ordem dos passos e cada falha.

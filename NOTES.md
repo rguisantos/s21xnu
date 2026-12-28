@@ -1,5 +1,17 @@
 # iOS 16 on sweet (Redmi Note 10 Pro, SM7150) & Galaxy S21 Ultra (p3s, Exynos 2100) - working notes
 
+## Video codec, MFC (2026-12-28, branch claude/kit-video on top of claude/kit126 6ed9b4e, NOT run on the phone)
+Hardware video decoding, first steps. Full write-up, in Portuguese: `docs/video-mfc.md`. Nothing decodes yet.
+- `0260` (`bsd/dev/s21_mfc.c`) and `0261` (its start), off unless `s21mfc=N`: 1 looks, 2 powers core 0 and reads it, 3 has the hypervisor check
+  `/usr/bin/mfc_fw.bin`, starts the codec's processor and sends SYS_INIT. Log lines `mfc: S21MFC`.
+- Facts from Samsung's GPL kernel (o1s, same SoC; no code taken). All 50 register offsets that Scion's S9 decode session uses are the same in the
+  Exynos 2100's header (compared by script). New against the S9: the firmware's signature is checked by HVC 0xC6000110, subsystem 2 (MFC0).
+- Guesses, for the log to settle: 0xA0000000 is free (Android's /proc/iomem, not tried); the SysMMUs left off pass physical addresses; the
+  hypervisor accepts a restore of S2MPU state that nobody saved, should the domain be off at boot.
+- `tools/test_mfc.py` passes (19 cases against a made-up chip). Kernel: run 52197717172, queued when this was written.
+- Next: `s21mfc=2`, then 3 on the phone. Pending: a tool that adds the phone's own `/vendor/firmware/mfc_fw.bin` to the drop package
+  (never in git), and the owner's yes to Scion's session and iOS 16.5 VideoToolbox code (MIT-0, APSL), asked on 2026-12-28.
+
 ## Kit 125 (2026-12-26, branch claude/kit125 on top of claude/kit124 95c53b4, NOT run on the phone)
 Two kernel pieces whose facts come from the Linux ports of the same SM-G998B. Only facts were taken from the GPL trees (registers, order,
 values); the code is ours. Patches 0248 and 0249 are left free for kit 124.
