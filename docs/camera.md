@@ -80,7 +80,7 @@ sensor, então uma etapa serve para as duas. A principal (108 MP) e a frontal (4
 - O CSIS abriu pelo EL3, o relógio mudou e a versão do receptor foi lida, sem queda: nada disso estava provado antes.
 - `PHY supply 50 is at c6`: o LDO13 já vem ligado, em 0,80 V (0,725 V + 6 x 12,5 mV). O driver só aceitava de 0,825 a 0,875 V, pelo nome
   `vdd_0p85` da Samsung, e não ligou o receptor. A árvore da Samsung permite de 0,725 a 1,3 V e não fixa valor.
-  O driver da PHY da Samsung (`hardware/phy-exynos-mipi.c`) só liga o regulador, nunca escolhe a tensão: o Android usa os mesmos 0,80 V.
+  O driver da PHY da Samsung (`hardware/phy-exynos-mipi.c`) só liga o regulador, nunca escolhe a tensão: o Android deve usar os mesmos 0,80 V (dedução).
 - Corrigido (`claude/camera-4`): LDO13 de 0,775 a 0,875 V e LDO19 de 1,7 a 1,9 V, sem nunca escrever tensão; os dois valores vão para o log.
 - Novo: se um receptor ligar e não vir nenhum quadro, o driver repete aquela tele com o outro (CSIS3 e CSIS4), por garantia. A árvore do p3s
   confirma a ligação: `is_sensor2` (id 2, `setfile_3j1_tele1`) usa o CSIS3, e `is_sensor3` (id 3, `tele2`) usa o CSIS4.
