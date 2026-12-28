@@ -37,6 +37,8 @@ import java.util.concurrent.Executors;
 public final class MainActivity extends Activity {
     private static final int PICK = 1;
     private static final int LOW_BATTERY = 30;
+    /** Tenths of a degree. In log 132 iOS started on a hot phone and its own protection reset it at 105 C within minutes. */
+    private static final int HOT_BATTERY = 420;
 
     /** A step that runs off the UI thread; what it returns is shown. */
     private interface Job {
@@ -289,6 +291,12 @@ public final class MainActivity extends Activity {
         int level = b == null ? 100 : b.getIntExtra(BatteryManager.EXTRA_LEVEL, 100);
         if (level < LOW_BATTERY) {
             output.setText("Bateria em " + level + "%. Carregue até pelo menos " + LOW_BATTERY + "% antes de instalar.");
+            return;
+        }
+        int heat = b == null ? 0 : b.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0);
+        if (heat >= HOT_BATTERY) {
+            output.setText("Aparelho quente: bateria em " + heat / 10 + " °C. Espere baixar de " + HOT_BATTERY / 10
+                    + " °C antes de instalar. O iOS esquenta mais que o Android e reinicia sozinho se passar do limite.");
             return;
         }
         final boolean alone = auto.isChecked();

@@ -13,7 +13,8 @@ O app faz no Android o que antes era feito no Termux, e não grava nada por cont
 ## Cada teste
 
 1. **Baixar kit do GitHub** ou **Escolher kit (.zip)**.
-2. **Instalar e reiniciar no iOS**. O app confere o hash, o tamanho e o kit que está no aparelho antes de gravar.
+2. **Instalar e reiniciar no iOS**. O app confere o hash, o tamanho e o kit que está no aparelho antes de gravar, e não instala com a bateria
+   abaixo de 30% ou a 42 °C ou mais.
 3. Para voltar: no iOS, segure Volume + e Volume − por 3 segundos até entrar na Fox, e desbloqueie a Fox.
    - Com a opção automática ligada, a Fox guarda o log, regrava a BOOT do Android e reinicia. **Isto ainda não foi testado no
      aparelho**; vem do suporte a `openrecoveryscript` do TWRP, base da Fox.
