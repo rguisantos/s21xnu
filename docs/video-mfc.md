@@ -159,9 +159,9 @@ No log: `S21MFC 5 /dev/s21-mfc ready: H.264 HEVC`, `S21MFC mediaserverd: decoder
    `tools/test_pack_video2.py` testa o empacotador e o `teste3.sh` com um celular de mentira. O `teste3.sh` é o `teste2.sh` que já rodou no aparelho, com a
    biblioteca. Não há `kit.json`, para o app não instalar a BOOT sem o firmware e a biblioteca.
 
-Compilados em 28/12/2026: kernel na run 52225438283 (SHA-256 `64f5323df951ba13254f7a7de172e8108330f91c58fe75e0504fbc31ca8ea18b`), biblioteca na run
-52228021619 (`d154ba87d483665ea8046b20f715fbcff0691db25835d3467672c9ca6068aa91`, passou no teste no macOS), os dois juntos na run 52230786838. O kit ainda não
-foi montado.
+Biblioteca: run 52228021619 (SHA-256 `d154ba87d483665ea8046b20f715fbcff0691db25835d3467672c9ca6068aa91`, passou no teste no macOS). Kernel: run 52380052416,
+com o `0266`, ainda na fila do GitHub em 28/12/2026 às 21:40 UTC. O `mfc2-files` da run 52389429490 espera por ele, pede de novo quando falta máquina e
+junta os dois. O kernel anterior (run 52225438283, `64f5323d…`) não guarda as linhas do vídeo. O kit ainda não foi montado.
 
 ## Riscos do teste
 
