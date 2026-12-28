@@ -52,6 +52,9 @@ sensor, então uma etapa serve para as duas. A principal (108 MP) e a frontal (4
 3. Receptor: domínio CSIS, PHY e contador de quadros do CSIS (0x500). No S20 esta foi a parte que mais demorou.
 4. DMA e uma foto crua, conferida no computador.
 5. `/dev/redwood-camera` e a parte do iOS (mediaserverd, app Câmera), com cor e exposição na CPU.
+   Pista de outra conversa do projeto, ainda não conferida aqui: DenialOfGravity/ios-redfin (96c45b3, MIT) usa a mesma interface no iOS 16.7.16, com
+   ganchos por classe e método em vez de endereços do 16.5. O uso desse código espera o sim do dono. O nosso substituto do
+   AppleM2ScalerCSCDriver (`0145`/`0219`) ignoraria o giro de 90 graus da prévia. Ver `docs/namios-comparacao-p3s.md`, PR 138 do S21-baremetal.
 6. Foco e estabilizador; depois ultra-angular, principal e frontal, cada uma com driver próprio.
 
 ## Testar a etapa 1
