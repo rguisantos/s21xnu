@@ -58,7 +58,15 @@ values); the code is ours. Patches 0248 and 0249 are left free for kit 124.
   (Xcode 16.0). Kernel SHA-256 `73ebf6bd3088db0e52dad1e4c115762ad163e9edf086ee0b183ee2d110cb9005`. On the kit 123 BOOT: kit 126
   `2e90c942d8df5993531b3f1d307aa43661e480cbd438119e4e6993b50cf550f2`, with `s21als=1` `301800b4070272f29f76355d802f7253dc7d0913f555012195e49c48fac6cfb6`.
   Package `kit126.zip` in the private s21-kits repo. App version 2 refuses to install at 42 C or more. Not run on the phone.
-- Next, with the phone cool: Bluetooth lines `S21BT126`, whether `S21HOT126` holds the gallery, and the power off (cable out). A power off erases the RAM
+- **Log 133 (kit 126, 2026-12-27; read from its lines and the owner's report).** The patched Bluetooth firmware is up: `HCI_Reset` answered on try 2
+  (115200, CTS off, 250 ms later), `READY hci=11.20cb`. The switch in Settings does nothing: `bluetoothd` ends with `reason=1201` at every start and
+  never opens our control. 1201 is a failed transport start (akshaynexus/iOSPlus10's notes, same message). Heat: 87 C at most in the
+  lines kept (about 95 s of iOS), thermal step 3 of 5, no reset; the owner changed the wallpaper, which had reset the phone on kit 125. Power off from iOS
+  worked (owner), and the next start shows a clean `S21OFF125` (`rst_stat 80010000`, `offsrc 10`).
+- **Kit 127 (branch `claude/kit127`, `0254`, `S21BT127`).** The kernel gives `bluetoothd` `BT_HCI_TRANSPORT=H4:POSIX:com.apple.uart.bluetooth` (`bt_env=0`
+  leaves it out), as N1709/z3sios does in its launchd job. The iOS root does not change. The log lists the commands `bluetoothd` sends and the answers
+  that fail. A second client gets an HCI_Reset in place of the 33 s download. Still 115200 baud: pairing, not music. `tools/test_kit127.py` passes.
+- Was next, with the phone cool: Bluetooth lines `S21BT126`, whether `S21HOT126` holds the gallery, and the power off (cable out). A power off erases the RAM
   log, so its result is in the `S21OFF125` lines of the *next* iOS start. The older plan was:
 - Next: the owner installs it and tests on the phone: power off (cable out) and Bluetooth first, then `s21als=1`. After that, kit 124's `libs21ci`
   and Mesa as a drop package (`gpu_drop_write.py` pins need the new SHA-256s), so that a regression can be told apart. Nothing has run on the phone.
