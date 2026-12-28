@@ -46,6 +46,16 @@ values); the code is ours. Patches 0248 and 0249 are left free for kit 124.
   file names). `swap_kernel.py` gave `kit125-boot.img` `d83bb098992960a8…` and, with `s21als=1`, `kit125-luz-boot.img` `df29eda4d408ee4c…`. Shim and
   command line are byte for byte the same; every S21 log tag in kit 123's kernel is in this one, plus S21OFF125, S21BT124 and S21ALS125. The install script was
   tried with a fake `su` and a fake `s21-troca.sh`. Package `kit125-boot-s21.zip` is in the project's files, not in git.
+- **Log 132 (kit 125 with `s21als=1`, 2026-12-27; `logs/xnu-log-132-20261227-2029.txt` in the private `rguisantos/s21-kits`).** First kit 125 run.
+  - Ended by the thermal protection: `dvfs tmu: 105 C twice: reset into the recovery`, while the owner was in the wallpaper gallery (AegirPoster 1 of 2
+    starting). No panic. The SoC was at 62 C at the start (46 C in log 131, which peaked at 87), step 4 from 91 C on, then 97 to 99 C.
+  - Bluetooth: with the extra record left out all 2113 records are answered (32.8 s), then the one HCI_Reset gets nothing. Round 2 was cut by the reset.
+  - Light sensor: `TSL2510 id 5c`, 10 to 11 lux, five readings. Whether the screen followed was not looked at.
+  - Power off: not tried. `S21OFF125` there shows a warm restart (`rst_stat 40000000`, `pwronsrc 04`).
+- **Kit 126 (branch `claude/kit126`, `0253`).** `S21HOT126`: step 4 at 90 C, new step 5 at 95 C with the A78/X1 clusters at 533 MHz until 91 C (`s21hot=0`
+  undoes it). `S21BT126`: six HCI_Reset tries after the patch (time, CTS off, BT_WAKE, 3 Mbaud), each logged. `tools/test_kit126.py` passes. Build: run 52196414311, waiting for a runner.
+- Next, with the phone cool: Bluetooth lines `S21BT126`, whether `S21HOT126` holds the gallery, and the power off (cable out). A power off erases the RAM
+  log, so its result is in the `S21OFF125` lines of the *next* iOS start. The older plan was:
 - Next: the owner installs it and tests on the phone: power off (cable out) and Bluetooth first, then `s21als=1`. After that, kit 124's `libs21ci`
   and Mesa as a drop package (`gpu_drop_write.py` pins need the new SHA-256s), so that a regression can be told apart. Nothing has run on the phone.
 
