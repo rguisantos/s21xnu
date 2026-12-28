@@ -71,7 +71,10 @@ values); the code is ours. Patches 0248 and 0249 are left free for kit 124.
   - Power off: not tried. `S21OFF125` there shows a warm restart (`rst_stat 40000000`, `pwronsrc 04`).
 - **Kit 126 (branch `claude/kit126`, `0253`).** `S21HOT126`: step 4 at 90 C, new step 5 at 95 C with the A78/X1 clusters at 533 MHz until 91 C (`s21hot=0`
   undoes it). `S21BT126`: six HCI_Reset tries after the patch (time, CTS off, BT_WAKE, 3 Mbaud), each logged. `tools/test_kit126.py` passes. Guide: `docs/kit126.md`.
-  Build: run 52198135219 on `macos-15-intel` (`runner` input of `xnu.yml`); run 52196414311 never got an arm64 machine.
+  Build: run 52198135219 on `macos-15-intel` (`runner` input of `xnu.yml`); run 52196414311 never got an arm64 machine. Passed in 14 min
+  (Xcode 16.0). Kernel SHA-256 `73ebf6bd3088db0e52dad1e4c115762ad163e9edf086ee0b183ee2d110cb9005`. On the kit 123 BOOT: kit 126
+  `2e90c942d8df5993531b3f1d307aa43661e480cbd438119e4e6993b50cf550f2`, with `s21als=1` `301800b4070272f29f76355d802f7253dc7d0913f555012195e49c48fac6cfb6`.
+  Package `kit126.zip` in the private s21-kits repo. App version 2 refuses to install at 42 C or more. Not run on the phone.
 - Next, with the phone cool: Bluetooth lines `S21BT126`, whether `S21HOT126` holds the gallery, and the power off (cable out). A power off erases the RAM
   log, so its result is in the `S21OFF125` lines of the *next* iOS start. The older plan was:
 - Next: the owner installs it and tests on the phone: power off (cable out) and Bluetooth first, then `s21als=1`. After that, kit 124's `libs21ci`
