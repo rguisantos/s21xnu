@@ -1,0 +1,41 @@
+Alto-falante do S21 Ultra: teste em etapas
+
+NADA DESTE KIT RODOU NO S21 ULTRA AINDA, E ELE PODE TRAVAR O APARELHO.
+É a sua BOOT do kit 125 com outro kernel. Não toca o som do iOS: só bipes.
+O kit 126 (calor e Bluetooth) NÃO está aqui; depois do teste, volte ao seu kit.
+
+ANTES
+  Bateria acima de 50%, aparelho frio e SEM cabo USB.
+  Copie os logs importantes: cada boot do iOS escreve por cima.
+
+ETAPA 1: só olhar (risco baixo)
+  Pelo app S21 Kits, escolha este zip. Ou no Termux, dentro da pasta:
+    bash preparar.sh 1
+    su -c 'sh /cache/s21xnu/s21-troca.sh teste'
+  O teste começa uns 40 segundos depois de o kernel ligar. Espere 2 minutos,
+  volte pela Fox e mande o log. Espere a resposta antes da etapa seguinte.
+
+ETAPAS 2, 3 E 4 (só no Termux; precisa de: pkg install python openssl)
+    bash preparar.sh 4
+    su -c 'sh /cache/s21xnu/s21-troca.sh teste'
+  A 4 inclui a 2 e a 3. Troque o número para parar antes.
+  O script pega o calliope_sram.bin do seu próprio aparelho e o põe na BOOT.
+  Não compartilhe a BOOT montada: ela leva firmware da Samsung.
+  Na 4, fique perto do alto-falante de BAIXO: são quatro bipes curtos, cada um
+  mais alto, em uns 3 segundos. Anote quantos ouviu. Se sair chiado, estalo
+  forte ou cheiro de quente, desligue.
+  Alto-falante de cima, depois: bash preparar.sh 4 topo (não encoste no ouvido).
+
+SE TRAVAR
+  Segure Volume para baixo e o botão de ligar até reiniciar. O teste repete a
+  cada boot, então vá para a Fox assim que o iOS aparecer: Volume + e Volume -
+  por 3 segundos. O log diz onde parou.
+
+VOLTAR (na Fox)
+  mount /cache
+  sh /cache/s21xnu/s21-log.sh volta
+Depois, no Android, instale de novo o kit que você usa. O kit 125 está aqui:
+  bash preparar.sh volta     e depois o mesmo "teste"
+
+As linhas do log começam com "snd: S21SND". Explicação em docs/alto-falante.md.
+Kernel: github.com/rguisantos/s21xnu, run 52199274041.

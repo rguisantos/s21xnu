@@ -1,0 +1,16 @@
+{
+ "kits": [
+  {
+   "nome": "Alto-falante, etapa 1 (só olhar)",
+   "imagem": "som1-boot.img.gz",
+   "sha256": "9d181092ed486e014666ec270515bbb62dac220047c5e067390cf47baf1acedd",
+   "aviso": "Tire o cabo USB. Não toca som: só lê os amplificadores, uns 40 s depois de ligar. Espere 2 minutos no iOS, volte pela Fox e mande o log. Nada deste kit rodou no aparelho ainda."
+  },
+  {
+   "nome": "Kit 125 (voltar)",
+   "imagem": "kit125-boot.img.gz",
+   "sha256": "d83bb098992960a8d2ec2e13814e16c924accd85b8b15e67789f3e44be91b8a5",
+   "aviso": "Volta à BOOT do kit 125, sem o teste do alto-falante."
+  }
+ ]
+}

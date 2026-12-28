@@ -18,6 +18,12 @@ Separate from kit 126 on purpose: it may hang the phone. User-facing steps in `d
 - Guesses to check on the phone: gpp9-2 is SCL (the driver tries both orders), the SysMMU may be switched off from EL1, PERIC2's GPIO bank has its clock on.
 - Facts: t2s-mainline-linux (GPL-2.0, heard on an S21+), omnipha (GPL-2.0, measured on the SM-G998B), Jesvi-iOS (CS35L41 set-up). The code is ours.
 - Host tests: `tools/test_sound.py` runs the driver's source against a made-up phone, 12 failures included.
+- CI: run 52199274041 on 4ba2836 (macos-15-intel): SUCCESS, host tests and verify steps included. `xnu-kernel` artifact 18012072821,
+  `kernel.development.sweet` SHA256 2f700b604f02839515a485ac1ecdce817175dc5d0f0785b31dcdda925a65b206. Kit 125's kernel plus this; kit 126 is not in it.
+- Test kit `alto-falante-1.zip` (SHA256 82e7eaef579aec7c0e51224cd3d4ce3d25ddd5efd264baae7eda81fa234a8dbd), in the project's files, not in git; its scripts and
+  texts are in `docs/kit-alto-falante`. Step 1 image 9d181092ed486e01... is kit 125's BOOT with this kernel and `s21snd=1`; steps 2-4 are made on the phone
+  by `preparar.sh`, which takes the phone's `calliope_sram.bin`. `preparar.sh` was tried here with stand-in paths and a made-up firmware file.
+- Next: the owner's log of step 1, then step 4.
 - Left for iOS sound: a kernel audio device with a high-pass filter, limiter and volume ceiling; `SweetAudio.driver` writing to it, and a rebuilt root.
 
 ## Kit 125 (2026-12-26, branch claude/kit125 on top of claude/kit124 95c53b4, NOT run on the phone)
