@@ -20,8 +20,9 @@ no log. `tools/test_modem.py` confere isso no texto do código e testa a leitura
 
 ## Teste
 
-Espera o resultado do kit 126 (calor). Montar com `swap_kernel.py` e `--args "s21cp=1"`, como em `docs/kit125.md`. Usar o iOS por dois
-minutos e coletar o log. Linhas esperadas, todas com `cp: S21CP1`:
+O dono deu o sim para este kit em 27/12/2026, depois que o kit 126 ficou em no máximo 86 °C (log 133). O pacote é o `modem-1.zip`: a BOOT do
+kit 126 com este kernel e `s21cp=1`, imagem SHA-256 `33737c7f45695963735cfee1a6b980cfcae592fa219122e4c605b85eedb562b4`, mais o kit 126 para
+voltar. Instalar pelo app S21 Kits, depois do teste da câmera. Usar o iOS por dois minutos e coletar o log. Linhas esperadas, todas com `cp: S21CP1`:
 
 | Linha | Bom sinal |
 |---|---|

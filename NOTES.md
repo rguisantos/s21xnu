@@ -8,7 +8,10 @@
 - `tools/test_modem.py` passes (ASan/UBSan). Applies on kit 126 and together with the camera and video branches' patches.
 - Build: run 52198924257 on the Intel machine, SUCCESS (2026-12-28 01:02-01:18 UTC). `xnu-kernel` artifact 18012501449, `kernel.development.sweet` SHA256
   ca8265e4267793dce1285e7dbc8ca5c054483b92f245cded915a1582341f20a3. 0280 and 0281 are in; the skipped patches are the usual old and upstream ones.
-- Next: the kit 126 heat result, then this kernel with `s21cp=1`. Stage 2 (power) needs the owner's yes and backups of efs, sec_efs, cpefs and radio.
+- Package `modem-1.zip` (project files, `kits/modem/`, SHA256 8e90801fee79709edc1b2ed2d19c1b883c5a4e23a5bfa9e2b1a9a894b4b1a6b6): kit 126's BOOT with this
+  kernel and `s21cp=1`, image 33737c7f45695963735cfee1a6b980cfcae592fa219122e4c605b85eedb562b4, plus kit 126 to go back. Owner's yes to this kit on
+  2026-12-27 (log 133 peaked at 86 C). It has no camera and no Bluetooth name fix (kit 127). Not run on the phone.
+- Next: the owner's log with the `cp:` lines, after the camera test. Stage 2 (power) needs the owner's yes and backups of efs, sec_efs, cpefs and radio.
 
 ## Kit 125 (2026-12-26, branch claude/kit125 on top of claude/kit124 95c53b4, NOT run on the phone)
 Two kernel pieces whose facts come from the Linux ports of the same SM-G998B. Only facts were taken from the GPL trees (registers, order,
