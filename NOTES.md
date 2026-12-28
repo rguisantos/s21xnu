@@ -39,7 +39,9 @@ A kit of its own on purpose: it may hang the phone. Kit 126 has been merged into
   the bit-banged bus, SCL gpp9-2; no hang, CPU peak 84 C. The first CI run of this branch (52224640098) never got a machine, no code error.
 - CI run 52231813798 on aff7e3d (macos-15-intel): SUCCESS; kernel SHA256 0a72ef9d5b89a7c105648b8b1a3e0b28c384f0456492aee33d6d125f5ac08d08, artifact
   `kernel-52231813798` (6.7 MB). `tools/pack_sound.py` makes the kit from it.
-- Next: step 4 with the kernel of this branch (`alto-falante-3.zip`).
+- **Test kit 3, `alto-falante-3.zip`** (SHA256 bd5ac02f09945ad501ccb91c752f94755598e35ee2250de8f63429d4242aca99, in the project's files): step 1 image
+  a64d44609ded7f95..., made on kit 126's BOOT. `preparar.sh` 1, 4, 4 topo and volta tried here with stand-in paths and a made-up firmware file.
+- Next: the owner's log of step 4 with kit 3. Steps 2-4 have not run on the phone.
 - Left for iOS sound: a kernel audio device with a high-pass filter, limiter and volume ceiling; `SweetAudio.driver` writing to it, and a rebuilt root.
 
 ## Kit 125 (2026-12-26, branch claude/kit125 on top of claude/kit124 95c53b4, NOT run on the phone)
