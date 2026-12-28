@@ -50,6 +50,10 @@ values); the code is ours. Patches 0248 and 0249 are left free for kit 124.
   `prepara` and `teste`, and sends the log to the private repository `rguisantos/s21-kits`. An `openrecoveryscript` asks the recovery to run
   `s21-log.sh volta`; that comes from TWRP's source (it runs once /data is unlocked) and has not been seen on this phone's OrangeFox. Host tests and an
   Android 14 emulator with a made-up `su`: run 51987503611 passed (pick, check, write, request to the recovery, share). The app and KernelSU have not met yet.
+- **S21 Kits 3 (2026-12-28, branch `claude/kit-app-pular`).** Version 2 refused to install below 30% or from 42 C; the owner asked to be able to skip that. Now
+  both are a warning in the install dialog, with *Pular aviso e gravar*. The 42 C came from log 132 alone (started with 50.0 C, 105 C, reset to the recovery);
+  logs 133-141 started with 38.1 to 41.3 C and peaked at 84 to 90 C, so 42 is just above this phone's usual. The app reads Android's battery temperature,
+  while the battery thermistor of this phone reads open (-20 C in `batt_temp`, 2026-12-02): where Android's 42 comes from was not found.
 - Next: the owner installs it and tests on the phone: power off (cable out) and Bluetooth first, then `s21als=1`. After that, kit 124's `libs21ci`
   and Mesa as a drop package (`gpu_drop_write.py` pins need the new SHA-256s), so that a regression can be told apart. Nothing has run on the phone.
 

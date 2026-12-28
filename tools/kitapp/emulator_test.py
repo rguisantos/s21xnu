@@ -139,16 +139,33 @@ def main():
     tap('^Kit de teste$', seconds=120)
     wait('Kit de teste conferido', seconds=180)
     shot('2-kit')
-    sh('dumpsys battery set temp 455')
-    time.sleep(2)
-    tap('Instalar e reiniciar')
-    wait('Aparelho quente: bateria em 45')
-    sh('dumpsys battery set temp 300')
-    time.sleep(2)
-    tap('Instalar e reiniciar')
-    wait('grava a partição BOOT')
+
+    def ask(level, temp):
+        """Opens the install dialog with this battery; its text."""
+        sh('dumpsys battery set level %d; dumpsys battery set temp %d' % (level, temp))
+        time.sleep(2)
+        tap('Instalar e reiniciar')
+        return wait('grava a partição BOOT').get('text')
+
+    heat, low = 'Bateria em 45 °C', 'Bateria em 20%'
+    # nothing wrong: no warning, the usual button
+    said = ask(80, 419)
+    assert said.startswith('Isto grava'), said
+    wait('(?i)^gravar e reiniciar$')
     shot('3-confirmar')
-    tap('(?i)^gravar e reiniciar$')
+    tap('(?i)^cancelar$')
+    # one warning at a time; cancelling writes nothing
+    for level, temp, there, absent in ((80, 455, heat, low), (20, 300, low, heat)):
+        said = ask(level, temp)
+        assert there in said and absent not in said, said
+        wait('(?i)^pular aviso e gravar$')
+        tap('(?i)^cancelar$')
+    assert digest(SIM + '/BOOT') == sha(android)
+    # both, skipped: it installs
+    said = ask(20, 455)
+    assert heat in said and low in said, said
+    shot('3-pular')
+    tap('(?i)^pular aviso e gravar$')
     wait('BOOT com o teste', seconds=180)
     shot('4-gravado')
     assert digest(SIM + '/BOOT') == sha(new) == digest(SIM + '/cache/s21xnu/xnu-boot.img')

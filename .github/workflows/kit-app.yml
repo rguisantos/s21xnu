@@ -5,7 +5,7 @@ name: kit-app
 on:
   workflow_dispatch:
   push:
-    branches: [claude/kit-app]
+    branches: [claude/kit-app, 'claude/kit-app-*']
     paths: ['tools/kitapp/**', '.github/workflows/kit-app.yml']
 
 permissions:

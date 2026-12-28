@@ -37,7 +37,10 @@ import java.util.concurrent.Executors;
 public final class MainActivity extends Activity {
     private static final int PICK = 1;
     private static final int LOW_BATTERY = 30;
-    /** Tenths of a degree. In log 132 iOS started on a hot phone and its own protection reset it at 105 C within minutes. */
+    /**
+     * Tenths of a degree, a warning only. Tests that started with 38 to 41 C here ran to the end; log 132 started with 50 C and iOS's own
+     * protection reset it at 105 C. On the owner's phone the battery thermistor reads open, so this number is a rough guide.
+     */
     private static final int HOT_BATTERY = 420;
 
     /** A step that runs off the UI thread; what it returns is shown. */
@@ -286,19 +289,26 @@ public final class MainActivity extends Activity {
         });
     }
 
-    private void confirmInstall() {
+    /** What is out of the advised range, to show before installing; empty when all is well. It never stops the install. */
+    private String batteryWarning() {
         Intent b = registerReceiver(null, new IntentFilter(Intent.ACTION_BATTERY_CHANGED));
-        int level = b == null ? 100 : b.getIntExtra(BatteryManager.EXTRA_LEVEL, 100);
+        if (b == null) return "";
+        String text = "";
+        int level = b.getIntExtra(BatteryManager.EXTRA_LEVEL, 100);
         if (level < LOW_BATTERY) {
-            output.setText("Bateria em " + level + "%. Carregue até pelo menos " + LOW_BATTERY + "% antes de instalar.");
-            return;
+            text += "Bateria em " + level + "%, abaixo dos " + LOW_BATTERY + "% recomendados. Se ela acabar no meio da gravação, a BOOT "
+                    + "fica incompleta e o Android só volta pela Fox.\n\n";
         }
-        int heat = b == null ? 0 : b.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0);
+        int heat = b.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, 0);
         if (heat >= HOT_BATTERY) {
-            output.setText("Aparelho quente: bateria em " + heat / 10 + " °C. Espere baixar de " + HOT_BATTERY / 10
-                    + " °C antes de instalar. O iOS esquenta mais que o Android e reinicia sozinho se passar do limite.");
-            return;
+            text += "Bateria em " + heat / 10 + " °C; o recomendado é abaixo de " + HOT_BATTERY / 10 + " °C. O iOS esquenta mais que o "
+                    + "Android e reinicia na Fox se o processador chegar a 105 °C, o que interrompe o teste.\n\n";
         }
+        return text;
+    }
+
+    private void confirmInstall() {
+        String warning = batteryWarning();
         final boolean alone = auto.isChecked();
         prefs.edit().putBoolean("auto", alone).commit();
         String back = "Para voltar: no iOS, segure Volume + e Volume − por 3 segundos até entrar na Fox. "
@@ -306,10 +316,10 @@ public final class MainActivity extends Activity {
                 : "Abra") + " o Terminal da Fox e rode:\n\nmount /cache\nsh /cache/s21xnu/s21-log.sh volta";
         String note = prefs.getString("aviso", "");
         new AlertDialog.Builder(this).setTitle("Instalar " + prefs.getString("nome", "") + "?")
-                .setMessage("Isto grava a partição BOOT e reinicia o aparelho no iOS.\n\n"
+                .setMessage(warning + "Isto grava a partição BOOT e reinicia o aparelho no iOS.\n\n"
                         + (note.isEmpty() ? "" : note + "\n\n") + back)
                 .setNegativeButton("Cancelar", null)
-                .setPositiveButton("Gravar e reiniciar", new DialogInterface.OnClickListener() {
+                .setPositiveButton(warning.isEmpty() ? "Gravar e reiniciar" : "Pular aviso e gravar", new DialogInterface.OnClickListener() {
                     public void onClick(DialogInterface d, int which) {
                         install(alone);
                     }
