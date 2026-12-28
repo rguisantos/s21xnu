@@ -1,7 +1,7 @@
 # Vídeo pelo decodificador do chip (MFC do Exynos 2100)
 
-Estado em 28/12/2026: etapas 1 a 4 escritas e testadas só no computador. **Nada rodou no aparelho, então ainda não se sabe se o
-chip decodifica.** O iOS também não usa nada disto ainda. Sem `s21mfc=` na linha de boot o kernel não toca no bloco.
+Estado em 28/12/2026: etapas 1 e 2 passaram no aparelho (log 138). As etapas 3 e 4 ainda não rodaram: no log 139 faltava o
+firmware em `/usr/bin/mfc_fw.bin`. **Ainda não se sabe se o chip decodifica.** O iOS também não usa nada disto ainda. Sem `s21mfc=` na linha de boot o kernel não toca no bloco.
 
 ## O que foi descoberto
 
@@ -47,6 +47,14 @@ vídeo continua por software.
 No log, procure `mfc: S21MFC`. O resultado esperado da etapa 3 é `S21MFC 3 PASS: the firmware runs`, com a data do firmware. O da etapa 4 são
 duas linhas: `S21MFC 4 H.264 PASS: 6 of 6 frames right` e a mesma para HEVC. O HEVC desse teste ainda não tinha rodado em aparelho nem no Scion
 quando a tabela deles foi escrita, então uma falha só no HEVC não condena o H.264.
+
+## Testes no aparelho
+
+- **Log 138, `s21mfc=2`, 28/12/2026:** passou, sem travar. O domínio de energia já estava ligado no boot (`conf 1 status 1`), então as chamadas para
+  religar a proteção não foram usadas. Relógio de CMU_TOP com divisor 3. Os dois SysMMUs respondem versão `80200001` e estão desligados (`ctrl 24`,
+  bits 0 e 1 zerados). O processador do MFC está parado; os registradores de versão mostram lixo de memória, porque nenhum firmware rodou.
+- **Log 139, `s21mfc=4`:** `no /usr/bin/mfc_fw.bin (2)`. O bloco foi ligado de novo sem problema e o teste parou ali, como previsto. O começo do
+  boot, onde aparecem as linhas `drop:`, não coube no log, então ele não diz se o arquivo entrou no pacote.
 
 ## Riscos do teste
 

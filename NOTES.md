@@ -1,6 +1,6 @@
 # iOS 16 on sweet (Redmi Note 10 Pro, SM7150) & Galaxy S21 Ultra (p3s, Exynos 2100) - working notes
 
-## Video codec, MFC (2026-12-28, branch claude/kit-video on top of claude/kit126 6ed9b4e, NOT run on the phone)
+## Video codec, MFC (2026-12-28, branch claude/kit-video on top of claude/kit126 6ed9b4e, steps 1 and 2 run on the phone)
 Hardware video decoding, first steps. Full write-up, in Portuguese: `docs/video-mfc.md`. iOS does not use it yet.
 - `0260` (`bsd/dev/s21_mfc.c`) and `0261` (its start), off unless `s21mfc=N`: 1 looks, 2 powers core 0 and reads it, 3 has the hypervisor check
   `/usr/bin/mfc_fw.bin`, starts the codec's processor and sends SYS_INIT, 4 decodes two built-in
@@ -14,7 +14,8 @@ Hardware video decoding, first steps. Full write-up, in Portuguese: `docs/video-
 - `tools/test_mfc.py` passes (26 cases against a made-up chip that does not decode). Kernel built: run 52202170988 (8850440, Intel runner),
   artifact `xnu-kernel` 18014391579, `kernel.development.sweet` `b264bb40d7b6bad7…`. Test kit `video-chip-1.zip` `08110044078197ef…` = kit 126's BOOT
   with this kernel: `s21mfc=2` `eef7f7ed89316edd…`, `s21mfc=4` `a089ec96b60cc407…`.
-- Next: `s21mfc=2`, 3, then 4 on the phone. Before 3, `lab/s21xnu-p3s/video/mfc_drop_add.py` (S21-baremetal, `claude/kit-video`) adds the phone's
+- Phone: `s21mfc=2` passed (log 138: domain already on, SysMMUs 8.2 off). `s21mfc=4` stopped for want of `/usr/bin/mfc_fw.bin` (log 139).
+- Next: the firmware into the drop package, then `s21mfc=4` again. Before 3, `lab/s21xnu-p3s/video/mfc_drop_add.py` (S21-baremetal, `claude/kit-video`) adds the phone's
   own `/vendor/firmware/mfc_fw.bin` to the drop package (never in git). Then the device and the iOS 16.5 VideoToolbox decoder of Scion's.
 
 ## Kit 125 (2026-12-26, branch claude/kit125 on top of claude/kit124 95c53b4, NOT run on the phone)
