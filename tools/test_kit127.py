@@ -29,6 +29,7 @@ C = r'''
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#undef bzero
 #define bzero(p, n) memset(p, 0, n)
 static char out[64][256]; static int nout;
 static void sweet_mali_log_str(const char *s) { snprintf(out[nout++ % 64], 256, "%s", s); }
