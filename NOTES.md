@@ -1,5 +1,13 @@
 # iOS 16 on sweet (Redmi Note 10 Pro, SM7150) & Galaxy S21 Ultra (p3s, Exynos 2100) - working notes
 
+## Modem, stage 1 (2026-12-27, branch claude/kit-modem on top of claude/kit126 ea78be6, NOT run on the phone)
+- `0280` (`bsd/dev/sweet_modem.c`) and `0281` (`sweet_ufs_radio_read()`, log prefix `cp:` kept), `S21CP1`, off by default, `s21cp=1` turns it on.
+  Reads only: SoC revision, the modem's PMU bits, the `radio` partition's index and CRC-32s, the ECT's MIF/CP_CPU/CP levels. No register store, no SMC,
+  no disk write, no CP memory. Steps for the phone and the expected lines: `docs/modem.md`. Study and later stages: S21-baremetal `docs/modem-s5123-p3s.md`.
+- Observed off the phone: the CRC in the index is plain CRC-32 (the BOOT part of the owner's phone gives c27a3a1a, as its index says).
+- `tools/test_modem.py` passes (ASan/UBSan). Applies on kit 126 and together with the camera and video branches' patches.
+- Next: the kit 126 heat result, then this kernel with `s21cp=1`. Stage 2 (power) needs the owner's yes and backups of efs, sec_efs, cpefs and radio.
+
 ## Kit 125 (2026-12-26, branch claude/kit125 on top of claude/kit124 95c53b4, NOT run on the phone)
 Two kernel pieces whose facts come from the Linux ports of the same SM-G998B. Only facts were taken from the GPL trees (registers, order,
 values); the code is ours. Patches 0248 and 0249 are left free for kit 124.
