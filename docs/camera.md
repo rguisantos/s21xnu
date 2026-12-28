@@ -1,7 +1,8 @@
 # Câmeras do S21 Ultra: mapa do hardware e plano
 
-Estado em 2026-12-28: etapas 1 a 3 escritas (`0270` e `0272`, `s21cam=1`, `2` e `3`). **Nada disto rodou no aparelho.** O que está nas tabelas foi
-lido no código, não medido.
+Estado em 2026-12-28: etapas 1 a 3 escritas (`0270` e `0272`, `s21cam=1`, `2` e `3`). O primeiro teste no aparelho (log 134,
+kernel 622a4eb) leu o S2MPB02 e parou aí, porque a alimentação das câmeras estava desligada. Nenhum sensor foi ligado ainda. O que está nas
+tabelas foi lido no código, não medido.
 
 ## O que há no aparelho
 
@@ -19,7 +20,8 @@ Bancos de pinos: CMGP 0x14E30000 (gpmN em N x 0x20), PERIC1 0x10730000 (gpp11 +0
 
 ### Energia: S2MPB02 (0x59, hsi2c38, gpm0)
 - LDOn = registrador 0x1D + n. Bit 7 liga; bits 6:0 = tensão a partir de 0,6 V, em passos de 12,5 mV (LDO1 a 5) ou 25 mV (6 a 18).
-- BUCK2: 0x0D (bits 7:6 ligam) e 0x0E (0x90 = 1,3 V). Buck-boost: 0x0F e 0x10. O mesmo chip tem o flash (0x12 a 0x1D): não mexer.
+- BUCK2: 0x0D (bits 7:6 ligam) e 0x0E (0x90 = 1,3 V). Buck-boost: 0x0F e 0x10 (2,6 V + 12,5 mV por passo). O Android liga o buck-boost
+  no início (`regulator-always-on`); no nosso iOS o log 134 mostrou o buck-boost desligado em 0x48 (3,5 V) e o BUCK2 desligado em 0x40 (0,8 V). O mesmo chip tem o flash (0x12 a 0x1D): não mexer.
 - Teleobjetivas: BUCK2; analógica por um regulador externo (3x gpp11-2, 10x gpp11-0); E/S 1,8 V LDO6 (0x30); núcleo 1,05 V LDO4 (3x) ou
   LDO5 (10x) (0x24). A ordem da Samsung liga também foco e estabilizador (LDO13, 14, 16, 18, 7, 10, gpp11-1 e o LDO21 do S2MPS23).
   O driver os deixa desligados: para ler a identificação não deveriam fazer falta.
@@ -60,6 +62,17 @@ sensor, então uma etapa serve para as duas. A principal (108 MP) e a frontal (4
    Já pronto para esta etapa: o giro da prévia (`0273`, abaixo).
 6. Foco e estabilizador; depois ultra-angular, principal e frontal, cada uma com driver próprio.
 
+## O que o log 134 mostrou (2026-12-27, `camera-1.zip`)
+- `S2MPB02 00: 00 00 df ...`: o I2C por software funciona e o chip responde, então o SCL é mesmo o pino 0 do barramento gpm0.
+- `the camera supply (BB 18) is off, stopping here`: o driver esperava a alimentação já ligada, como no Android, e parou como previsto.
+- `CSIS domain 1/1`: o domínio do receptor já está ligado no início; a etapa 3 não precisa ligá-lo, só abri-lo pelo EL3.
+- Corrigido depois: o driver liga o buck-boost sem mudar a tensão dele (só entre 3,4 e 3,6 V), põe o BUCK2 em 1,3 V e no fim devolve os dois.
+
+## O app Câmera não aparece no iOS
+O app está na raiz (a lista `S21APPS117` traz "Camera"). O iOS o esconde quando o aparelho não declara câmera: o MobileGestalt procura
+`IODeviceTree:/arm-io/isp` com `camera-rear` e `camera-front` (visto no ios-redfin, `tools/mkadt.py --camera`), e o nosso `mkadt.py` não cria esse nó.
+Declarar isso agora só mostraria um app sem imagem; entra na etapa 5, quando houver quadros para entregar.
+
 ## Testar a etapa 1
 Kernel com o `0270` e o argumento `s21cam=1` (`tools/swap_kernel.py ... --args "s21cam=1"`). Sem o argumento nada é tocado. Ligue, espere um
 minuto sem usar a lanterna e colete o log. Procure `cam:`:
@@ -87,12 +100,13 @@ A Samsung deixa a página 0x2000 selecionada antes de ligar a transmissão; o dr
 diferença proposital, ainda não provada. O sensor transmite por 0,6 s com o receptor do chip desligado; o Jesvi-iOS tem o mesmo teste para a
 câmera traseira do S20.
 
-Com `s21cam=1` ou `2` o driver só escreve nos registradores 0x0D e 0x21 a 0x23 do S2MPB02, nos quatro registradores de cada relógio e nos pinos da tabela, e devolve
+Com `s21cam=1` ou `2` o driver só escreve nos registradores 0x0D a 0x0F e 0x21 a 0x23 do S2MPB02, nos quatro registradores de cada relógio e nos pinos da tabela, e devolve
 os valores que leu. No sensor, só com `s21cam=2`, escreve as tabelas e os registradores 0x0118 e 0x0100. `tools/test_camera.py` confere isso com um PMIC, dois sensores e um
 receptor simulados, inclusive com falhas; o receptor simulado falha se for tocado sem energia ou antes do EL3.
 
 ## Testar a etapa 3
-Só depois de um log bom da etapa 2: sem quadros no sensor, o receptor não tem o que receber. `s21cam=3` inclui as duas anteriores. Entre as
+`s21cam=3` faz primeiro as etapas 1 e 2 nas duas teles. Só repete com o receptor as que contaram quadros; se nenhuma contou, o log diz
+`no sensor streamed, the receiver is not tried`. Entre as
 tabelas e o início da transmissão o driver:
 
 1. Liga o domínio CSIS (se estiver desligado) e pede ao EL3 que abra os registradores. Nada do bloco é tocado antes disso.

@@ -1,7 +1,13 @@
 # iOS 16 on sweet (Redmi Note 10 Pro, SM7150) & Galaxy S21 Ultra (p3s, Exynos 2100) - working notes
 
 
-## Cameras (2026-12-28, branch claude/camera on top of claude/kit126 6ed9b4e, NOT run on the phone)
+## Cameras (2026-12-28, branch claude/camera on top of claude/kit126 6ed9b4e, no sensor powered on the phone yet)
+- **First boot (`camera-1.zip`, the owner's log 134):** the S2MPB02 answered on the bit-banged bus (so SCL is pin 0 there) and the driver stopped by itself:
+  its buck-boost (0x0F = 0x18, 3.5 V set) is off, and so is BUCK2, set to 0.8 V. Samsung's kernel turns the buck-boost on at boot; nothing does here.
+  The CSIS domain was already on (1/1). No crash; 86 C at most. Fixed after it: the driver turns the buck-boost on at the voltage found (3.4 to 3.6 V
+  only), sets BUCK2 to 1.3 V, and puts both back. `s21cam=3` now runs both sensors alone first and brings the receiver up only for those that streamed.
+- The Camera app is in the root (`S21APPS117`) but hidden: iOS wants `/arm-io/isp` with `camera-rear`/`camera-front` in the ADT (ios-redfin's
+  `mkadt.py --camera`). Left for the step that delivers frames.
 - `0270` (`bsd/dev/sweet_camera.c`, `S21CAM1`), off by default, `s21cam=1` turns it on: 20 s after boot (`s21camwait=`) it dumps the camera PMIC
   (S2MPB02, 0x59 on gpm0), powers the two S5K3J1 telephotos one at a time, reads model and revision (0x30A1 / A2 expected, from the S20 port) and puts
   every rail, clock and pin back. No table, no stream, no receiver. It starts from a STARTUP hook, so it needs no line in another driver.
@@ -16,15 +22,15 @@
 - `0270` + `s21cam=3` (`S21CAM3`), includes steps 1 and 2: the CSIS receiver around the same 0.6 s stream (power domain, EL3 call 0x82000410, clock from
   PLL_SHARED4 / 2, S2MPS23 LDO13/LDO19 on bits only, D-PHY v5.4, CSIS3 for the 3x and CSIS4 for the 10x), its frame counter 0x500 and error bits, all
   undone after. No DMA, no interrupt. Values and order from Samsung's p3s source. Not in `camera-1.zip`. Not proven: the EL3 call from our kernel,
-  331 MHz at the camera block's idle voltage, divider values after power-up. A refused register access there panics the kernel, so try it only after
-  a good `s21cam=2` log. CI run 52208725653 (88bc802, `macos-15-intel`) passed, kernel SHA-256
-  `5567944aee3b297b9bd6e52886b97dce15b69c0560db676822cb948ca1eebb23`. No package yet: it waits for that log.
+  331 MHz at the camera block's idle voltage, divider values after power-up. A refused register access there panics the kernel, so it is
+  tried only for a sensor that streamed alone in the same boot. CI run 52208725653 (88bc802, `macos-15-intel`) passed, kernel SHA-256
+  `5567944aee3b297b9bd6e52886b97dce15b69c0560db676822cb948ca1eebb23`. Superseded by the fix after log 134.
 - The tables are GPL-2.0 (the owner said yes on 2026-12-28, with licence and credit): `LICENSES/README.md`, with the open GPL/APSL point about
   handing out a kernel binary that carries them. `tools/camera/import_3j1.py` regenerates the patch; the result was compared entry by entry.
 - Hardware map, sources, next steps and how to read the log: `docs/camera.md` (Portuguese). Host test: `tools/test_camera.py`.
 - Guesses until a log says otherwise: SCL is pin 0 of each bus (as on the haptics bus), the autofocus and stabiliser rails are not needed to answer,
   and which 3J1 is the 3x one.
-- Next: the owner's boot with `s21cam=2`, then `s21cam=3`, then DMA of one raw frame.
+- Next: the owner's boot with `s21cam=3` (it includes the earlier steps), then DMA of one raw frame.
 - CI: run 52198864374 (622a4eb, `macos-15-intel`) passed, artifact 18013040116. Kernel SHA-256
   `2b3ad2f5310e0c5c834950f4e5121658d1b4921ff413731f7f26d1c886690b1c`; on the kit 123 BOOT with `s21cam=2`:
   `7759cc539469d961ed783071c9beeafd7b45b81ee4f1f78ee23d68cd8db5a011`. It carries kit 126's kernel changes. Package `camera-1.zip`, given to the

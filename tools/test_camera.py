@@ -63,7 +63,7 @@ static struct dev D[3] = { { 0x00, 0x59, 1, 1, 1, 0, 0, 0, 0, 0, 0 }, { 0xC0, 0x
 static uint8_t pm[256], sens[2][8] = { { 0x30, 0xA1, 0xA2 }, { 0x30, 0xA1, 0xA2 } };
 /* sensor writes: whole messages, in order; pages 0x2000 and 0x4000; a stream that needs the mode table */
 static uint8_t page[2][2][0x10000];
-static struct cm_reg said[2][2000];
+static struct cm_reg said[2][4000];
 static int nsaid[2], pg[2], nostream, partner, nostop, runs[2], left_on;
 static uint32_t nack = 0x10000;
 static uint64_t since[2];
@@ -72,7 +72,7 @@ static void sensor_wrote(int i, uint32_t reg, const uint8_t *v, int n)
 	uint32_t d = n == 2 ? (uint32_t)v[0] << 8 | v[1] : v[0];
 	uint8_t *p = page[i][pg[i]];
 	int was = page[i][1][0x100] & 1;
-	assert(cm_level >= 2 && (n == 1 || n == 2) && nsaid[i] < 2000);
+	assert(cm_level >= 2 && (n == 1 || n == 2) && nsaid[i] < 4000);
 	said[i][nsaid[i]++] = (struct cm_reg){ (uint16_t)reg, (uint16_t)d, (uint8_t)n };
 	if (reg == 0xFCFC) { assert(d == 0x4000 || d == 0x2000); pg[i] = d == 0x4000; return; }
 	if (pg[i] && reg == 0x6010) { memset(page[i], 0, sizeof page[i]); return; }
@@ -92,7 +92,7 @@ static int stuck = -1, dead = -1, drop_reg = -1, order_ok = 1, ons[2];
 #define OUT1(b, o, p) (PIN(b, o, p) == 1 && (((b)[(o) / 4 + 1] >> (p)) & 1))
 static int powered(int i)               /* every rail right */
 {
-	return (pm[0x0D] & 0xC0) && pm[0x0E] == 0x90 && pm[0x23] == 0xB0 && pm[0x21 + i] == 0xA4 && OUT1(per1, 0x40, i ? 0 : 2);
+	return (pm[0x0F] & 0xC0) && pm[0x10] == 0x48 && (pm[0x0D] & 0xC0) && pm[0x0E] == 0x90 && pm[0x23] == 0xB0 && pm[0x21 + i] == 0xA4 && OUT1(per1, 0x40, i ? 0 : 2);
 }
 static int alive(int i)
 {
@@ -220,15 +220,20 @@ int main(int argc, char **argv)
 {
 	const char *t = argc > 1 ? argv[1] : "";
 	int same = 1;
-	for (int i = 0; i < 256; i++) { pm[i] = (uint8_t)(i * 7); }
-	pm[0x0D] = 0x08; pm[0x0E] = 0x90; pm[0x0F] = 0xC8; pm[0x21] = 0x18; pm[0x22] = 0x20; pm[0x23] = 0x30;
+	static const uint8_t found[0x33] = {    /* the owner's phone, log 134 */
+		0x00, 0x00, 0xdf, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc8, 0x18, 0xc0, 0x18, 0x40, 0x18, 0x48,
+		0x50, 0x3b, 0x37, 0xff, 0x33, 0x57, 0x34, 0x80, 0x23, 0x80, 0x3c, 0xae, 0x90, 0x18, 0x20, 0x20, 0x30,
+		0x30, 0x30, 0x30, 0x30, 0x30, 0x30, 0x58, 0x58, 0x5c, 0x58, 0x58, 0x58, 0x5e, 0x6c, 0xff, 0xff, 0xff };
+	memcpy(pm, found, sizeof found);
 	for (int i = 0; i < 8; i++) { top[0x1018 / 4 + i] = 1; top[0x1814 / 4 + i] = 3; top[0x201C / 4 + i] = 1U << 28; top[0x3004 / 4 + i] = 4; }
 	cmgp[0] = 0x22; cmgp[0xC0 / 4 + 2] = 0x11; cmgp[0xE0 / 4 + 2] = 0x11; cmgp[0xE0 / 4] = 0x33;
 	per1[0x40 / 4] = 0x1000; per1[0x44 / 4] = 0x8; per1[0xE0 / 4] = 0x111111; per1[0xE8 / 4] = 0x111111;
-	if (!strcmp(t, "buckv")) { pm[0x0E] = 0x80; }
+	if (!strcmp(t, "buckv")) { pm[0x0D] = 0xD8; pm[0x0E] = 0x80; }
 	if (!strcmp(t, "ldobusy")) { pm[0x23] = 0x98; }
-	if (!strcmp(t, "ldoon")) { pm[0x23] = 0xB0; pm[0x0D] = 0xC8; }
-	if (!strcmp(t, "bboff")) { pm[0x0F] = 0x08; }
+	if (!strcmp(t, "ldoon")) { pm[0x23] = 0xB0; pm[0x0D] = 0xD8; pm[0x0E] = 0x90; pm[0x0F] = 0xD8; }
+	if (!strcmp(t, "bbv")) { pm[0x10] = 0x70; }
+	if (!strcmp(t, "bbdrop")) { drop_reg = 0x0F; }
+	if (!strcmp(t, "buckdrop")) { drop_reg = 0x0E; }
 	if (!strcmp(t, "pmstuck")) { stuck = 0; }
 	if (!strcmp(t, "stuck")) { stuck = 1; }
 	if (!strcmp(t, "dead")) { dead = 0; }
@@ -280,6 +285,7 @@ int main(int argc, char **argv)
 	}
 	if ((per1[0x44 / 4] & 8) != 8) { same = 0; }
 	if (cm_level == 1) { assert(!nsaid[0] && !nsaid[1]); }
+	else if (cm_level == 3) { assert(strcmp(t, "good") || (runs[0] == 2 && runs[1] == 2)); }
 	else if (!strcmp(t, "good")) { check_said(0, 1); check_said(1, 1); assert(runs[0] == 1 && runs[1] == 1); }
 	else if (!strcmp(t, "partner") || !strcmp(t, "nostream")) { check_said(0, 2); check_said(1, 2); }
 	assert(!left_on);                       /* the power never goes while it streams */
@@ -291,58 +297,63 @@ int main(int argc, char **argv)
 text = open(os.path.join(ROOT, 'xnu/patches/0270-s21-camera.sh')).read()
 src = re.search(r"<<'EOF_SWEET_SRC'\n(.*?)\nEOF_SWEET_SRC\n", text, re.S)[1]
 part = src.split('/* HOST-TEST-BEGIN', 1)[1].split('*/\n', 1)[1].split('/* HOST-TEST-END', 1)[0]
-OK = ('tele 3x: model 30a1 rev a2 = S5K3J1', 'tele 10x: model 30a1 rev a2 = S5K3J1', 'done')
+OK = ('camera supply on (was off)', 'tele 3x: model 30a1 rev a2 = S5K3J1', 'tele 10x: model 30a1 rev a2 = S5K3J1', 'done')
 CASES = {
     'good': ('11', OK),
-    'ldoon': ('11', OK),                                                    # already on and right: used, left on
-    'dead': ('11', ('tele 3x: no answer', OK[1], 'done')),
-    'stuck': ('01', ('tele 3x: its I2C is not idle', OK[1], 'done')),
-    'other': ('11', (OK[0], 'tele 10x: model 30b1 rev a2, NOT a 3J1', 'done')),
-    'buckv': ('00', ('BUCK2 voltage is 80, not 90', 'done')),
+    'ldoon': ('11', ('camera supply on (was on)',) + OK[1:]),                                                    # already on and right: used, left on
+    'dead': ('11', ('tele 3x: no answer', OK[2], 'done')),
+    'stuck': ('01', ('tele 3x: its I2C is not idle', OK[2], 'done')),
+    'other': ('11', (OK[1], 'tele 10x: model 30b1 rev a2, NOT a 3J1', 'done')),
+    'buckv': ('00', ('rail 0d is on at 80, not 90', 'done')),
+    'buckdrop': ('00', ('rail 0d did not take its voltage (40 -> 40)', 'done')),
     'ldobusy': ('00', ('rail 23 is on at 18, not 30', 'done')),
-    'drop': ('01', ('rail 21 did not turn on', OK[1], 'done')),
-    'pins': ('01', ('tele 3x: pins in other use', OK[1], 'done')),
-    'bboff': ('00', ('the camera supply (BB 08) is off',)),
+    'drop': ('01', ('rail 21 did not take its voltage', OK[2], 'done')),
+    'pins': ('01', ('tele 3x: pins in other use', OK[2], 'done')),
+    'bbv': ('00', ('the camera supply is set to 70',)),
+    'bbdrop': ('00', ('rail 0f did not turn on (18 -> 18)', 'done')),
     'pmstuck': ('00', ('camera PMIC bus in use or not idle',)),
     'pmpins': ('00', ('camera PMIC bus in use or not idle',)),
 }
 S = '1824x1368, 1431 lines a frame'
 # s21cam=2: name -> (which sensors came alive, what the log says, how many 'start 0' lines count 17 to 19 frames in 0.6 s)
 CASES2 = {
-    'good': ('11', (OK[0], 'tele 3x: tables in, ' + S, 'start 0, ', ' = streaming', 'tele 3x: stream off (counter ff)', OK[1],
+    'good': ('11', (OK[1], 'tele 3x: tables in, ' + S, 'start 0, ', ' = streaming', 'tele 3x: stream off (counter ff)', OK[2],
                     'tele 10x: tables in, ' + S, ' = streaming', 'tele 10x: stream off (counter ff)', 'done'), 2),
-    'other': ('11', (OK[0], ' = streaming', 'NOT a 3J1', 'done'), 1),
-    'dead': ('11', ('tele 3x: no answer', OK[1], ' = streaming', 'done'), 1),
-    'partner': ('11', ('start 0, 0 frames', 'NOT streaming', 'start 1, ', ' = streaming', OK[1], 'done'), 2),
-    'nostream': ('11', ('start 0, 0 frames', 'start 1, 0 frames', OK[1], 'start 0, 0 frames', 'start 1, 0 frames', 'done'), 0),
-    'nostop': ('11', (' = streaming', 'stream off not seen', OK[1], 'done'), 2),
-    'nack': ('11', ('tele 3x: global table stopped at', '(0a7a)', OK[1], 'global table stopped at', 'done'), 0),
-    'nackon': ('11', ('stream on was refused', 'stream off refused', OK[1], 'done'), 0),
+    'other': ('11', (OK[1], ' = streaming', 'NOT a 3J1', 'done'), 1),
+    'dead': ('11', ('tele 3x: no answer', OK[2], ' = streaming', 'done'), 1),
+    'partner': ('11', ('start 0, 0 frames', 'NOT streaming', 'start 1, ', ' = streaming', OK[2], 'done'), 2),
+    'nostream': ('11', ('start 0, 0 frames', 'start 1, 0 frames', OK[2], 'start 0, 0 frames', 'start 1, 0 frames', 'done'), 0),
+    'nostop': ('11', (' = streaming', 'stream off not seen', OK[2], 'done'), 2),
+    'nack': ('11', ('tele 3x: global table stopped at', '(0a7a)', OK[2], 'global table stopped at', 'done'), 0),
+    'nackon': ('11', ('stream on was refused', 'stream off refused', OK[2], 'done'), 0),
 }
 def two(*w):
-    return ('tele 3x: ',) + w + (OK[1],) + w + ('done',)
+    return ALONE + ('tele 3x: ',) + w + ('tele 10x: ',) + w + ('done',)
 
 
+ALONE = ('tele 3x: start 0, ', ' = streaming', 'tele 10x: start 0, ', ' = streaming')
 UP = 'receiver up at 331 MHz'
 GOT = "frames of the sensor's 1"
-# s21cam=3: the sensor's own count must come out as in s21cam=2, whatever the receiver does
+# s21cam=3: both sensors alone first; then again with the receiver, whose failures must not change the sensor's own count
 CASES3 = {
-    'good': ('11', two(UP, '(domain was off, clock was 7/3)', ' = streaming', GOT, ' = receiving', 'after 200 ms 00000000/06', 'stream off (counter ff)'), 2),
-    'domon': ('11', two(UP, '(domain was on', ' = streaming', GOT, ' = receiving'), 2),
-    'norx': ('11', two(UP, ' = streaming', '0 frames of', '= NO frame got in'), 2),
-    'rxerr': ('11', two(UP, ' = streaming', GOT, '= frames WITH errors', 'after 200 ms 00000010'), 2),
-    'pwrno': ('11', two('the CSIS domain did not power up', ' = streaming'), 2),
-    'el3no': ('11', two('EL3 did not open the CSIS domain (7)', ' = streaming'), 2),
-    'el3off': ('10', (UP, ' = receiving', 'EL3 refused the power down (7)', 'stopping: something was not put back', 'done'), 1),
-    'ldov': ('11', two('PHY supply 57 is at 1c', ' = streaming'), 2),
-    'ldohigh': ('11', two('PHY supply 50 is at 14', ' = streaming'), 2),
-    'ldodrop': ('11', two('PHY supply 50 did not turn on (0a -> 0a)', ' = streaming'), 2),
-    'ldoread': ('11', two('PHY supply 50 not readable', ' = streaming'), 2),
-    'pll': ('11', two('PLL_SHARED4 is not ready', ' = streaming'), 2),
-    'busy': ('10', ('clock stayed busy', 'clock NOT restored', ' = streaming', 'stopping'), 1),
-    'partner': ('11', two('start 0, 0 frames', '0 frames of', UP, 'start 1, ', ' = streaming', ' = receiving'), 2),
-    'nackon': ('11', two(UP, 'stream on was refused', 'stream off refused'), 0),
-    'nack': ('11', ('global table stopped at', 'done'), 0),
+    'good': ('11', two(UP, '(domain was off, clock was 7/3)', ' = streaming', GOT, ' = receiving', 'after 200 ms 00000000/06', 'stream off (counter ff)'), 4),
+    'domon': ('11', two(UP, '(domain was on', ' = streaming', GOT, ' = receiving'), 4),
+    'norx': ('11', two(UP, ' = streaming', '0 frames of', '= NO frame got in'), 4),
+    'rxerr': ('11', two(UP, ' = streaming', GOT, '= frames WITH errors', 'after 200 ms 00000010'), 4),
+    'pwrno': ('11', two('the CSIS domain did not power up', ' = streaming'), 4),
+    'el3no': ('11', two('EL3 did not open the CSIS domain (7)', ' = streaming'), 4),
+    'el3off': ('11', ALONE + (UP, ' = receiving', 'EL3 refused the power down (7)', 'stopping: something was not put back', 'done'), 3),
+    'ldov': ('11', two('PHY supply 57 is at 1c', ' = streaming'), 4),
+    'ldohigh': ('11', two('PHY supply 50 is at 14', ' = streaming'), 4),
+    'ldodrop': ('11', two('PHY supply 50 did not turn on (0a -> 0a)', ' = streaming'), 4),
+    'ldoread': ('11', two('PHY supply 50 not readable', ' = streaming'), 4),
+    'pll': ('11', two('PLL_SHARED4 is not ready', ' = streaming'), 4),
+    'busy': ('11', ALONE + ('clock stayed busy', 'clock NOT restored', ' = streaming', 'stopping'), 3),
+    'partner': ('11', ('start 1, ', ' = streaming', 'start 1, ', ' = streaming', UP, '0 frames of', UP, 'start 1, ', ' = receiving', UP, UP,
+                       ' = receiving', 'done'), 4),
+    'other': ('11', ('start 0, ', ' = streaming', 'NOT a 3J1', 'tele 3x: receiver up', ' = receiving', 'done'), 2),
+    'nostream': ('11', ('no sensor streamed, the receiver is not tried', 'done'), 0),
+    'nackon': ('11', ('stream on was refused', 'no sensor streamed', 'done'), 0),
 }
 tables = re.search(r"<<'EOF_SWEET_SRC'\n(.*?)\nEOF_SWEET_SRC\n",
                    open(os.path.join(ROOT, 'xnu/patches/0272-s21-camera-3j1-tables.sh')).read(), re.S)[1]

@@ -20,7 +20,8 @@ cat > bsd/dev/sweet_camera.c <<'EOF_SWEET_SRC'
  *              I2C (0x2D)      reset     master clock              analog 2.8 V    core 1.05 V    CSIS
  *   3x  tele1  gpm6 (hsi2c44)  gpm19-0   gpg1-0, CIS_CLK0 26 MHz   gpp11-2 (LDO)   S2MPB02 LDO4   3
  *   10x tele2  gpm7 (hsi2c45)  gpm20-0   gpg1-2, CIS_CLK2 26 MHz   gpp11-0 (LDO)   S2MPB02 LDO5   4
- * Both: I/O 1.8 V = S2MPB02 LDO6, and BUCK2 (1.3 V) feeds the core LDOs. S2MPB02 = 0x59 on gpm0 (hsi2c38).
+ * Both: I/O 1.8 V = S2MPB02 LDO6, and BUCK2 (1.3 V) feeds the core LDOs. The buck-boost (3.5 V) feeds the chip's rails:
+ * Android turns it on at boot, we found it and BUCK2 (at 0.8 V) off (log 134). S2MPB02 = 0x59 on gpm0 (hsi2c38).
  * The autofocus and stabiliser rails stay off: they are not needed to answer on I2C.
  *
  * These are facts read in Samsung's GPL source for this phone (p3s_eur_openx_w01_r22.dts, s2mpb02-regulator.c,
@@ -110,7 +111,9 @@ cm_smc(uint64_t on)
 #define CM_MODEL    0x30A1U
 
 /* S2MPB02 registers. An LDO is one byte: bit 7 on, bits 6:0 the voltage from 0.6 V */
-#define PB_BB       0x0FU           /* buck-boost control: bits 7:6 on */
+#define PB_BB       0x0FU           /* buck-boost control: bits 7:6 on; next register: 2.6 V + 12.5 mV a step */
+#define PB_BB_LO    0x40U           /* 3.4 V; found at 0x48, 3.5 V. We never write its voltage */
+#define PB_BB_HI    0x50U           /* 3.6 V */
 #define PB_BUCK2    0x0DU           /* control: bits 7:6 on; the voltage is the next register */
 #define PB_BUCK2_V  0x90U           /* 1.3 V */
 #define PB_LDO4     0x21U
@@ -137,6 +140,7 @@ static const struct cm_cam cm_cams[2] = {
 };
 
 static int cm_level = 1;                /* s21cam */
+static int cm_rx_turn;                  /* s21cam=3, second time round: the receiver too */
 
 #define CM_GPP11    0x40U
 #define CM_GPG1     0xE0U
@@ -327,43 +331,36 @@ pb_wr(uint8_t reg, uint8_t v)
 	return cm_xfer(&pb, w, 2, NULL, 0);
 }
 
-struct cm_rail { uint8_t reg, was, touched; };
+struct cm_rail { uint8_t reg, was, was_v, touched; };
 
 /*
- * Turns a rail on. An LDO gets its voltage first and its on bit after; BUCK2 only its on bits. A rail that is
- * already on is left alone when it is right, and refused when it is not: somebody else is using it.
+ * Turns a rail on: its voltage first, its on bits after (a buck keeps the voltage in the next register). A rail that
+ * is already on is left alone when it is right, and refused when it is not: somebody else is using it.
  */
 static int
 cm_rail_on(struct cm_rail *r, uint8_t reg, uint8_t sel)
 {
-	uint8_t on = reg == PB_BUCK2 ? 0xC0U : 0x80U, v = 0, now = 0;
+	int buck = reg == PB_BUCK2 || reg == PB_BB;
+	uint8_t on = buck ? 0xC0U : 0x80U, now = 0, v;
 
 	r->reg = reg;
-	if (pb_rd(reg, &r->was)) {
+	if (pb_rd(reg, &r->was) || (buck && pb_rd(reg + 1, &r->was_v))) {
 		return -1;
 	}
-	v = r->was;
-	if (reg == PB_BUCK2) {
-		if (pb_rd(reg + 1, &now) || now != sel) {
-			cm_log("cam: S21CAM1 BUCK2 voltage is %02x, not %02x: left alone", now, sel);
-			return -1;
-		}
-	}
-	if (v & on) {
-		if (reg == PB_BUCK2 || (v & 0x7FU) == sel) {
+	v = buck ? r->was_v : r->was & 0x7FU;
+	if (r->was & on) {
+		if (v == sel) {
 			return 0;
 		}
-		cm_log("cam: S21CAM1 rail %02x is on at %02x, not %02x: left alone", reg, v & 0x7FU, sel);
+		cm_log("cam: S21CAM1 rail %02x is on at %02x, not %02x: left alone", reg, v, sel);
 		return -1;
 	}
 	r->touched = 1;                 /* before the write: one without an answer may still have landed */
-	if (reg != PB_BUCK2) {
-		v = sel;
-		if (pb_wr(reg, v)) {
-			return -1;
-		}
+	if (v != sel && (pb_wr(buck ? reg + 1 : reg, sel) || pb_rd(buck ? reg + 1 : reg, &now) || now != sel)) {
+		cm_log("cam: S21CAM1 rail %02x did not take its voltage (%02x -> %02x)", reg, v, now);
+		return -1;
 	}
-	v |= on;
+	v = (uint8_t)((buck ? r->was : sel) | on);
 	if (pb_wr(reg, v) || pb_rd(reg, &now) || now != v) {
 		cm_log("cam: S21CAM1 rail %02x did not turn on (%02x -> %02x)", reg, r->was, now);
 		return -1;
@@ -374,19 +371,22 @@ cm_rail_on(struct cm_rail *r, uint8_t reg, uint8_t sel)
 static int
 cm_rail_off(struct cm_rail *r)
 {
-	uint8_t now = 0;
+	int buck = r->reg == PB_BUCK2 || r->reg == PB_BB;
+	uint8_t now = 0, v = 0;
 
 	if (!r->touched) {
 		return 0;
 	}
 	for (int i = 0; i < 3; i++) {
-		if (!pb_wr(r->reg, r->was) && !pb_rd(r->reg, &now) && now == r->was) {
+		if (!pb_wr(r->reg, r->was) && !pb_rd(r->reg, &now) && now == r->was &&
+		    (!buck || (!pb_rd(r->reg + 1, &v) && (v == r->was_v || (!pb_wr(r->reg + 1, r->was_v) &&
+		    !pb_rd(r->reg + 1, &v) && v == r->was_v))))) {
 			r->touched = 0;
 			return 0;
 		}
 		delay(100);
 	}
-	cm_log("cam: S21CAM1 rail %02x NOT restored (%02x, was %02x)", r->reg, now, r->was);
+	cm_log("cam: S21CAM1 rail %02x NOT restored (%02x/%02x, was %02x/%02x)", r->reg, now, v, r->was, r->was_v);
 	return -1;
 }
 
@@ -839,7 +839,7 @@ cm_stream(const struct cm_cam *c, const struct cm_bus *b, int how)
 	if (how == 0 && (sn_table(c, b, "single", cm_3j1_single, CM_COUNT(cm_3j1_single)) || sn_wr(b, SN_PAGE, 0x4000, 2))) {
 		return -1;
 	}
-	got = cm_level >= 3 && !rx_on(c);       /* without it the sensor's own count still says something */
+	got = cm_rx_turn && !rx_on(c);       /* without it the sensor's own count still says something */
 	if (how == 0 ? sn_wr(b, SN_STREAM, 0x0103, 2) : sn_wr(b, SN_STREAM, 1, 1)) {
 		cm_log("cam: S21CAM2 %s: stream on was refused", c->name);
 		goto stop;                      /* it may have landed all the same */
@@ -888,7 +888,7 @@ stop:
 
 /* 0 = the sensor answered and is a 3J1; 1 = something else; -1 = no answer; -2 = not everything was put back */
 static int
-cm_probe(const struct cm_cam *c)
+cm_probe(const struct cm_cam *c, int *streams)
 {
 	struct cm_rail buck = { 0 }, io = { 0 }, core = { 0 };
 	struct cm_pin rst, vana, mclk, wire[2];
@@ -940,8 +940,13 @@ cm_probe(const struct cm_cam *c)
 		cm_log("cam: S21CAM1 %s: model %02x%02x rev %02x%s (%02x %02x %02x)", c->name, d[0], d[1], d[2],
 		    ret ? ", NOT a 3J1" : " = S5K3J1", d[3], d[4], d[5]);
 	}
-	if (ret == 0 && cm_level >= 2 && cm_stream(c, &bus, 0) == 1) {
-		(void)cm_stream(c, &bus, 1);
+	if (ret == 0 && cm_level >= 2) {
+		int e = cm_stream(c, &bus, 0);
+
+		if (e == 1) {
+			e = cm_stream(c, &bus, 1);
+		}
+		*streams = e == 0;
 	}
 	bad |= rx_bad;
 	cm_mclk_off(c->mclk, was);
@@ -964,7 +969,9 @@ static void
 cm_run(void)
 {
 	struct cm_pin wire[2];
+	struct cm_rail bb = { 0 };
 	uint8_t v[PB_REGS] = { 0 };
+	int streams[2] = { 0, 0 }, bad = 0;
 
 	pb.bank = cm_cmgp;
 	if (cm_bus_take(&pb, wire)) {
@@ -985,19 +992,34 @@ cm_run(void)
 		}
 		cm_log("cam: S21CAM1 S2MPB02 %02x:%s", i, line);
 	}
-	if (!(v[PB_BB] & 0xC0U)) {
-		cm_log("cam: S21CAM1 the camera supply (BB %02x) is off, stopping here", v[PB_BB]);
+	if (v[PB_BB + 1] < PB_BB_LO || v[PB_BB + 1] > PB_BB_HI) {
+		cm_log("cam: S21CAM1 the camera supply is set to %02x, not about 3.5 V: stopping here", v[PB_BB + 1]);
 		goto out;
 	}
-	for (int i = 0; i < 2; i++) {
-		int r = cm_probe(&cm_cams[i]);
-
-		if (r == -2) {
-			cm_log("cam: S21CAM1 stopping: something was not put back");
+	if (cm_rail_on(&bb, PB_BB, v[PB_BB + 1])) {
+		goto off;
+	}
+	cm_wait(2);
+	cm_log("cam: S21CAM1 camera supply on (was %s)", bb.touched ? "off" : "on");
+	/* s21cam=3: the sensors by themselves first, then the ones that streamed again with the receiver */
+	for (cm_rx_turn = 0; cm_rx_turn <= (cm_level >= 3) && !bad; cm_rx_turn++) {
+		if (cm_rx_turn && !streams[0] && !streams[1]) {
+			cm_log("cam: S21CAM3 no sensor streamed, the receiver is not tried");
 			break;
 		}
-		cm_wait(20);
+		for (int i = 0; i < 2 && !bad; i++) {
+			if (cm_rx_turn && !streams[i]) {
+				continue;
+			}
+			if (cm_probe(&cm_cams[i], &streams[i]) == -2) {
+				cm_log("cam: S21CAM1 stopping: something was not put back");
+				bad = 1;
+			}
+			cm_wait(20);
+		}
 	}
+off:
+	(void)cm_rail_off(&bb);
 	cm_log("cam: S21CAM1 done");
 out:
 	cm_restore(&wire[1]);
