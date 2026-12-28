@@ -7,6 +7,13 @@
   CP_CONFIGURATION b0 without the steps before it: that hangs the APM (PMIC, RTC, power key) until a reboot.
 - `tools/test_modem_power.py` passes (ASan/UBSan, every step made to fail). Owner's yes to prepare it 2026-12-27; backups of efs, sec_efs, cpefs and radio
   are made and off the phone. Steps and risk: `docs/modem.md`.
+- **Build: run 52219616469 on 33c1cd4, SUCCESS (2026-12-28 03:49-04:06 UTC), every verify step included.** `xnu-kernel` artifact 18019733413, ZIP SHA256
+  ee4035a984defe4c67c652f86db2c430f845bdb37683e67ee21da6833dbc9d5a.
+- **Package `modem-2.zip`: script ready, NOT built (branch claude/modem-kit2-pacote).** `tools/pack_modem2.py` puts that kernel and `s21cp=2` into kit 126's
+  BOOT and adds kit 127 to go back; its test passes with a made-up kernel. The session that wrote it could not download the artifact: its network
+  does not allow productionresultssa12.blob.core.windows.net. Next: get the kernel, run the script, hand the package to the owner.
+- The order was read again against Samsung's `pmucal_cp_exynos2100.h` and `pmucal_cp.c` (xfwdrev dd57fa9): the same registers, bits, waits and SMC arguments.
+- The owner's yes ends at this package. Stage 3 (firmware to RAM and the signature check) needs a new one.
 
 ## Modem, stage 1 (2026-12-27, branch claude/kit-modem on top of claude/kit126 ea78be6, stage 1 RAN on the phone, log 135)
 - `0280` (`bsd/dev/sweet_modem.c`) and `0281` (`sweet_ufs_radio_read()`, log prefix `cp:` kept), `S21CP1`, off by default, `s21cp=1` turns it on.

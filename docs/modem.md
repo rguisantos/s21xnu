@@ -75,3 +75,26 @@ início do iOS enquanto este kit estiver instalado.
 
 `tools/test_modem_power.py` roda o código do kernel contra um PMU, um monitor e um APM inventados: faz cada passo falhar e confere a ordem
 exata das gravações, as recusas, os limites de tempo e a volta.
+
+### O pacote `modem-2.zip`
+
+Kernel do run [52219616469](https://github.com/rguisantos/s21xnu/actions/runs/52219616469) (commit `33c1cd4`), que compilou e passou nos testes
+em 28/12/2026. `tools/pack_modem2.py` monta o pacote a partir do `kit127.zip` publicado e do kernel: a BOOT do kit 126 com esse kernel e
+`s21cp=2`, e o kit 127, sem mudança, para voltar. A base é o kit 126, como no `modem-1.zip`, que já rodou no aparelho; por isso o botão do
+Bluetooth do kit 127 não funciona durante o teste.
+
+    python3 tools/pack_modem2.py kit127.zip xnu-kernel.zip modem-2.zip
+
+O programa recusa um kernel sem `S21CP2`, um kit 127 diferente do publicado e qualquer mudança além do kernel e do argumento, e relê o pacote
+como o app faz. `tools/test_pack_modem2.py kit127.zip` testa isso com um kernel inventado. **O pacote com o kernel real ainda não foi montado.**
+
+A ordem de energia foi conferida outra vez, linha por linha, com `cal-if/exynos2100/pmucal_cp_exynos2100.h` e `cal-if/pmucal_cp.c` da Samsung
+(`xfwdrev/android_kernel_samsung_ex2100`, commit `dd57fa9`): registradores, bits, espera de 280 µs, limite de 200 ms e as chamadas ao monitor
+seguro são iguais. A Samsung relê `CP_CTRL_S` só para o log e não testa o APM; parar nesses dois casos é trava nossa.
+
+### Teste da etapa 2
+
+1. Aparelho frio, bateria acima de 30% e sem cabo USB. Instale **Modem, teste 2** pelo app.
+2. No iOS, espere 2 minutos e veja se os botões de volume e de ligar respondem.
+3. Volte pela Fox sem desligar antes, envie o log e instale **Kit 127 (voltar)**.
+4. Se travar, segure Volume para baixo e o botão de ligar, entre na Fox e envie o log. Não repita o teste.
