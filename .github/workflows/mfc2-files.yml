@@ -1,0 +1,63 @@
+name: mfc2-files
+
+# The kernel and libs21mfc.dylib of two finished runs, together and small enough for the owner to hand over by phone. The package is
+# made elsewhere (tools/pack_video2.py), from a BOOT image that is in no public place.
+on:
+  push:
+    branches: [claude/video-mfc-2]
+    paths:
+      - .github/workflows/mfc2-files.yml
+
+permissions:
+  contents: read
+  actions: read
+
+env:
+  KERNEL_RUN: '52225438283'
+  LIB_RUN: '52228021619'
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Both runs passed, and what they built has not changed since
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          for r in "$KERNEL_RUN" "$LIB_RUN"; do
+            read -r sha result < <(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$r" --jq '.head_sha + " " + .conclusion')
+            test "$result" = success
+            if [ "$r" = "$KERNEL_RUN" ]; then git diff --quiet "$sha" HEAD -- xnu/patches; else git diff --quiet "$sha" HEAD -- userland/s21mfc; fi
+          done
+      - uses: actions/download-artifact@v4
+        with:
+          name: xnu-kernel
+          path: kernel
+          run-id: ${{ env.KERNEL_RUN }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: libs21mfc
+          path: lib
+          run-id: ${{ env.LIB_RUN }}
+          github-token: ${{ github.token }}
+      - name: Test and pack
+        run: |
+          K=kernel/kernel.development.sweet
+          (cd kernel && grep ' [ *]\{0,1\}\(\./\)\{0,1\}kernel\.development\.sweet$' SHA256SUMS | sha256sum -c)
+          python3 tools/test_swap_kernel.py "$K"
+          for m in 'S21MFC 5 session %u ends' S21BT127 S21HOT126 sweet-boot-args; do LC_ALL=C grep -aqF "$m" "$K"; done
+          mkdir out
+          cp "$K" lib/libs21mfc.dylib out/
+          (cd out && sha256sum kernel.development.sweet libs21mfc.dylib | tee SHA256SUMS)
+          echo "::notice title=mfc2-files::$(tr '\n' ' ' < out/SHA256SUMS)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mfc2-files
+          path: out
+          compression-level: 9
+          retention-days: 30
