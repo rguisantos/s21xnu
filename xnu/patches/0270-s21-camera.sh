@@ -1,6 +1,6 @@
 #!/bin/bash
 # S21 Ultra cameras: power the two S5K3J1 telephotos one at a time, read who they are (s21cam=1) and see them count frames
-# (s21cam=2, with the tables of 0272).
+# (s21cam=2, with the tables of 0272), then have the chip's own MIPI receiver count the same frames (s21cam=3).
 # dxb runs patches/*.sh from the XNU source root before applying *.patch.
 set -euo pipefail
 
@@ -13,7 +13,9 @@ cat > bsd/dev/sweet_camera.c <<'EOF_SWEET_SRC'
  *
  * For each sensor: rails on, master clock on, sensor out of reset, read model and revision over I2C, and put
  * everything back as it was. With s21cam=2 the sensor also gets its tables (1824x1368, 30 a second), streams for
- * 0.6 s while its own frame counter is read, and is stopped. The MIPI receiver is not touched in either.
+ * 0.6 s while its own frame counter is read, and is stopped. The MIPI receiver is not touched in either: with s21cam=3
+ * it is brought up around that same stream (CSIS power domain, clock, D-PHY, CSIS v5.4) and its frame counter and error
+ * bits are read too. No DMA: no picture reaches memory.
  *
  *              I2C (0x2D)      reset     master clock              analog 2.8 V    core 1.05 V    CSIS
  *   3x  tele1  gpm6 (hsi2c44)  gpm19-0   gpg1-0, CIS_CLK0 26 MHz   gpp11-2 (LDO)   S2MPB02 LDO4   3
@@ -22,10 +24,10 @@ cat > bsd/dev/sweet_camera.c <<'EOF_SWEET_SRC'
  * The autofocus and stabiliser rails stay off: they are not needed to answer on I2C.
  *
  * These are facts read in Samsung's GPL source for this phone (p3s_eur_openx_w01_r22.dts, s2mpb02-regulator.c,
- * cmucal-sfr.c, pinctrl-exynos-arm64.c); the code is ours. The register tables in sweet_camera_3j1.h are
+ * cmucal-sfr.c, pinctrl-exynos-arm64.c, is-hw-csi-v5_4.c, phy-exynos-mipi.c); the code is ours. The register tables in sweet_camera_3j1.h are
  * Samsung's (GPL-2.0). docs/camera.md has the full map.
  *
- * Boot-args: s21cam=1 or 2 turns it on (default off: nothing is touched), s21camwait=N seconds after boot (default 20).
+ * Boot-args: s21cam=1, 2 or 3 turns it on (default off: nothing is touched), s21camwait=N seconds after boot (default 20).
  */
 #if defined(ARM64_BOARD_CONFIG_SWEET)
 #include <sys/param.h>
@@ -41,13 +43,21 @@ cat > bsd/dev/sweet_camera.c <<'EOF_SWEET_SRC'
 
 extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
 extern void sweet_mali_log_str(const char *s);
+extern int s21_pmic_rd(unsigned speedy, unsigned type, unsigned reg, uint8_t *val);
+extern int s21_pmic_wr(unsigned speedy, unsigned type, unsigned reg, uint8_t value);
 
 #define CM_CMGP     0x14E30000U
 #define CM_PERIC1   0x10730000U
 #define CM_CMU_TOP  0x1A330000U
 #define CM_PMU      0x15860000U
+#define CM_CMU_CSIS 0x17000000U
+#define CM_SYS_CSIS 0x17020000U
+#define CM_CSIS3    0x17060000U
+#define CM_CSIS4    0x17070000U
+#define CM_DCPHY    0x170A0000U
 
 static vm_offset_t cm_cmgp, cm_peric1, cm_top;
+static vm_offset_t cm_pmu, cm_cmu, cm_sys, cm_csi[2], cm_phy;   /* the receiver, s21cam=3 */
 static int cm_chan;
 
 static void
@@ -80,6 +90,20 @@ cm_ms(void)
 	return ns / NSEC_PER_MSEC;
 }
 
+/* EL3, SMC_CMD_PREAPRE_PD_ONOFF for the CSIS domain: on = 1 after it is powered, 0 before it is cut. 0 = done */
+static uint64_t
+cm_smc(uint64_t on)
+{
+	register uint64_t x0 __asm__("x0") = 0x82000410ULL;
+	register uint64_t x1 __asm__("x1") = on;
+	register uint64_t x2 __asm__("x2") = 0x17010204ULL;
+	register uint64_t x3 __asm__("x3") = 2;
+
+	__asm__ volatile ("dsb sy\n smc #0" : "+r"(x0), "+r"(x1), "+r"(x2), "+r"(x3) : :
+	    "x4", "x5", "x6", "x7", "x8", "x9", "x10", "x11", "x12", "x13", "x14", "x15", "x16", "x17", "cc", "memory");
+	return x0;
+}
+
 /* HOST-TEST-BEGIN: tools/test_camera.py compiles from here to HOST-TEST-END against a made-up PMIC and sensors */
 #define CM_PMIC     0x59U
 #define CM_SENSOR   0x2DU
@@ -104,11 +128,12 @@ struct cm_cam {
 	uint32_t i2c, rst;              /* CMGP banks */
 	uint32_t vana, mclk;            /* gpp11 pin, gpg1 pin = clock number */
 	uint8_t core;                   /* S2MPB02 LDO */
+	uint8_t rx;                     /* receiver: 0 = CSIS3, 1 = CSIS4 */
 };
 
 static const struct cm_cam cm_cams[2] = {
-	{ "tele 3x",  0xC0, 0x260, 2, 0, PB_LDO4 },
-	{ "tele 10x", 0xE0, 0x280, 0, 2, PB_LDO5 },
+	{ "tele 3x",  0xC0, 0x260, 2, 0, PB_LDO4, 0 },
+	{ "tele 10x", 0xE0, 0x280, 0, 2, PB_LDO5, 1 },
 };
 
 static int cm_level = 1;                /* s21cam */
@@ -442,6 +467,350 @@ sn_table(const struct cm_cam *c, const struct cm_bus *b, const char *what, const
 	return 0;
 }
 
+/* ---- the receiver (s21cam=3) ---- */
+#define PD_CONF     0x1E80U         /* PMU: CSIS domain, bit 0 */
+#define PD_STAT     0x1E84U
+#define PMU_PHYISO  0x0710U         /* bit 0 = the camera PHYs are not isolated */
+#define SYS_PHYRST  0x0500U         /* bit 3 CSIS3, bit 4 CSIS4: 1 = out of reset */
+#define TOP_MUX     0x104CU         /* CMU_TOP to CSIS: 1 = PLL_SHARED4 (663 MHz) */
+#define TOP_DIV     0x1848U
+#define TOP_PLL4    0x028CU
+#define CMU_USER    0x0600U         /* CMU_CSIS: bit 4 = the clock of CMU_TOP, not the oscillator */
+#define CMU_BUSP    0x1800U
+#define CMU_QCH     0x31B4U
+#define PHY_BIAS    0x1000U
+#define CS_CTRL     0x004U          /* 0 on, 1 reset, 9:8 lanes - 1, 11:10 interleave, 20 Q-channel, 21 C-PHY */
+#define CS_MSK0     0x010U
+#define CS_SRC0     0x014U
+#define CS_MSK1     0x018U
+#define CS_SRC1     0x01CU
+#define CS_COUNT    0x500U
+#define CS_PHYCTRL  0x704U          /* 0 clock lane, 4:1 data lanes */
+#define CS_ERR0     0x00FFF07FU     /* start of transmission per lane, overflow (4), configuration (3), ECC, CRC, ID (0) */
+#define CS_ERR1     0x00000078U     /* lines (6) or width (5) not as announced, lost start (4) or end (3) of a frame */
+
+static struct {
+	struct { uint8_t reg, was, touched; } ldo[2];
+	uint32_t iso, rst, qch, user, busp, mux, div, bias[3];
+	uint32_t src0, src1, late0, late1, frames, ch1, ms_first;
+	int pd, clocks, phy, core;
+} rx;
+
+/* a clock register and its busy bit */
+static int
+rx_clk(vm_offset_t r, uint32_t v)
+{
+	R32(r) = v;
+	for (int i = 0; i < 100; i++) {
+		delay(10);
+		if (!(R32(r) & (1U << 16))) {
+			return 0;
+		}
+	}
+	return -1;
+}
+
+/* the PHY's two supplies on the main PMIC: 0.85 V first. Only the on bits are written, never a voltage */
+static int
+rx_ldos(const char *who)
+{
+	static const struct { uint8_t reg, lo, hi; } want[2] = {
+		{ 0x50, 0x08, 0x0C },           /* LDO13: 0.825 to 0.875 V */
+		{ 0x57, 0x2A, 0x2E },           /* LDO19: 1.75 to 1.85 V */
+	};
+
+	for (int i = 0; i < 2; i++) {
+		uint8_t v = 0, now = 0;
+
+		rx.ldo[i].reg = want[i].reg;
+		if (s21_pmic_rd(0, 1, want[i].reg, &v)) {
+			cm_log("cam: S21CAM3 %s: PHY supply %02x not readable", who, want[i].reg);
+			return -1;
+		}
+		rx.ldo[i].was = v;
+		if ((v & 0x3FU) < want[i].lo || (v & 0x3FU) > want[i].hi) {
+			cm_log("cam: S21CAM3 %s: PHY supply %02x is at %02x, not what we expect: left alone", who, want[i].reg, v);
+			return -1;
+		}
+		if (v & 0xC0U) {
+			continue;
+		}
+		rx.ldo[i].touched = 1;
+		if (s21_pmic_wr(0, 1, want[i].reg, v | 0xC0U) || s21_pmic_rd(0, 1, want[i].reg, &now) || now != (v | 0xC0U)) {
+			cm_log("cam: S21CAM3 %s: PHY supply %02x did not turn on (%02x -> %02x)", who, want[i].reg, v, now);
+			return -1;
+		}
+		delay(100);
+	}
+	return 0;
+}
+
+/* D-PHY v5.4, 4 lanes at 1807 Mbps, settle 9: values and order of Samsung's __set_phy_cfg_0504_0000_dcphy */
+static void
+rx_phy_set(vm_offset_t p, int dc)
+{
+	vm_offset_t b = cm_phy + PHY_BIAS;
+
+	for (uint32_t i = 0; i <= 4; i++) {
+		R32(p + i * 0x100) = 0;
+	}
+	delay(200);
+	R32(b) = 0x10;
+	R32(b + 4) = 0x110;
+	R32(b + 8) = 0x3223;
+	R32(p + 0x04) = 0x1450;
+	R32(p + 0x08) = 1;
+	R32(p + 0x0C) = 0xEA40;
+	R32(p + 0x10) = 2;
+	R32(p + 0x14) = 0x8600;
+	R32(p + 0x18) = 0x4000;
+	R32(p + 0x30) = 0x301;
+	R32(p) = 1;
+	for (uint32_t i = 0; i < 4; i++) {
+		vm_offset_t l = p + 0x100 + i * 0x100;
+
+		R32(l + 0x04) = 0x1450;
+		R32(l + 0x08) = 1;
+		R32(l + 0x0C) = 0xEA40;
+		R32(l + 0x10) = 0x304;          /* skew delay 3: 1500 to 2000 Mbps */
+		R32(l + 0x14) = 0x8600;
+		R32(l + 0x18) = 0x4000;
+		if (dc && i < 3) {
+			R32(l + 0x24) = 0x40;   /* CSIS3's lanes can also be C-PHY */
+		}
+		R32(l + 0x30) = (R32(l + 0x30) & ~0x1FFU) | 9U;
+		R32(l + 0x34) = 3;
+		R32(l + 0x40) |= 1U;
+		R32(l + 0x50) = 0x81A;
+		R32(l) = 1;
+	}
+	delay(200);
+}
+
+/* puts back what rx_on() did, as far as it got; -1 = something stayed changed */
+static int
+rx_off(const struct cm_cam *c)
+{
+	vm_offset_t s = cm_csi[c->rx], p = cm_phy + 0x2B00U + 0x800U * c->rx;
+	uint32_t bit = 8U << c->rx;
+	int bad = 0;
+
+	if (rx.core) {
+		R32(s + CS_PHYCTRL) &= ~0x1FU;
+		R32(s + CS_CTRL) &= ~1U;
+		R32(s + CS_MSK0) = 0;
+		R32(s + CS_MSK1) = 0;
+		R32(s + CS_CTRL) |= 1U << 1;
+		delay(100);
+		R32(s + CS_CTRL) |= 1U << 20;
+	}
+	if (rx.phy) {
+		for (uint32_t i = 0; i <= 4; i++) {
+			R32(p + i * 0x100) = 0;
+		}
+		R32(cm_sys + SYS_PHYRST) = (R32(cm_sys + SYS_PHYRST) & ~bit) | (rx.rst & bit);
+		for (uint32_t i = 0; i < 3; i++) {
+			R32(cm_phy + PHY_BIAS + i * 4) = rx.bias[i];
+		}
+		R32(cm_pmu + PMU_PHYISO) = rx.iso;
+	}
+	for (int i = 1; i >= 0; i--) {
+		uint8_t now = 0;
+
+		if (!rx.ldo[i].touched) {
+			continue;
+		}
+		if (s21_pmic_wr(0, 1, rx.ldo[i].reg, rx.ldo[i].was) || s21_pmic_rd(0, 1, rx.ldo[i].reg, &now) ||
+		    now != rx.ldo[i].was) {
+			cm_log("cam: S21CAM3 PHY supply %02x NOT restored (%02x, was %02x)", rx.ldo[i].reg, now, rx.ldo[i].was);
+			bad = -1;
+		}
+		delay(1000);
+	}
+	if (rx.clocks) {
+		R32(cm_cmu + CMU_QCH + 4 * c->rx) = rx.qch;
+		/* the block runs on the oscillator while its source changes back */
+		if (rx_clk(cm_cmu + CMU_USER, rx.user & ~(1U << 4)) || rx_clk(cm_top + TOP_DIV, rx.div) ||
+		    rx_clk(cm_top + TOP_MUX, rx.mux) || rx_clk(cm_cmu + CMU_BUSP, rx.busp) || rx_clk(cm_cmu + CMU_USER, rx.user)) {
+			cm_log("cam: S21CAM3 the receiver clock NOT restored");
+			bad = -1;
+		}
+	}
+	if (rx.pd == 2) {                       /* we powered the domain and EL3 opened it */
+		uint64_t e = cm_smc(0);
+
+		if (e) {
+			cm_log("cam: S21CAM3 EL3 refused the power down (%llx): the domain stays on", (unsigned long long)e);
+			return -1;
+		}
+		R32(cm_cmu + 0x30C0) = (R32(cm_cmu + 0x30C0) & ~7U) | 4U;
+		R32(cm_cmu + 0x31C4) = (R32(cm_cmu + 0x31C4) & ~7U) | 4U;
+		R32(cm_cmu + 0x31C0) = (R32(cm_cmu + 0x31C0) & ~7U) | 4U;
+		R32(cm_cmu + 0x0800) &= ~(1U << 24);
+		R32(cm_pmu + PD_CONF) &= ~1U;
+		for (int i = 0; i < 1000 && (R32(cm_pmu + PD_STAT) & 1U); i++) {
+			delay(10);
+		}
+		if (R32(cm_pmu + PD_STAT) & 1U) {
+			cm_log("cam: S21CAM3 the CSIS domain did NOT power down");
+			bad = -1;
+		}
+	}
+	return bad;
+}
+
+/* the receiver, ready and waiting for the sensor; 0 = up. On a failure it is already undone, unless rx_bad says so */
+static int rx_bad;
+
+static int
+rx_on(const struct cm_cam *c)
+{
+	vm_offset_t s = cm_csi[c->rx], p = cm_phy + 0x2B00U + 0x800U * c->rx;
+	uint32_t bit = 8U << c->rx, v, pll;
+	uint64_t e;
+
+	if (rx_bad) {
+		return -1;
+	}
+	bzero(&rx, sizeof(rx));
+	/* power, then the secure side opens the registers: nothing in the block is touched before both */
+	if (!(R32(cm_pmu + PD_STAT) & 1U)) {
+		rx.pd = 1;
+		R32(cm_pmu + PD_CONF) |= 1U;
+		for (int i = 0; i < 1000 && !(R32(cm_pmu + PD_STAT) & 1U); i++) {
+			delay(10);
+		}
+		if (!(R32(cm_pmu + PD_STAT) & 1U)) {
+			R32(cm_pmu + PD_CONF) &= ~1U;
+			cm_log("cam: S21CAM3 %s: the CSIS domain did not power up", c->name);
+			return -1;
+		}
+	}
+	e = cm_smc(1);
+	if (e) {
+		/* powering down needs the same registers: the domain stays on, idle */
+		cm_log("cam: S21CAM3 %s: EL3 did not open the CSIS domain (%llx)%s", c->name, (unsigned long long)e,
+		    rx.pd ? ", left powered" : "");
+		return -1;
+	}
+	if (rx.pd) {
+		rx.pd = 2;
+	}
+
+	/* 663 MHz / 2: four lanes at 1807 Mbps need 181 MHz at four pixels a clock */
+	v = R32(cm_top + TOP_PLL4);
+	pll = (v >> 8) & 0x3FU ? (26U * ((v >> 16) & 0x3FFU) / ((v >> 8) & 0x3FU)) >> (v & 7U) : 0;
+	if (!(v & (1U << 29)) || pll < 400 || pll > 700) {
+		cm_log("cam: S21CAM3 %s: PLL_SHARED4 is not ready (%08x)", c->name, v);
+		goto fail;
+	}
+	rx.user = R32(cm_cmu + CMU_USER);
+	rx.busp = R32(cm_cmu + CMU_BUSP);
+	rx.qch = R32(cm_cmu + CMU_QCH + 4 * c->rx);
+	rx.mux = R32(cm_top + TOP_MUX);
+	rx.div = R32(cm_top + TOP_DIV);
+	rx.clocks = 1;
+	if (rx_clk(cm_cmu + CMU_USER, rx.user & ~(1U << 4)) || rx_clk(cm_top + TOP_DIV, (rx.div & ~0xFU) | 1U) ||
+	    rx_clk(cm_top + TOP_MUX, (rx.mux & ~7U) | 1U) || rx_clk(cm_cmu + CMU_BUSP, (rx.busp & ~7U) | 3U) ||
+	    rx_clk(cm_cmu + CMU_USER, rx.user | (1U << 4))) {
+		cm_log("cam: S21CAM3 %s: the receiver clock stayed busy", c->name);
+		goto fail;
+	}
+	R32(cm_cmu + CMU_QCH + 4 * c->rx) = (rx.qch & ~7U) | 1U;
+
+	v = R32(s);
+	if ((v >> 16) != 0x0504U || (R32(s + CS_CTRL) & 1U)) {
+		cm_log("cam: S21CAM3 %s: receiver version %08x control %08x, left alone", c->name, v, R32(s + CS_CTRL));
+		goto fail;
+	}
+	if (rx_ldos(c->name)) {
+		goto fail;
+	}
+	rx.iso = R32(cm_pmu + PMU_PHYISO);
+	rx.rst = R32(cm_sys + SYS_PHYRST);
+	for (uint32_t i = 0; i < 3; i++) {
+		rx.bias[i] = R32(cm_phy + PHY_BIAS + i * 4);
+	}
+	rx.phy = 1;
+	R32(cm_pmu + PMU_PHYISO) = rx.iso | 1U;
+
+	rx.core = 1;
+	R32(s + CS_CTRL) |= 1U << 1;
+	for (int i = 0; i < 20 && (R32(s + CS_CTRL) & (1U << 1)); i++) {
+		delay(10);
+	}
+	if (R32(s + CS_CTRL) & (1U << 1)) {
+		cm_log("cam: S21CAM3 %s: the receiver stayed in reset", c->name);
+		goto fail;
+	}
+	R32(cm_sys + SYS_PHYRST) &= ~bit;
+	rx_phy_set(p, c->rx == 0);
+	R32(cm_sys + SYS_PHYRST) |= bit;
+
+	/* four lanes, D-PHY, channels told apart by virtual channel; 0 = the image, 1 = the focus pixels */
+	R32(s + CS_CTRL) = (R32(s + CS_CTRL) & ~((1U << 21) | (1U << 20) | (3U << 10) | (3U << 8) | (1U << 3))) |
+	    (2U << 10) | (3U << 8);
+	R32(s + CS_PHYCTRL) = (R32(s + CS_PHYCTRL) & ~0x1FU) | (0xFU << 1);
+	R32(s + 0x40) = (0U << 16) | (2U << 12) | (0x2BU << 2);         /* RAW10, four pixels a clock */
+	R32(s + 0x44) = (1368U << 16) | 1824U;
+	R32(s + 0x50) = (1U << 16) | (2U << 12) | (0x2BU << 2);
+	R32(s + 0x54) = (342U << 16) | 1824U;
+	R32(s + 0x600) &= ~(1U << 31);
+	R32(s + 0x690) |= 1U << 23;
+	R32(s + CS_COUNT) = 0;
+	R32(s + CS_COUNT + 4) = 0;
+	R32(s + CS_SRC0) = 0xFFFFFFFFU;
+	R32(s + CS_SRC1) = 0xFFFFFFFFU;
+	R32(s + CS_MSK0) = 0x00FFF07FU;                                 /* the lines go nowhere: nobody took the interrupt */
+	R32(s + CS_MSK1) = 0x7FU;
+	R32(s + 0x0C) = 0xFU;
+	R32(s + CS_PHYCTRL) |= 1U;
+	R32(s + CS_CTRL) |= 1U;
+	cm_log("cam: S21CAM3 %s: receiver up at %u MHz, control %08x, PHY %08x (domain was %s, clock was %x/%x)", c->name,
+	    pll / 2, R32(s + CS_CTRL), R32(s + 0x700), rx.pd ? "off" : "on", rx.mux & 7U, rx.div & 0xFU);
+	return 0;
+fail:
+	rx_bad |= rx_off(c);
+	return -1;
+}
+
+/* the error bits since the last call; ms since the stream was asked for */
+static void
+rx_poll(const struct cm_cam *c, unsigned ms)
+{
+	vm_offset_t s = cm_csi[c->rx];
+	uint32_t a = R32(s + CS_SRC0), b = R32(s + CS_SRC1);
+
+	R32(s + CS_SRC0) = a;
+	R32(s + CS_SRC1) = b;
+	rx.src0 |= a;
+	rx.src1 |= b;
+	if (ms >= 200) {
+		rx.late0 |= a;
+		rx.late1 |= b;
+	}
+	rx.frames = R32(s + CS_COUNT);
+	rx.ch1 = R32(s + CS_COUNT + 4);
+	if (rx.frames && !rx.ms_first) {
+		rx.ms_first = ms ? ms : 1;
+	}
+}
+
+static void
+rx_report(const struct cm_cam *c, unsigned sensor, unsigned ms)
+{
+	vm_offset_t s = cm_csi[c->rx];
+	const char *said = "NO frame got in";
+
+	if (rx.frames >= 5) {
+		said = (rx.late0 & CS_ERR0) || (rx.late1 & CS_ERR1) ? "frames WITH errors" : "receiving";
+	}
+	cm_log("cam: S21CAM3 %s: %u frames of the sensor's %u in %u ms, focus %u, first at %u ms = %s", c->name, rx.frames, sensor,
+	    ms, rx.ch1, rx.ms_first, said);
+	cm_log("cam: S21CAM3 %s: int %08x/%08x, after 200 ms %08x/%02x, lost %x/%x, size %x/%x, PHY %08x", c->name, rx.src0, rx.src1,
+	    rx.late0, rx.late1, R32(s + 0x614), R32(s + 0x61C), R32(s + 0x624), R32(s + 0x62C), R32(s + 0x700));
+}
+
 /*
  * Tables in, stream on, 0.6 s of the sensor's own frame counter, stream off. How 0 = alone, as Samsung starts these
  * two on this phone; how 1 = the plain start of the global table, for a sensor that waits for a partner in how 0.
@@ -454,7 +823,7 @@ cm_stream(const struct cm_cam *c, const struct cm_bus *b, int how)
 	uint8_t v[4] = { 0 }, n[2] = { 0 }, prev = 0xFF, cur = 0xFF, first = 0xFF;
 	unsigned frames = 0, lost = 0, ms;
 	uint64_t t0;
-	int ret = -1, off;
+	int ret = -1, off, got = 0;
 
 	if (sn_table(c, b, "global", cm_3j1_global, CM_COUNT(cm_3j1_global)) ||
 	    sn_table(c, b, "mode", cm_3j1_1824x1368, CM_COUNT(cm_3j1_1824x1368)) || sn_wr(b, SN_EMBED, 0, 1)) {
@@ -470,6 +839,7 @@ cm_stream(const struct cm_cam *c, const struct cm_bus *b, int how)
 	if (how == 0 && (sn_table(c, b, "single", cm_3j1_single, CM_COUNT(cm_3j1_single)) || sn_wr(b, SN_PAGE, 0x4000, 2))) {
 		return -1;
 	}
+	got = cm_level >= 3 && !rx_on(c);       /* without it the sensor's own count still says something */
 	if (how == 0 ? sn_wr(b, SN_STREAM, 0x0103, 2) : sn_wr(b, SN_STREAM, 1, 1)) {
 		cm_log("cam: S21CAM2 %s: stream on was refused", c->name);
 		goto stop;                      /* it may have landed all the same */
@@ -477,6 +847,9 @@ cm_stream(const struct cm_cam *c, const struct cm_bus *b, int how)
 	t0 = cm_ms();
 	do {
 		cm_wait(10);
+		if (got) {
+			rx_poll(c, (unsigned)(cm_ms() - t0));
+		}
 		if (sn_rd(b, SN_COUNT, &cur, 1)) {
 			lost++;
 			continue;
@@ -495,6 +868,10 @@ cm_stream(const struct cm_cam *c, const struct cm_bus *b, int how)
 	ret = frames >= 5 ? 0 : 1;
 	cm_log("cam: S21CAM2 %s: start %d, %u frames in %u ms (counter %02x to %02x, %u reads lost)%s", c->name, how, frames,
 	    ms, first, cur, lost, ret ? ", NOT streaming" : " = streaming");
+	if (got) {
+		rx_poll(c, ms);
+		rx_report(c, frames, ms);
+	}
 stop:
 	off = sn_wr(b, SN_STREAM, 0, 1);
 	cur = 0;
@@ -503,6 +880,9 @@ stop:
 		(void)sn_rd(b, SN_COUNT, &cur, 1);
 	}
 	cm_log("cam: S21CAM2 %s: stream off%s (counter %02x)", c->name, off ? " refused" : cur == 0xFF ? "" : " not seen", cur);
+	if (got) {
+		rx_bad |= rx_off(c);
+	}
 	return ret;
 }
 
@@ -560,9 +940,10 @@ cm_probe(const struct cm_cam *c)
 		cm_log("cam: S21CAM1 %s: model %02x%02x rev %02x%s (%02x %02x %02x)", c->name, d[0], d[1], d[2],
 		    ret ? ", NOT a 3J1" : " = S5K3J1", d[3], d[4], d[5]);
 	}
-	if (ret == 0 && cm_level == 2 && cm_stream(c, &bus, 0) == 1) {
+	if (ret == 0 && cm_level >= 2 && cm_stream(c, &bus, 0) == 1) {
 		(void)cm_stream(c, &bus, 1);
 	}
+	bad |= rx_bad;
 	cm_mclk_off(c->mclk, was);
 	cm_restore(&mclk);
 	cm_low(rst.bank, 0);
@@ -612,7 +993,7 @@ cm_run(void)
 		int r = cm_probe(&cm_cams[i]);
 
 		if (r == -2) {
-			cm_log("cam: S21CAM1 stopping: a rail was not put back");
+			cm_log("cam: S21CAM1 stopping: something was not put back");
 			break;
 		}
 		cm_wait(20);
@@ -635,15 +1016,25 @@ cm_thread(void *arg, wait_result_t wr)
 		secs = 20;
 	}
 	cm_wait((unsigned)secs * 1000);
-	vm_offset_t pmu = ml_io_map(CM_PMU, 0x4000);
+	cm_pmu = ml_io_map(CM_PMU, 0x4000);
 	cm_cmgp = ml_io_map(CM_CMGP, 0x1000);
 	cm_peric1 = ml_io_map(CM_PERIC1, 0x1000);
 	cm_top = ml_io_map(CM_CMU_TOP, 0x4000);
-	if (!pmu || !cm_cmgp || !cm_peric1 || !cm_top) {
+	if (!cm_pmu || !cm_cmgp || !cm_peric1 || !cm_top) {
 		return;
 	}
-	/* the receiver's power domain, only read: the next step needs it on */
-	cm_log("cam: S21CAM1 start, step %d, CSIS domain %x/%x", cm_level, R32(pmu + 0x1E80), R32(pmu + 0x1E84));
+	if (cm_level >= 3) {
+		cm_cmu = ml_io_map(CM_CMU_CSIS, 0x4000);
+		cm_sys = ml_io_map(CM_SYS_CSIS, 0x4000);
+		cm_csi[0] = ml_io_map(CM_CSIS3, 0x1000);
+		cm_csi[1] = ml_io_map(CM_CSIS4, 0x1000);
+		cm_phy = ml_io_map(CM_DCPHY, 0x4000);
+		if (!cm_cmu || !cm_sys || !cm_csi[0] || !cm_csi[1] || !cm_phy) {
+			return;
+		}
+	}
+	/* the receiver's power domain, only read here */
+	cm_log("cam: S21CAM1 start, step %d, CSIS domain %x/%x", cm_level, R32(cm_pmu + PD_CONF), R32(cm_pmu + PD_STAT));
 	cm_run();
 }
 
@@ -654,7 +1045,7 @@ s21_camera_start(void)
 	thread_t th;
 
 	PE_parse_boot_argn("s21cam", &on, sizeof(on));
-	if (on != 1 && on != 2) {
+	if (on < 1 || on > 3) {
 		return;
 	}
 	cm_level = on;

@@ -11,13 +11,19 @@
   page 0x4000 is selected again before the stream write, which Samsung's code does not do.
 - `0273` (`S21TURN`, on, `s21turn=0` undoes it): the scaler stand-in does the flips and quarter turns of request +0x20, which the camera preview needs.
   Adapted from ios-redfin (the owner said yes to ios-redfin and NamiOS code for camera and video on 2026-12-28). Requests without the bits
-  are unchanged. Host test `tools/test_scaler_turn.py`. Not in `camera-1.zip`, not run on the phone.
+  are unchanged. Host test `tools/test_scaler_turn.py`. Not in `camera-1.zip`, not run on the phone. CI run 52205236371 (7a1165b,
+  `macos-15-intel`) passed, kernel SHA-256 `70bbd231f2cc7ad5d2502d9eeabd9f3d23d3c4518b29293cbd9e583fc8841a26`.
+- `0270` + `s21cam=3` (`S21CAM3`), includes steps 1 and 2: the CSIS receiver around the same 0.6 s stream (power domain, EL3 call 0x82000410, clock from
+  PLL_SHARED4 / 2, S2MPS23 LDO13/LDO19 on bits only, D-PHY v5.4, CSIS3 for the 3x and CSIS4 for the 10x), its frame counter 0x500 and error bits, all
+  undone after. No DMA, no interrupt. Values and order from Samsung's p3s source. Not in `camera-1.zip`. Not proven: the EL3 call from our kernel,
+  331 MHz at the camera block's idle voltage, divider values after power-up. A refused register access there panics the kernel, so try it only after
+  a good `s21cam=2` log.
 - The tables are GPL-2.0 (the owner said yes on 2026-12-28, with licence and credit): `LICENSES/README.md`, with the open GPL/APSL point about
   handing out a kernel binary that carries them. `tools/camera/import_3j1.py` regenerates the patch; the result was compared entry by entry.
 - Hardware map, sources, next steps and how to read the log: `docs/camera.md` (Portuguese). Host test: `tools/test_camera.py`.
 - Guesses until a log says otherwise: SCL is pin 0 of each bus (as on the haptics bus), the autofocus and stabiliser rails are not needed to answer,
   and which 3J1 is the 3x one.
-- Next: the owner's boot with `s21cam=2`, then the CSIS receiver (domain, PHY, its frame counter).
+- Next: the owner's boot with `s21cam=2`, then `s21cam=3`, then DMA of one raw frame.
 - CI: run 52198864374 (622a4eb, `macos-15-intel`) passed, artifact 18013040116. Kernel SHA-256
   `2b3ad2f5310e0c5c834950f4e5121658d1b4921ff413731f7f26d1c886690b1c`; on the kit 123 BOOT with `s21cam=2`:
   `7759cc539469d961ed783071c9beeafd7b45b81ee4f1f78ee23d68cd8db5a011`. It carries kit 126's kernel changes. Package `camera-1.zip`, given to the

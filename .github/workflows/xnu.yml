@@ -190,6 +190,7 @@ jobs:
           grep -q 'sc_turn_copy(sk, sp, sr, dk, dp, dr, &m, turn);' dxb/xnu/iokit/Kernel/arm/SweetMali.cpp
           LC_ALL=C grep -aqF 'S21TURN' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
           LC_ALL=C grep -aqF 'S21CAM2' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
+          LC_ALL=C grep -aqF 'S21CAM3' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
           LC_ALL=C grep -aqF 'S21CAM1' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
 
       - name: Verify Kit 77 extended GPU pool

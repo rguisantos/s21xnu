@@ -1,6 +1,6 @@
 # Câmeras do S21 Ultra: mapa do hardware e plano
 
-Estado em 2026-12-28: etapas 1 e 2 escritas (`0270` e `0272`, `s21cam=1` e `s21cam=2`). **Nada disto rodou no aparelho.** O que está nas tabelas foi
+Estado em 2026-12-28: etapas 1 a 3 escritas (`0270` e `0272`, `s21cam=1`, `2` e `3`). **Nada disto rodou no aparelho.** O que está nas tabelas foi
 lido no código, não medido.
 
 ## O que há no aparelho
@@ -28,9 +28,11 @@ Bancos de pinos: CMGP 0x14E30000 (gpmN em N x 0x20), PERIC1 0x10730000 (gpp11 +0
 Mux 0x1018 bit 0 (0 = oscilador de 26 MHz), divisor 0x1814 bits 4:0, porta 0x201C (bit 20 manual, bit 21 aberta), Q-channel 0x3004
 (bit 0 em 0, bit 1 em 1). Ocupado = bit 16 do mux e do divisor.
 
-### Receptor (só levantado, sem código)
+### Receptor (usado por `s21cam=3`)
 - Domínio CSIS: PMU 0x15861E80 bit 0 liga, 0x15861E84 bit 0 confirma. Depois vêm uma chamada ao EL3 (`SMC_CMD_PREAPRE_PD_ONOFF`, endereço
   0x17010204) e a volta da S2MPU pelo hipervisor. Sem isso o DMA não deve funcionar.
+- Relógio: CMU_TOP mux 0x104C e divisor 0x1848 (bits 3:0), depois CMU_CSIS 0x17000600 bit 4 (0 = oscilador), divisor do barramento de
+  registradores 0x17001800, Q-channel 0x170031B4 (CSIS3) e 0x170031B8 (CSIS4). 4 vias a 1807 Mbps em RAW10 pedem pelo menos 181 MHz.
 - PHY: isolamento no PMU 0x710, reset em 0x17020500 (bit 3 para CSIS3), CSIS3 em 0x170A2B00, CSIS4 em 0x170A3300. Alimentação: LDO13
   (0,85 V) e LDO19 (1,8 V) do S2MPS23. `is-hw-csi-v5_4` (PABLO 9.1.0); o S20 usa a v5_3.
 - DMA: 0x17099000, 0x1709A000, 0x1709B000 e 0x1709C000 (cada um com quatro canais e um bloco comum em +0x400), entradas 0x17020420 a 0x1702042C.
@@ -49,7 +51,8 @@ sensor, então uma etapa serve para as duas. A principal (108 MP) e a frontal (4
 1. **Identificação (`0270`, `S21CAM1`).** Liga uma tele por vez, lê o modelo e desfaz tudo. *Escrita, falta o aparelho.*
 2. **Tabelas e contador de quadros (`0272`, `S21CAM2`).** Carrega as tabelas do 3J1 e lê o contador do próprio sensor (registrador 0x0005),
    ainda sem receptor. *Escrita, falta o aparelho.*
-3. Receptor: domínio CSIS, PHY e contador de quadros do CSIS (0x500). No S20 esta foi a parte que mais demorou.
+3. **Receptor (`S21CAM3`).** Domínio CSIS, relógio, D-PHY e contador de quadros do CSIS (0x500), sem DMA. *Escrita, falta o aparelho.*
+   No S20 esta foi a parte que mais demorou.
 4. DMA e uma foto crua, conferida no computador.
 5. `/dev/redwood-camera` e a parte do iOS (mediaserverd, app Câmera), com cor e exposição na CPU.
    A parte do iOS virá do DenialOfGravity/ios-redfin (96c45b3, MIT): mesma interface, no iOS 16.7.16, com ganchos por classe e método em vez de
@@ -84,15 +87,40 @@ A Samsung deixa a página 0x2000 selecionada antes de ligar a transmissão; o dr
 diferença proposital, ainda não provada. O sensor transmite por 0,6 s com o receptor do chip desligado; o Jesvi-iOS tem o mesmo teste para a
 câmera traseira do S20.
 
-O driver só escreve nos registradores 0x0D e 0x21 a 0x23 do S2MPB02, nos quatro registradores de cada relógio e nos pinos da tabela, e devolve
-os valores que leu. No sensor, só com `s21cam=2`, escreve as tabelas e os registradores 0x0118 e 0x0100. `tools/test_camera.py` confere isso com um PMIC e dois sensores simulados, inclusive com falhas.
+Com `s21cam=1` ou `2` o driver só escreve nos registradores 0x0D e 0x21 a 0x23 do S2MPB02, nos quatro registradores de cada relógio e nos pinos da tabela, e devolve
+os valores que leu. No sensor, só com `s21cam=2`, escreve as tabelas e os registradores 0x0118 e 0x0100. `tools/test_camera.py` confere isso com um PMIC, dois sensores e um
+receptor simulados, inclusive com falhas; o receptor simulado falha se for tocado sem energia ou antes do EL3.
+
+## Testar a etapa 3
+Só depois de um log bom da etapa 2: sem quadros no sensor, o receptor não tem o que receber. `s21cam=3` inclui as duas anteriores. Entre as
+tabelas e o início da transmissão o driver:
+
+1. Liga o domínio CSIS (se estiver desligado) e pede ao EL3 que abra os registradores. Nada do bloco é tocado antes disso.
+2. Põe o relógio em 331 MHz (PLL_SHARED4 / 2) e o barramento de registradores em 1/4 disso.
+3. Confere a versão do receptor (5.4) e se ele está livre, e liga LDO13 e LDO19 do S2MPS23 só se já estiverem na tensão esperada.
+4. Configura a D-PHY e o receptor com os valores da Samsung: 4 vias, 1807 Mbps, settle 9, RAW10, canal 0 = imagem 1824x1368, canal 1 = foco 1824x342.
+5. No fim desfaz na ordem inversa e desliga o domínio, se foi ele que ligou.
+
+Linhas do log:
+- `receiver up at 331 MHz`: domínio, EL3, relógio e PHY aceitaram a configuração.
+- `N frames of the sensor's M ... = receiving`: a etapa deu certo. N deve ficar a um ou dois quadros de M.
+- `= NO frame got in`: o sensor transmite e o receptor não vê. Olhar `int`: bits 16 a 23 (sincronismo por via) apontam settle ou vias; tudo zero
+  aponta PHY isolada, sem energia ou CSIS trocado entre as duas teles.
+- `= frames WITH errors`: depois de 200 ms ainda há erro. Bit 4 = relógio lento, 3 = configuração, 2 = ECC, 1 = CRC, 0 = tipo de dado não esperado; no
+  segundo número, 40 e 20 = altura e largura diferentes, 10 e 08 = começo e fim de quadro perdidos. Os erros dos primeiros 200 ms são normais no início.
+- `EL3 did not open the CSIS domain`: a chamada segura foi recusada; o domínio fica ligado e ocioso até reiniciar.
+- `stopping: something was not put back`: a segunda tele não é testada. Reinicie e mande o log.
+
+O que não está provado: o valor de reset dos divisores depois de ligar o domínio, 331 MHz com a tensão que o iOS deixa no bloco das câmeras, e a
+abertura pelo EL3 a partir do nosso kernel. Um acesso recusado pelo hardware nesse bloco derruba o kernel: o aparelho reinicia, e a volta é
+instalar a BOOT anterior. Por isso esta etapa fica separada da 2.
 
 ## Giro da imagem (`0273`)
 A prévia da câmera pede ao conversor de imagem um quarto de volta (opções em +0x20: bit 0 vertical, bit 1 horizontal, bit 2 90 graus à
 direita; 7 = 90 à esquerda). O nosso substituto copiava sem girar. Agora gira e espelha entre BGRA, 420v, 420f e w30r, com recorte e escala.
 Fica ligado, porque pedidos sem esses bits seguem o caminho antigo; `s21turn=0` desliga. No log, `S21TURN` mostra os primeiros giros e o tempo.
 Adaptado do ios-redfin (APSL 2.0, crédito em `LICENSES/README.md`). `tools/test_scaler_turn.py` confere todos os formatos. Não rodou no aparelho e não
-está no `camera-1.zip`.
+está no `camera-1.zip`. Compilado no run 52205236371 (7a1165b), SHA-256 do kernel `70bbd231f2cc7ad5d2502d9eeabd9f3d23d3c4518b29293cbd9e583fc8841a26`.
 
 ## Kit de teste 1
 `camera-1.zip`, entregue ao dono nos arquivos do projeto e não publicado: instala pelo app S21 Kits ("Escolher kit"), com `s21cam=2` e a volta
