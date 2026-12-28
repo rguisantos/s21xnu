@@ -1,0 +1,12 @@
+diff --git a/bsd/dev/sweet_ufs.c b/bsd/dev/sweet_ufs.c
+--- a/bsd/dev/sweet_ufs.c
++++ b/bsd/dev/sweet_ufs.c
+@@ -3036,6 +3036,8 @@ sweet_ufs_init(void)
+ 	s21usb_init();
+ 	extern void s21_modem_start(void);
+ 	s21_modem_start();                      /* 0280: only reads, and only with s21cp=1 */
++	extern void s21_modem_power_start(void);
++	s21_modem_power_start();                /* 0282: modem power on and off, only with s21cp=2 */
+ 	return 0;
+ }
+ 

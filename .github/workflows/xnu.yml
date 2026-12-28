@@ -68,6 +68,9 @@ jobs:
       - name: Modem host tests (stage 1, reads only)
         run: python3 tools/test_modem.py
 
+      - name: Modem host tests (stage 2, power on and off)
+        run: python3 tools/test_modem_power.py
+
       - name: Poster Metal registry regression
         run: python3 tools/test_poster_0215.py
 
@@ -179,12 +182,14 @@ jobs:
           LC_ALL=C grep -aqF 'S21HOT126' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
           LC_ALL=C grep -aqF 'S21BT126' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
 
-      - name: Verify the modem patches (0280-0281) applied
+      - name: Verify the modem patches (0280-0283) applied
         run: |
           if [ ! -f xnu/patches/0280-s21-modem.sh ]; then exit 0; fi
           grep -q 's21_modem_start' dxb/xnu/bsd/dev/sweet_ufs.c
           grep -q '"cp:", 3' dxb/xnu/bsd/dev/sweet_mali.c
+          grep -q 's21_modem_power_start' dxb/xnu/bsd/dev/sweet_ufs.c
           LC_ALL=C grep -aqF 'S21CP1' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
+          LC_ALL=C grep -aqF 'S21CP2' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
 
       - name: Verify Kit 77 extended GPU pool
         if: github.ref_name == 'codex/ci-kit77' || github.ref_name == 'codex/ci-kit84' || github.ref_name == 'codex/ci-kit85'
