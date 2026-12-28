@@ -70,7 +70,8 @@ quando a tabela deles foi escrita, então uma falha só no HEVC não condena o H
   `/System/Library/VideoDecoders/ExampleIPB.videodecoder`, que exporta `ExampleIPBDecoderRegister`. O `mfc_decoder.c` do Scion poderia entrar assim.
 - O Safari manda um quadro e espera a resposta: o decodificador precisa trabalhar em ordem de decodificação (o `0260` já pede isso).
 - Uma segunda sessão deve ser recusada na criação, para o iOS cair no decodificador por software.
-- Fonte: `docs/namios-comparacao-p3s.md`, PR 138 do S21-baremetal. O código do NamiOS só entra com o sim do Romário.
+- Fonte: `docs/namios-comparacao-p3s.md`, PR 138 do S21-baremetal. O Romário disse sim em 28/12/2026 aos testes
+  `vtdecode` e `avplay` do NamiOS (MIT, com créditos).
 
 ## Teste no computador
 
