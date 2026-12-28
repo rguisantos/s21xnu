@@ -9,10 +9,10 @@
   are made and off the phone. Steps and risk: `docs/modem.md`.
 - **Build: run 52219616469 on 33c1cd4, SUCCESS (2026-12-28 03:49-04:06 UTC), every verify step included.** `xnu-kernel` artifact 18019733413, ZIP SHA256
   ee4035a984defe4c67c652f86db2c430f845bdb37683e67ee21da6833dbc9d5a.
-- **Package `modem-2.zip`: script ready, NOT built (branch claude/modem-kit2-pacote).** `tools/pack_modem2.py` puts that kernel and `s21cp=2` into kit 126's
-  BOOT and adds kit 127 to go back; its test passes with a made-up kernel. The session that wrote it could not download the artifact: its network
-  does not allow productionresultssa12.blob.core.windows.net. `modem2-kernel.yml` puts that kernel
-  alone (SHA256 e06b53659f7a0692…, 6.7 MB zipped) in run 52224694119's `modem2-kernel` for the owner to hand over. Next: run the script with it.
+- **Package `modem-2.zip` (branch claude/modem-kit2-pacote, project files `s21-modem/kit-2/`, 2026-12-28, NOT run on the phone).** SHA256
+  08b2db36aec84ea7cca95ed952087160dee150e02bcfa5a585f8399372d801d2, made by `tools/pack_modem2.py` from kernel e06b53659f7a0692… of that run: kit 126's
+  BOOT with this kernel and `s21cp=2`, image 3a61d6728264e17465cf9d97ec9a44ec9b4b5bd8bc8167b17d7d34a8bf191931, plus kit 127 unchanged to go back.
+  `modem2-kernel.yml` gives the kernel alone (run 52224694119); the owner handed it over. Next: his test and the log, lines `cp: S21CP2`.
 - The order was read again against Samsung's `pmucal_cp_exynos2100.h` and `pmucal_cp.c` (xfwdrev dd57fa9): the same registers, bits, waits and SMC arguments.
 - The owner's yes ends at this package. Stage 3 (firmware to RAM and the signature check) needs a new one.
 

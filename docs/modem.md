@@ -88,7 +88,11 @@ Bluetooth do kit 127 não funciona durante o teste.
 O `modem2-kernel.zip` (6,7 MB) sai do run [52224694119](https://github.com/rguisantos/s21xnu/actions/runs/52224694119): é só o kernel do run
 acima, SHA-256 `e06b53659f7a069287fe9a5ccf69fa8d03b7a70356673861a859c879cdcf44d1`, já posto e relido em uma imagem inventada de 64 MiB.
 O programa recusa qualquer outro kernel, um kit 127 diferente do publicado e qualquer mudança além do kernel e do argumento, e relê o pacote
-como o app faz. `tools/test_pack_modem2.py kit127.zip` testa isso com um kernel inventado. **O pacote com o kernel real ainda não foi montado.**
+como o app faz. `tools/test_pack_modem2.py kit127.zip` testa isso com um kernel inventado.
+
+**Montado em 28/12/2026, ainda não rodou no aparelho.** `modem-2.zip` tem SHA-256
+`08b2db36aec84ea7cca95ed952087160dee150e02bcfa5a585f8399372d801d2`, e a imagem do teste, `3a61d6728264e17465cf9d97ec9a44ec9b4b5bd8bc8167b17d7d34a8bf191931`.
+Relida e comparada com a do kit 126: mudam só o kernel e `s21cp=2`. A imagem do kit 127 é byte a byte a publicada.
 
 A ordem de energia foi conferida outra vez, linha por linha, com `cal-if/exynos2100/pmucal_cp_exynos2100.h` e `cal-if/pmucal_cp.c` da Samsung
 (`xfwdrev/android_kernel_samsung_ex2100`, commit `dd57fa9`): registradores, bits, espera de 280 µs, limite de 200 ms e as chamadas ao monitor
