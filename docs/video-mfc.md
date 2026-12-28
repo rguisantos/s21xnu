@@ -64,6 +64,14 @@ quando a tabela deles foi escrita, então uma falha só no HEVC não condena o H
 3. Criar o dispositivo para o `mediaserverd` e registrar o decodificador no VideoToolbox do iOS 16, com o código do Scion.
 4. Entregar os quadros direto em superfícies do iOS, sem cópia, e ligar a interrupção no lugar da espera.
 
+### Para a etapa do VideoToolbox (informação de outro estudo, não conferida aqui)
+
+- No iOS 16.7.16 (20H392), o projeto ios-redfin carrega o decodificador sem injeção, como
+  `/System/Library/VideoDecoders/ExampleIPB.videodecoder`, que exporta `ExampleIPBDecoderRegister`. O `mfc_decoder.c` do Scion poderia entrar assim.
+- O Safari manda um quadro e espera a resposta: o decodificador precisa trabalhar em ordem de decodificação (o `0260` já pede isso).
+- Uma segunda sessão deve ser recusada na criação, para o iOS cair no decodificador por software.
+- Fonte: `docs/namios-comparacao-p3s.md`, PR 138 do S21-baremetal. O código do NamiOS só entra com o sim do Romário.
+
 ## Teste no computador
 
 `python3 tools/test_mfc.py` compila o código do kernel contra um chip simulado: 26 casos, com a ordem dos passos e cada falha.
