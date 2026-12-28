@@ -27,6 +27,14 @@ A kit of its own on purpose: it may hang the phone. Kit 126 has been merged into
   (macos-15-intel): SUCCESS; kernel SHA256 ad9f2d858ef151c7655b1e0d7abdfd01ed4357b4270fac5b739263f66334dd4a. `alto-falante-2.zip` (SHA256
   2a86cb44c1db20d7069537223b304fd436467bfb49149acf8c1fa93204a55cec), step 1 image 95c115d059d6db95..., made on kit 126's BOOT. It replaces
   `alto-falante-1.zip`, which was never installed.
+- **Review (2026-12-28, branch claude/alto-falante-3 on f60634f, host only).** No step 1 log existed (last one was 138, the video kit). `alto-falante-2.zip`
+  checked: hashes, AVB, header, shim and command line equal kit 126's, ADT `s21snd=1`; its `swap_kernel.py` makes a good step 4 image from a made-up
+  83968-byte firmware. Facts checked against the sources: omnipha read both amplifiers on this model (35a40, A0, same pins, LDO2 0xEC); the 99 trims equal
+  Linux's `otp_map_1/2`; RDMA8/SIFS1/UAIF2 values and order equal t2s's `abox2`, which is the path that was heard (RDMA BIT_CTRL 3 included).
+  Fixed in 0260: OTP maps 6 and 8 are accepted and the header is logged, not required (as Linux); OTP words are read twice; step 1 logs OTP map, header,
+  irq4, irq1 and PWR_CTRL2 (read only). `alto-falante-2.zip` lacks this; if its step 4 says "trims not understood", use the new kernel.
+  Still open: t2s played through an enabled SysMMU with the ring mapped; we switch it off and give the physical address.
+  0260/0261 are also the numbers of the video kit's patches: renumber one when both are merged.
 - Next: the owner's log of step 1, then step 4.
 - Left for iOS sound: a kernel audio device with a high-pass filter, limiter and volume ceiling; `SweetAudio.driver` writing to it, and a rebuilt root.
 

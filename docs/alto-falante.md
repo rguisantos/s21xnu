@@ -49,12 +49,30 @@ O anel do DMA usa `0x95800000` a `0x9580FFFF`, na parte baixa da RAM que o XNU n
 |---|---|
 | `1: LDO2 ec` | Alimentação certa |
 | `1: SCL gpp9-2: 40 ok id 35a40 ...` | Amplificador respondeu. `SILENT` = não respondeu |
+| `1: amp 40 OTP map 2 header ...` | Só no driver de 28/12 em diante: o tipo dos ajustes de fábrica do amplificador. `(UNKNOWN)` = a etapa 4 vai parar antes de ligar |
 | `2: signature check -> 0` e `2: memory opened -> 0` | Hipervisor aceitou |
 | `3: DMA ... = 48000 Hz` | DMA andando na velocidade certa |
 | `4: tones done` | Os quatro bipes foram enviados |
 | `END: step 4 of 4 good` | Tudo certo até a etapa pedida |
 
 Se a etapa 3 der 48000 Hz e a 4 terminar sem som, a suspeita é o DMA ainda lendo zeros.
+
+## Revisão de 28/12/2026 (ramo `claude/alto-falante-3`)
+
+Conferido, só no computador, contra as fontes:
+
+- Os dois amplificadores já responderam neste mesmo modelo (SM-G998B) no Linux da omnipha: `35a40`, revisão `A0`, em `0x40` e `0x41`, nos mesmos
+  pinos e com o LDO2 em `EC`. É o que a etapa 1 deve mostrar.
+- Os 99 ajustes de fábrica do amplificador batem com a tabela do Linux; rotas, DMA e ordem de partida batem com o caminho que foi ouvido no S21+.
+- O `alto-falante-2.zip` está íntegro: a imagem da etapa 1 é a BOOT do kit 126 com o kernel novo e `s21snd=1`, e nada mais.
+
+Corrigido no driver, para o próximo kit (o `alto-falante-2.zip` não tem isto, e a etapa 1 dele não depende disto):
+
+- O driver só aceitava 3 dos 5 tipos de ajuste de fábrica que o Linux aceita e exigia um cabeçalho que o Linux não exige. Num amplificador
+  dos outros tipos, a etapa 4 pararia sem tocar. Agora aceita os 5 e lê cada palavra duas vezes, para um erro do barramento não virar ajuste.
+- A etapa 1 passa a mostrar esse tipo e o estado do amplificador, só com leitura.
+
+Continua sem resposta até o teste: se o hipervisor deixa o DMA ler a nossa faixa de memória, com a SysMMU desligada. No S21+ ela estava ligada.
 
 ## O que falta para o som do iOS
 

@@ -326,6 +326,7 @@ sn_amp_set(uint8_t addr, uint32_t reg, uint32_t mask, uint32_t val)
 #define SA_KEY          0x0040U
 #define SA_OTP          0x0400U
 #define SA_PWR1         0x2014U                 /* bit 0: on */
+#define SA_PWR2         0x2018U                 /* amplifier and boost enables; only read */
 #define SA_PLL          0x2C04U
 #define SA_FS           0x2C0CU
 #define SA_BST_PEAK     0x3808U                 /* (mA - 1600) / 50 + 0x10 */
@@ -387,29 +388,40 @@ sa_otp_bits(const uint32_t *otp, uint32_t *at, uint32_t n)
 	return (uint32_t)(v >> s) & ((1U << n) - 1U);
 }
 
+/* the OTP layouts that Linux's cs35l41 knows: 1 and 8 are one, 2, 3 and 6 the other; it asks no more of the chip */
+static int
+sa_otp_known(uint32_t id)
+{
+	return id == 1 || id == 2 || id == 3 || id == 6 || id == 8;
+}
+
 static int
 sa_trims(uint8_t a)
 {
-	uint32_t otp[32], id = 0, at = 2 * 32 + 16;
+	uint32_t otp[32], id = 0, at = 2 * 32 + 16, again;
 
 	if (sn_amp_rd(a, SA_OTPID, &id)) {
 		return -1;
 	}
-	for (uint32_t i = 0; i < 32; i++) {
-		if (sn_amp_rd(a, SA_OTP + 4 * i, &otp[i])) {
+	for (uint32_t i = 0; i < 32; i++) {     /* twice: a bit lost on our bus must not become a trim */
+		if (sn_amp_rd(a, SA_OTP + 4 * i, &otp[i]) || sn_amp_rd(a, SA_OTP + 4 * i, &again)) {
+			return -1;
+		}
+		if (otp[i] != again) {
+			sn_log("amp %02x: OTP word %u reads %08x, then %08x", a, i, otp[i], again);
 			return -1;
 		}
 	}
-	id &= 0xF;
-	if (id < 1 || id > 3 || (otp[1] & 0xFFFFFFFEU) != 0x1500U || (otp[2] & 0xFFFFU) != 0x300U) {
-		sn_log("amp %02x: trims not understood (id %u, %08x %08x)", a, id, otp[1], otp[2]);
+	sn_log("amp %02x: OTP map %u, header %08x %08x", a, id, otp[1], otp[2]);
+	if (!sa_otp_known(id)) {
+		sn_log("amp %02x: trims not understood", a);
 		return -1;
 	}
 	for (uint32_t i = 0; i < SA_TRIMS; i++) {
 		uint32_t n = sa_trim[i].bits, v = sa_otp_bits(otp, &at, n), old;
 		uint32_t reg = sa_trim[i].reg + (sa_trim[i].high ? 0x10000U : 0), mask = ((1U << n) - 1U) << sa_trim[i].shift;
 
-		if (id == 1 && reg == 0x4000U) {        /* OTP map 1 has a hole here */
+		if ((id == 1 || id == 8) && reg == 0x4000U) {   /* these two have a hole here */
 			continue;
 		}
 		if (sn_amp_rd(a, reg, &old) || sn_amp_wr(a, reg, (old & ~mask) | v << sa_trim[i].shift)) {
@@ -590,6 +602,20 @@ sn_look(void)
 	}
 	sn_log("1: SCL gpp9-%u: 40 %s id %x rev %02x, 41 %s id %x rev %02x", sn_scl, r[0] ? "SILENT" : "ok", id[0], rev[0],
 	    r[1] ? "SILENT" : "ok", id[1], rev[1]);
+	for (uint8_t i = 0; i < 2; i++) {               /* what step 4 will meet; only read */
+		uint8_t a = (uint8_t)(0x40 + i);
+		uint32_t v[6] = { 0 };
+		if (r[i]) {
+			continue;
+		}
+		if (sn_amp_rd(a, SA_OTPID, &v[0]) || sn_amp_rd(a, SA_OTP + 4, &v[1]) || sn_amp_rd(a, SA_OTP + 8, &v[2]) ||
+		    sn_amp_rd(a, SA_IRQ4, &v[3]) || sn_amp_rd(a, SA_PWR2, &v[4]) || sn_amp_rd(a, SA_IRQ1, &v[5])) {
+			sn_log("1: amp %02x stopped answering", a);
+			continue;
+		}
+		sn_log("1: amp %02x OTP map %u%s header %08x %08x, irq4 %08x irq1 %08x pwr2 %08x", a, v[0],
+		    sa_otp_known(v[0]) ? "" : " (UNKNOWN)", v[1], v[2], v[3], v[5], v[4]);
+	}
 	return !r[sn_amp == 2] && id[sn_amp == 2] == SA_ID ? 0 : -1;     /* the speaker asked for */
 }
 

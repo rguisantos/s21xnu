@@ -64,7 +64,7 @@ static void amp_write(int i, uint32_t a, uint32_t v)
 		if (!strcmp(T, "fault") && tones == 2) { REG(c, SA_IRQ1) |= 0x80000000U; }
 	}
 }
-static int scl = 1, sda = 1;
+static int scl = 1, sda = 1, flips;
 static void i2c_edge(void)
 {
 	uint32_t con = p2[SN_GPP9 / 4], dat = p2[SN_GPP9 / 4 + 1];
@@ -96,6 +96,8 @@ static void i2c_edge(void)
 				if (!(c->rw && c->n)) { c->drive0 = 1; }
 			} else if (c->rw && c->n) {
 				uint32_t v = REG(c, c->addr);
+				if (!strcmp(T, "flip") && c->addr == SA_OTP + 40 && c->n == 1 && c->bit == 0) { flips++; }
+				if (c->addr == SA_OTP + 40 && flips == 2) { v ^= 0x100; }
 				c->drive0 = !(v >> (31 - ((c->n - 1) * 8 + c->bit)) & 1);
 			}
 		}
@@ -188,9 +190,10 @@ int main(int argc, char **argv)
 	if (!strcmp(T, "ldo")) { ldo2 = 0x6C; }
 	if (!strcmp(T, "top")) { sn_amp = 2; }
 	for (int i = 0; i < 2; i++) {
-		REG(&chip[i], 0) = 0x35A40; REG(&chip[i], 4) = 0xA0; REG(&chip[i], SA_OTPID) = 2; REG(&chip[i], SA_IRQ4) = 2;
+		REG(&chip[i], 0) = 0x35A40; REG(&chip[i], 4) = 0xA0; REG(&chip[i], SA_OTPID) = !strcmp(T, "otp8") ? 8 : !strcmp(T, "otp6") ? 6 : !strcmp(T, "otp5") ? 5 : 2; REG(&chip[i], SA_IRQ4) = 2;
 		REG(&chip[i], SA_OTP + 4) = 0x1500; for (int k = 2; k < 32; k++) { REG(&chip[i], SA_OTP + 4 * k) = 0x9E3779B9U * (uint32_t)k; }
 		REG(&chip[i], SA_OTP + 8) = 0xABCD0300; REG(&chip[i], SA_GAIN) = 0x233; REG(&chip[i], SA_BST_PEAK) = 0x4A;
+		if (!strcmp(T, "header")) { REG(&chip[i], SA_OTP + 4) = 0x1700; }
 	}
 	if (strcmp(T, "noblob")) { sn_blob_size = 0x14800; sn_blob = malloc(sn_blob_size); for (unsigned i = 0; i < sn_blob_size; i++) { sn_blob[i] = (uint8_t)(i * 7 + (i >> 8)); } }
 	sn_pmu = PMU; sn_cmu = CMU; sn_abox = ABOX; sn_mmu = MMU; sn_p1 = P1; sn_p2 = P2;
@@ -239,11 +242,16 @@ with tempfile.TemporaryDirectory() as d:
     assert run('top')[:3] == (4, 4, 0)
     assert run('swapped')[:3] == (4, 4, 0)
     assert run('good', 1)[:4] == (1, 0, -10000, 0)              # step 1 leaves the audio block alone
+    for case in ('otp6', 'otp8', 'header'):                     # every OTP layout that Linux takes, whatever its header says
+        assert run(case)[:3] == (4, 4, 0), case
+    look = run('otp5', 1)
+    assert look[0] == 1 and look[4].count('(UNKNOWN)') == 2 and 'OTP map 2 header 00001500 abcd0300' in run('good', 1)[4]
+    assert 'OTP word 10 reads' in run('flip')[4]
     assert run('noblob', 1)[0] == 1
     assert run('good', 2)[:2] == (2, 0)
     assert run('good', 3)[:2] == (3, 0)
     for case, most in (('ldo', 0), ('pins', 0), ('silent', 0), ('noblob', 1), ('domainoff', 1), ('nopower', 1), ('badsig', 1),
-                       ('nostage2', 1), ('nopll', 2), ('stall', 2), ('novol', 3), ('fault', 3)):
+                       ('nostage2', 1), ('nopll', 2), ('stall', 2), ('novol', 3), ('fault', 3), ('otp5', 3), ('flip', 3)):
         got = run(case)
         assert got[0] == most, (case, got)
         assert got[1] == (2 if case == 'fault' else 0), (case, got)
