@@ -68,6 +68,9 @@ jobs:
       - name: Kit 127 host tests (Bluetooth transport name, command trace)
         run: python3 tools/test_kit127.py
 
+      - name: Kit 128 host tests (older LE commands, own address)
+        run: python3 tools/test_kit128.py
+
       - name: Poster Metal registry regression
         run: python3 tools/test_poster_0215.py
 
@@ -185,6 +188,12 @@ jobs:
           grep -q 'bt_quick_reset() || bt_bringup()' dxb/xnu/bsd/dev/s21_bt.c
           grep -q 'S21BT127' dxb/xnu/bsd/kern/kern_control.c
           LC_ALL=C grep -aqF 'BT_HCI_TRANSPORT=H4:POSIX:com.apple.uart.bluetooth' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
+
+      - name: Verify the Kit 128 patch (0255) applied
+        run: |
+          if [ ! -f xnu/patches/0255-s21-p3s-bt-legacy-le.patch ]; then exit 0; fi
+          grep -q 'bt_le_own_address(op, h + 4' dxb/xnu/bsd/dev/s21_bt.c
+          LC_ALL=C grep -aqF 'S21BT128' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
 
       - name: Verify Kit 77 extended GPU pool
         if: github.ref_name == 'codex/ci-kit77' || github.ref_name == 'codex/ci-kit84' || github.ref_name == 'codex/ci-kit85'

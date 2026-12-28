@@ -1,0 +1,207 @@
+S21 Ultra (p3s), kit 128: Bluetooth stays on (S21BT128). Log 136 (kit 127, 2026-12-27): bluetoothd now opens our control,
+sends 75 commands and leaves after the controller refused 0x200b (LE scan parameters) with status 0x0c, every time;
+Settings says that Bluetooth is not available. Two things, both from the Core specification, Vol 4 Part E:
+
+- 3.1.1: after an extended advertising command (0x204a here) the older scan commands are refused. Extended and Periodic
+  Advertising are taken out of the controller's LE feature list, so that bluetoothd does not send it.
+- 7.8.11: a scan with a random address that was never set is refused with 0x12. bluetoothd asks for one and sets none, so
+  the public address is used until it does.
+
+Seen first, with a Qualcomm controller, by scyx2611/fuxi-ios (records K); only the facts were used, no code.
+bt_le=0: as kit 127. Not run on the phone.
+
+diff --git a/bsd/dev/s21_bt.c b/bsd/dev/s21_bt.c
+index 00fdced..94e369b 100644
+--- a/bsd/dev/s21_bt.c
++++ b/bsd/dev/s21_bt.c
+@@ -107,24 +107,26 @@ void s21_bt_init(void);
+ 
+ static volatile uint8_t *bt_cmu;
+ static volatile uint8_t *bt_sw;
+ static volatile uint8_t *bt_uart;
+ static volatile uint8_t *bt_gpq0;
+ static volatile uint8_t *bt_gpm8;
+ static volatile uint8_t *bt_gpp14;
+ 
+ static uint32_t bt_fast = BT_DEFAULT_FAST;
+ static uint32_t bt_speed = BT_SLOW;
+ static uint32_t bt_fake = 1;
+ static uint32_t bt_reup = 1;
++static uint32_t bt_le = 1;              /* S21BT128 */
++static bool bt_le_random_set;
+ static uint32_t bt_frag = 0;
+ static uint32_t bt_acl_max_override = 0;
+ 
+ static bool bt_ready;
+ static bool bt_had_client;
+ static uint8_t bt_address[6] = { 0x02, 0x43, 0x89, 0x99, 0x8b, 0x01 };
+ 
+ static uint8_t *bt_hcd_buf;
+ static uint32_t bt_hcd_len;
+ /*
+  * S21BT124: Samsung's bcm4389C1_semco.hcd starts with one record that is not part of the patch:
+  *   4c fc 08  e8 23 2c 00  99 92 02 00       Write_RAM, 4 bytes to 0x002c23e8
+@@ -427,24 +429,83 @@ bt_say_cmd(uint16_t op)
+ 	}
+ }
+ 
+ static void
+ bt_say_answer(uint16_t op, uint8_t status, const char *how)
+ {
+ 	if (op != 0 && status != 0 && bt_say.bad < 40) {
+ 		bt_say.bad++;
+ 		bt_log("bt: S21BT127 %s %04x status %#x (after host cmd #%u)", how, op, status, bt_say.total);
+ 	}
+ }
+ 
++/*
++ * S21BT128: keep iOS on the older LE commands. bluetoothd scans with 0x200b and 0x200c, but it also sends 0x204a when the
++ * controller lists Periodic Advertising. The Core specification (Vol 4 Part E 3.1.1) has a controller that was given an
++ * extended advertising command refuse the older ones, and this one does: 0x200b got status 0x0c in log 136, twice, and
++ * bluetoothd left at once. So Extended and Periodic Advertising (LE features 12 and 13) are taken out of the answer to
++ * 0x2003. bt_le=0: the controller's own answer, and what bluetoothd sends is not touched.
++ */
++static uint8_t
++bt_le_features(uint16_t op, uint32_t at, uint8_t c)
++{
++	static unsigned said;
++
++	/* at: 0 packets, 1 and 2 opcode, 3 status, 4 to 11 the features */
++	if (!bt_le || op != 0x2003 || at != 5 || (c & 0x30U) == 0) {
++		return c;
++	}
++	if (said++ < 4) {
++		bt_log("bt: S21BT128 LE features byte 1: %02x -> %02x", c, c & 0xcfU);
++	}
++	return c & 0xcfU;
++}
++
++/*
++ * S21BT128: bluetoothd scans with a random address of its own (type 1) and never sets one, as Apple's controllers make
++ * theirs. Any other must refuse to start then (Vol 4 Part E 7.8.11, status 0x12). Until a 0x2005 has set one, the scan,
++ * advertising and connection parameters carry the public address (bit 0 off).
++ */
++static void
++bt_le_own_address(uint16_t op, uint8_t *params, uint32_t len)
++{
++	static unsigned said;
++	uint32_t at;
++
++	switch (op) {
++	case 0x0c03:
++		bt_le_random_set = false;
++		return;
++	case 0x2005:
++		bt_le_random_set = true;
++		return;
++	case 0x2006:            /* advertising parameters */
++	case 0x200b:            /* scan parameters */
++		at = 5;
++		break;
++	case 0x200d:            /* create connection */
++		at = 12;
++		break;
++	default:
++		return;
++	}
++	if (!bt_le || bt_le_random_set || len <= at || (params[at] & 1U) == 0) {
++		return;
++	}
++	if (said++ < 6) {
++		bt_log("bt: S21BT128 %04x own address type %u -> %u", op, params[at], params[at] & 0xfeU);
++	}
++	params[at] &= 0xfeU;
++}
++
+ static void
+ bt_pending_answered(uint16_t op, uint8_t status, const char *how)
+ {
+ 	bt_say_answer(op, status, how);
+ 	for (unsigned i = 0; i < BT_PENDING_MAX; i++) {
+ 		if (bt_pending[i].op == op && bt_pending[i].at != 0) {
+ 			bt_pending[i].at = 0;
+ 			if (status != 0 && bt_vendor_said++ < 20) {
+ 				bt_log("btv: vendor %#06x status %#x (%s)", op, status, how);
+ 			}
+ 			return;
+ 		}
+@@ -502,24 +563,27 @@ bt_rx_parse(uint8_t *cp)
+ 				lop = cp;
+ 			} else if (bt_rxp.got >= 1 && ((bt_rxp.got - 1) % 4) == 3 && lop != NULL) {
+ 				uint32_t done = (uint32_t)(*lop | ((uint32_t)c << 8));
+ 				uint32_t whole = bt_frags_completed(done);
+ 				bt_acl_out = bt_acl_out > done ? bt_acl_out - done : 0;
+ 				*lop = (uint8_t)whole;
+ 				*cp = (uint8_t)(whole >> 8);
+ 				thread_wakeup((event_t)&bt_acl_out);
+ 			}
+ 		}
+ 		if (bt_rxp.type == 0x04 && bt_rxp.hdr[0] == 0x0e && bt_rxp.got < 11) {
+ 			static uint8_t cc[11];
++			if (bt_rxp.got == 5) {
++				*cp = c = bt_le_features((uint16_t)(cc[1] | ((uint16_t)cc[2] << 8)), 5, c);
++			}
+ 			cc[bt_rxp.got] = c;
+ 			if (bt_rxp.got == 10 && cc[1] == 0x05 && cc[2] == 0x10 && cc[3] == 0) {
+ 				bt_acl_len_max = (uint32_t)(cc[4] | ((uint32_t)cc[5] << 8));
+ 				bt_acl_max = bt_acl_max_override != 0 ? bt_acl_max_override :
+ 				    (uint32_t)(cc[7] | ((uint32_t)cc[8] << 8));
+ 				bt_acl_out = 0;
+ 				bt_log("bt: S21BT110 ACL buffers %u x %u bytes", bt_acl_max, bt_acl_len_max);
+ 			}
+ 		}
+ 		if (bt_rxp.type == 0x04 && bt_rxp.got < 4) {
+ 			static uint8_t body[4];
+ 			body[bt_rxp.got] = c;
+@@ -1269,24 +1333,25 @@ bt_acl_take(void)
+ 	}
+ 	bt_acl_out++;
+ }
+ 
+ static errno_t
+ bt_send(__unused kern_ctl_ref ref, __unused u_int32_t unit, __unused void *unitinfo, mbuf_t m, __unused int flags)
+ {
+ 	if (mbuf_len(m) >= 4 && ((uint8_t *)mbuf_data(m))[0] == 0x01) {
+ 		uint8_t *h = (uint8_t *)mbuf_data(m);
+ 		uint16_t op = (uint16_t)(h[1] | ((uint16_t)h[2] << 8));
+ 
+ 		bt_say_cmd(op);
++		bt_le_own_address(op, h + 4, (uint32_t)mbuf_len(m) - 4U);
+ 		if ((op >> 10) == 0x3f) {
+ 			uint32_t plen = h[3], have = (uint32_t)mbuf_len(m) - 4U;
+ 
+ 			for (unsigned i = 0; i < 8; i++) {
+ 				if (bt_blocked[i] == op && op != 0 && bt_unit != 0) {
+ 					uint8_t ev[7] = { 0x04, 0x0e, 0x04, 0x01, (uint8_t)op, (uint8_t)(op >> 8), 0x00 };
+ 					mbuf_freem(m);
+ 					while (bt_rxp.state != 0) {
+ 						bt_msleep(1);
+ 					}
+ 					(void)ctl_enqueuedata(bt_ctl, bt_unit, ev, sizeof(ev), 0);
+ 					return 0;
+@@ -1509,24 +1574,25 @@ s21_bt_init(void)
+ 
+ 	if (started) {
+ 		return;
+ 	}
+ 	(void)PE_parse_boot_argn("sweetbt", &mode, sizeof(mode));
+ 	if (mode < 2) {
+ 		return;
+ 	}
+ 	started = 1;
+ 	(void)PE_parse_boot_argn("bt_baud", &bt_fast, sizeof(bt_fast));
+ 	(void)PE_parse_boot_argn("bt_hcd_skip", &bt_hcd_skip, sizeof(bt_hcd_skip));
+ 	(void)PE_parse_boot_argn("bt_stream", &bt_stream, sizeof(bt_stream));
++	(void)PE_parse_boot_argn("bt_le", &bt_le, sizeof(bt_le));
+ 	(void)PE_parse_boot_argn("bt_fake", &bt_fake, sizeof(bt_fake));
+ 	(void)PE_parse_boot_argn("bt_acl_max", &bt_acl_max_override, sizeof(bt_acl_max_override));
+ 	(void)PE_parse_boot_argn("bt_frag", &bt_frag, sizeof(bt_frag));
+ 	if (bt_fast < BT_SLOW || bt_fast > 1625000U) {
+ 		bt_fast = BT_DEFAULT_FAST;
+ 	}
+ 	bt_ring = kalloc_data(BT_RING_SIZE, Z_WAITOK | Z_ZERO);
+ 	if (bt_ring == NULL || !bt_uart_setup()) {
+ 		return;
+ 	}
+ 	if (kernel_thread_start(bt_start, NULL, &th) == KERN_SUCCESS) {
+ 		thread_deallocate(th);

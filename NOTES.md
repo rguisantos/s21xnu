@@ -70,6 +70,12 @@ values); the code is ours. Patches 0248 and 0249 are left free for kit 124.
   `155cb3a1351ac052831fe3ea9ba588273e5db1d488ddb25dd0fc8dfba3836835`, with `s21als=1` `faf3d24013aba0e009228531f2a0fc71f1e3b45fe64afd0b19b51db77db8d5b5`.
   Package `kit127.zip` in the private s21-kits repo, guide `docs/kit127.md`. Its `kit.json` has no `bases`: test kits of other branches
   (camera, speaker, video) may be the prepared image. Two swaps of the same kernel differ only in the lab signature. Not run on the phone.
+- **Log 136 (kit 127, 2026-12-27).** `bluetoothd` opens our control and starts the controller: 75 commands, 12 x 1021 byte ACL buffers, no UART overrun.
+  It leaves right after `0x200b` (LE scan parameters) gets status 0x0c, on both starts, and Settings says "indisponível". The controller refuses the
+  older LE commands because `bluetoothd` sent an extended one before (`0x204a`). `HCI_Reset for a new client: st=0`: the short restart works. 85 C at most.
+- **Kit 128 (branch `claude/kit128`, `0255`, `S21BT128`).** Takes Extended and Periodic Advertising out of the answer to `0x2003`, and makes scans use the
+  public address until a random one is set; `bt_le=0` undoes both. The same two steps brought the switch up on another port with a Qualcomm controller
+  (scyx2611/fuxi-ios, records K; facts only). `tools/test_kit128.py` passes.
 - Was next, with the phone cool: Bluetooth lines `S21BT126`, whether `S21HOT126` holds the gallery, and the power off (cable out). A power off erases the RAM
   log, so its result is in the `S21OFF125` lines of the *next* iOS start. The older plan was:
 - Next: the owner installs it and tests on the phone: power off (cable out) and Bluetooth first, then `s21als=1`. After that, kit 124's `libs21ci`
