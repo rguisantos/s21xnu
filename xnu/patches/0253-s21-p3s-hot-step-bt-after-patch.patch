@@ -1,0 +1,328 @@
+S21 Ultra (p3s), kit 126. Two things log 132 (kit 125, 2026-12-27) showed:
+
+1) Heat (S21HOT126, sweet_tmu.c, sweet_mali.c). The phone reset itself into the recovery ("105 C twice") about 90 s after
+   the start, in the wallpaper gallery. The SoC was at 62 C when iOS started and thermal step 4 did not hold it. Step 4
+   now comes at 90 C, and a step 5 at 95 C holds the A78 and X1 clusters at 533 MHz until 91 C. s21hot=0: as before.
+2) Bluetooth (S21BT126, s21_bt.c). With the extra record left out (0246) the controller took all 2113 patch records and
+   then did not answer the one HCI_Reset that followed. That reset is now tried six times: with more time, with CTS flow
+   control off, after BT_WAKE went low and high, and at 3 Mbaud. Each try says what came back.
+
+533 MHz as the lowest rate of both clusters is a fact from machetie/p3s-mainline's notes; no code was taken.
+Not run on the phone.
+
+diff --git a/bsd/dev/sweet_tmu.c b/bsd/dev/sweet_tmu.c
+index 583bb6c..cbbcc0f 100644
+--- a/bsd/dev/sweet_tmu.c
++++ b/bsd/dev/sweet_tmu.c
+@@ -210,137 +210,154 @@ tm_read(unsigned zone)
+ }
+ 
+ int
+ sweet_tmu_hottest(void)
+ {
+ 	int h = -1;
+ 	for (int z = 0; z < 4; z++) {
+ 		if (tm_temp[z] > h) {
+ 			h = tm_temp[z];
+ 		}
+ 	}
+ 	return h;
+ }
+ 
+ static int tm_ev;
+ /*
+  * 0187: thermal steps instead of one cap. Before, any CPU zone at 86 C (G3D 88 C) put every CPU cluster and the GPU
+  * on their lowest clocks until 6 C lower (log 27: four times in 20 s while charging, 13.6-14.2 ms a frame). Now the
+  * hottest CPU zone and the G3D zone each give a step, 1 to 4 at 78/82/86/92 C, left 4 C lower; step s takes the top s
+  * rungs from those clusters' (or the GPU's) ladders in the load governor (sweet_mali.c), and step 4 is the old cap
+  * (lowest rungs). Samsung's own zones (exynos2100 DTS) control at 70 C with power allocators and alert from 95 C;
+  * the Jesvi-iOS S20 port (Exynos 990, redwood_exynos_acpm.c) steps its clusters the same way. Boot-arg sweettsteps=0:
+  * the old cap. The 105 C reset is unchanged.
+  */
+ static int tm_steps = 1;
+-static const int tm_up[4] = { 78, 82, 86, 92 };
++/*
++ * S21HOT126 (kit 126): step 4 at 90 C instead of 92, and a step 5 at 95 C: the A78 and X1 clusters go to 533 MHz, half of
++ * step 4's 1040, until 91 C. Log 132 (kit 125): iOS started with the SoC at 62 C, step 4 from 91 C on did not hold it
++ * (97, 98, 99 C) and the 105 C reset came in the wallpaper gallery, about 90 s after the start. 533 MHz is the lowest
++ * rate Linux ports of this phone use for both clusters. Boot-arg s21hot=0: four steps as before.
++ */
++static int tm_nstep = 5;
++static int tm_up[5] = { 78, 82, 86, 90, 95 };
+ static int
+ tm_step(int cur, int t)
+ {
+ 	int s = cur;
+ 	if (t < 0) {
+ 		return cur;
+ 	}
+-	while (s < 4 && t >= tm_up[s]) {
++	while (s < tm_nstep && t >= tm_up[s]) {
+ 		s++;
+ 	}
+ 	while (s > 0 && t < tm_up[s - 1] - 4) {
+ 		s--;
+ 	}
+ 	return s;
+ }
+ 
+ static void
+ tm_thread(__unused void *arg, __unused wait_result_t w)
+ {
+-	int capped = 0, crit = 0, lastdec = 0, fails = 0, cstep = 0, gstep = 0;
++	int capped = 0, crit = 0, lastdec = 0, fails = 0, cstep = 0, gstep = 0, hot5 = 0, hot5said = 0;
+ 	uint32_t ticks = 0;
+ 	for (;;) {
+ 		int hot_cpu = 0, hot_gpu = 0, maxc = -1, ok = 0, maxcpu = -1;
+ 		for (unsigned z = 0; z < 4; z++) {
+ 			int t = tm_read(z);
+ 			tm_temp[z] = t;
+ 			if (t >= 0) {
+ 				ok++;
+ 				if (t > maxc) {
+ 					maxc = t;
+ 				}
+ 				if (z < 3 && t > maxcpu) {
+ 					maxcpu = t;
+ 				}
+ 				if (z < 3 && t >= (capped ? 80 : 86)) {
+ 					hot_cpu = 1;
+ 				}
+ 				if (z == 3 && t >= (capped ? 82 : 88)) {
+ 					hot_gpu = 1;
+ 				}
+ 			}
+ 		}
+ 		if (!ok) {
+ 			if (fails++ == 3) {
+ 				tm_log("dvfs tmu: no readings, thermal steps off (battery temperature still protects)");
+ 			}
+ 			if (fails > 3) {
+ 				return;
+ 			}
+ 		} else {
+ 			fails = 0;
+ 			int cap = hot_cpu || hot_gpu, dec = maxc >= 60 ? maxc / 10 : 0;
+ 			if (tm_steps) {
+ 				int cs = tm_step(cstep, maxcpu), gs = tm_step(gstep, tm_temp[3]);
+ 				if (cs != cstep || gs != gstep) {
+ 					tm_log("dvfs tmu: step cpu %d gpu %d at big %d mid %d little %d g3d %d C", cs, gs, tm_temp[0], tm_temp[1],
+ 					    tm_temp[2], tm_temp[3]);
+ 					sweet_thermal_steps(cs, gs);
+ 					cstep = cs;
+ 					gstep = gs;
+ 				}
+ 				cap = cs >= 4 || gs >= 4;
++				if ((cs >= 5) != hot5 && hot5said++ < 20) {
++					tm_log("dvfs tmu: S21HOT126 big clusters %s 533 MHz at %d C", cs >= 5 ? "held at" : "off", maxcpu);
++				}
++				hot5 = cs >= 5;
+ 			}
+ 			if (cap != capped) {
+ 				tm_log("dvfs tmu: %s at big %d mid %d little %d g3d %d C", cap ? "HOT: clocks held low" : "cooled: clocks released",
+ 				    tm_temp[0], tm_temp[1], tm_temp[2], tm_temp[3]);
+ 				sweet_thermal_src(2, cap);
+ 				capped = cap;
+ 			} else if ((ticks % 60) == 0 || dec > lastdec) {
+ 				tm_log("dvfs tmu: big %d mid %d little %d g3d %d C%s, step cpu %d gpu %d", tm_temp[0], tm_temp[1], tm_temp[2],
+ 				    tm_temp[3], capped ? " (capped)" : "", cstep, gstep);
+ 			}
+ 			lastdec = dec;
+ 			crit = maxc >= 105 ? crit + 1 : 0;
+ 			if (crit >= 2) {
+ 				tm_log("dvfs tmu: %d C twice: reset into the recovery", maxc);
+ 				sweet_reboot_recovery_ext("SoC over 105 C");
+ 			}
+ 		}
+ 		ticks++;
+ 		assert_wait_timeout((event_t)&tm_ev, THREAD_UNINT, 1000, NSEC_PER_MSEC);
+ 		thread_block(THREAD_CONTINUE_NULL);
+ 	}
+ }
+ 
+ int
+ sweet_tmu_start(void)
+ {
+ 	static int started;
+ 	int on = 1;
+ 	thread_t th;
+ 	if (started) {
+ 		return 0;
+ 	}
+ 	started = 1;
+ 	PE_parse_boot_argn("sweettmu", &on, sizeof(on));
+ 	PE_parse_boot_argn("sweettsteps", &tm_steps, sizeof(tm_steps));
++	int hot = 1;
++	PE_parse_boot_argn("s21hot", &hot, sizeof(hot));
++	if (!hot) {
++		tm_nstep = 4;
++		tm_up[3] = 92;
++	}
+ 	if (!on || tq_init() != 0) {
+ 		tm_log("dvfs tmu: off");
+ 		return -1;
+ 	}
+ 	uint32_t r1 = 0;
+ 	int ir = tq_xfer(&tq, 0x01U, &r1);   /* TMU_IPC_INIT, as exynos_acpm_tmu.c at probe */
+ 	int t0 = tm_read(0);
+ 	tm_log("dvfs tmu: ch%u len %u sz %u, init %d (%08x), big %d C", TM_CH, tq.len, tq.sz, ir, r1, t0);
+ 	if (kernel_thread_start(tm_thread, NULL, &th) == KERN_SUCCESS) {
+ 		thread_deallocate(th);
+ 	}
+ 	return 0;
+ }
+ #endif /* ARM64_BOARD_CONFIG_SWEET */
+diff --git a/bsd/dev/s21_bt.c b/bsd/dev/s21_bt.c
+index f85ea38..884f1b4 100644
+--- a/bsd/dev/s21_bt.c
++++ b/bsd/dev/s21_bt.c
+@@ -876,6 +876,63 @@ bt_stream_rec(uint16_t op, const uint8_t *params, uint8_t len)
+  * switched and the host did not hear it at the new rate. -2 says "the fast rate failed, the
+  * chip may be mid-way, power it down and go again at 115200"; -1 is anything else.
+  */
++/*
++ * S21BT126: is the patched firmware up? Log 132 (kit 125) is the first with the whole patch taken (2113 records, each
++ * answered); then one HCI_Reset, 250 ms after 0xfc4e, got no answer in 1 s and the round was given up. Linux ports of
++ * this phone go on at the download's rate after the same 250 ms, so 115200 comes first and most often, with more time
++ * and with CTS flow control off; then BT_WAKE low and high again, and the rate their device trees run at (3 Mbaud), in
++ * case the patch starts there. Every try says what came back.
++ */
++static int
++bt_wait_patched(void)
++{
++	static const struct { uint32_t baud, before, umcon; uint8_t wake; } tries[] = {
++		{ BT_SLOW, 0, 1U << 4, 0 },
++		{ BT_SLOW, 250, 0, 0 },
++		{ BT_SLOW, 1000, 1U << 4, 0 },
++		{ BT_SLOW, 100, 1U << 4, 1 },
++		{ 3000000U, 100, 1U << 4, 0 },
++		{ BT_SLOW, 2000, 0, 0 },
++	};
++	int st = -1;
++
++	for (unsigned i = 0; i < sizeof(tries) / sizeof(tries[0]); i++) {
++		char hex[3 * 12 + 1];
++		uint32_t h0, n;
++		uint32_t before;
++		int L = 0;
++
++		bt_msleep(tries[i].before);
++		if (tries[i].wake) {
++			bt_gpio_out(bt_gpp14, 0, 0);
++			bt_msleep(100);
++			bt_gpio_out(bt_gpp14, 0, 1);
++			bt_msleep(100);
++		}
++		(void)bt_uart_drain();
++		before = bt_ring_count();       /* what the controller said on its own since the last try */
++		bt_uart_baud(tries[i].baud);
++		bt_uart_reset_fifos();
++		bt_wr(UMCON, tries[i].umcon);
++		bt_ring_head = bt_ring_tail = 0;
++		h0 = bt_ring_head;
++		st = bt_hci_cmd(0x0c03, NULL, 0, NULL, 0, 1000);
++		n = bt_ring_head - h0;
++		hex[0] = '\0';
++		for (uint32_t k = 0; k < n && k < 12; k++) {
++			L += snprintf(hex + L, sizeof(hex) - (size_t)L, " %02x", bt_ring[(h0 + k) % BT_RING_SIZE]);
++		}
++		bt_log("bt: S21BT126 after the patch, try %u: %u baud, cts %s%s: HCI_Reset st=%d rx %u:%s (%u bytes before) "
++		    "ufstat=%08x umstat=%02x uerstat=%02x", i + 1, tries[i].baud, tries[i].umcon ? "on" : "off",
++		    tries[i].wake ? ", BT_WAKE toggled" : "", st, n, hex, before, bt_rd(UFSTAT), bt_rd(UMSTAT) & 0xffU,
++		    bt_rd(UERSTAT) & 0xffU);
++		if (st == 0) {
++			return 0;
++		}
++	}
++	return st;
++}
++
+ static int
+ bt_bringup_once(bool allow_fast, bool stream)
+ {
+@@ -980,6 +1037,8 @@ bt_bringup_once(bool allow_fast, bool stream)
+ 			st = bt_patchram_rec(records, op, bt_hcd_buf + at + 3, len);
+ 			if (op == 0xfc4e) {
+ 				records++;
++				bt_log("bt: S21BT126 last record 0xfc4e len %u: st=%d, %u bytes of the file left", len, st,
++				    bt_hcd_len - (at + 3U + len));
+ 				break;
+ 			}
+ 			if (st != 0) {
+@@ -993,12 +1052,9 @@ bt_bringup_once(bool allow_fast, bool stream)
+ 			}
+ 		}
+ 		bt_msleep(250);
+-		bt_uart_baud(BT_SLOW);
+-		bt_uart_reset_fifos();
+-		bt_ring_head = bt_ring_tail = 0;
+ 		absolutetime_to_nanoseconds(mach_absolute_time() - t0, &ns);
+ 		bt_log("bt: S21BT110 patchram %u records launched (%llu ms)", records, ns / NSEC_PER_MSEC);
+-		if ((st = bt_hci_cmd(0x0c03, NULL, 0, NULL, 0, 1000)) != 0) {
++		if ((st = bt_wait_patched()) != 0) {
+ 			bt_log("bt: S21BT110 post-patch HCI_Reset failed st=%d", st);
+ 			return -1;
+ 		}
+diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
+index fa3c0a5..0e86d8d 100644
+--- a/bsd/dev/sweet_mali.c
++++ b/bsd/dev/sweet_mali.c
+@@ -1106,11 +1106,12 @@ static struct g2dom {
+ 	const char *name; unsigned di; unsigned first_cpu, ncpu;   /* ncpu 0: the GPU */
+ 	uint32_t rung[G2_RUNGS]; unsigned aim, jump, head, tail;   /* head/tail: touch floors (rung index) */
+ 	int cur; uint64_t down_ok;
++	uint32_t cool, khz;                                         /* S21HOT126: rate under step 5, rate asked last */
+ } g2[] = {
+-	{ "cl0", 2, 0, 4, { 1066000, 1378000, 1794000, 0, 0 }, 60, 85, 1, 0, -1, 0 },
+-	{ "cl1", 3, 4, 3, { 1040000, 1456000, 1768000, 2080000, 0 }, 60, 85, 2, 1, -1, 0 },
+-	{ "cl2", 4, 7, 1, { 1040000, 1456000, 1872000, 2288000, 0 }, 60, 85, 2, 1, -1, 0 },
+-	{ "g3d", 5, 0, 0, { 130000, 312000, 494000, 676000, 858000 }, 50, 75, 2, 1, -1, 0 },
++	{ "cl0", 2, 0, 4, { 1066000, 1378000, 1794000, 0, 0 }, 60, 85, 1, 0, -1, 0, 0, 0 },
++	{ "cl1", 3, 4, 3, { 1040000, 1456000, 1768000, 2080000, 0 }, 60, 85, 2, 1, -1, 0, 533000, 0 },
++	{ "cl2", 4, 7, 1, { 1040000, 1456000, 1872000, 2288000, 0 }, 60, 85, 2, 1, -1, 0, 533000, 0 },
++	{ "g3d", 5, 0, 0, { 130000, 312000, 494000, 676000, 858000 }, 50, 75, 2, 1, -1, 0, 0, 0 },
+ };
+ #define G2_N (sizeof(g2) / sizeof(g2[0]))
+ static uint32_t g2_ticks[8][2];
+@@ -1118,6 +1119,7 @@ static uint32_t g2_ticks[8][2];
+  * head (130 ms after a finger event) may pick; load alone stays capped at the old tops (2080/2288) for heat. The
+  * reopen hitch (run212 gap samples) is SpringBoard's main thread computing ~130 ms after the finger lifts. */
+ static int g2_turbo;
++static unsigned g2_cool_said;
+ static uint64_t g2_busy_last, g2_tick_last, g2_touch_abs, g2_changes;
+ 
+ void sweet_gov_touch(void);
+@@ -1233,14 +1235,20 @@ gov2_run(void)
+ 				want = top;
+ 			}
+ 		}
+-		if (want != d->cur) {
++		uint32_t khz = sweet_tstep_cpu >= 5 && d->cool ? d->cool : d->rung[want];
++		if (want != d->cur || khz != d->khz) {
+ 			if (want > cur || d->cur < 0) {
+ 				d->down_ok = now + ms300;
+ 			} else {
+ 				d->down_ok = now + ms300;
+ 			}
+-			(void)acd_xfer(D[d->di].id, d->rung[want], 0, 20);
++			(void)acd_xfer(D[d->di].id, khz, 0, 20);
++			if (d->cool && khz == d->cool && g2_cool_said++ < 6) {
++				mali_log("dvfs: S21HOT126 %s asked %u MHz, now %lld MHz", d->name, khz / 1000,
++				    (long long)acd_xfer(D[d->di].id, 0, 1, 20) / 1000);
++			}
+ 			d->cur = want;
++			d->khz = khz;
+ 			changed = 1;
+ 		}
+ 	}
+@@ -1249,8 +1257,8 @@ gov2_run(void)
+ 		if (sweet_tstep_cpu || sweet_tstep_gpu) {
+ 			snprintf(steps, sizeof(steps), " step %d/%d", sweet_tstep_cpu, sweet_tstep_gpu);
+ 		}
+-		mali_log("dvfs gov2: cl0 %u cl1 %u cl2 %u g3d %u MHz | busy %d %d %d gpu %d%s%s%s%s (%llu)", g2[0].rung[g2[0].cur] / 1000,
+-		    g2[1].rung[g2[1].cur] / 1000, g2[2].rung[g2[2].cur] / 1000, g2[3].rung[g2[3].cur] / 1000, busy[0], busy[1], busy[2], busy[3],
++		mali_log("dvfs gov2: cl0 %u cl1 %u cl2 %u g3d %u MHz | busy %d %d %d gpu %d%s%s%s%s (%llu)", g2[0].khz / 1000,
++		    g2[1].khz / 1000, g2[2].khz / 1000, g2[3].khz / 1000, busy[0], busy[1], busy[2], busy[3],
+ 		    touching_head ? " touch" : "", idle ? " idle" : "", sweet_thermal_cap ? " CAP" : "", steps, g2_changes);
+ 	}
+ 	if (!idle || sweet_thermal_cap) {

@@ -65,6 +65,9 @@ jobs:
       - name: Loudspeaker host tests (s21snd)
         run: python3 tools/test_sound.py
 
+      - name: Kit 126 host tests (thermal steps, Bluetooth after the patch)
+        run: python3 tools/test_kit126.py
+
       - name: Poster Metal registry regression
         run: python3 tools/test_poster_0215.py
 
@@ -174,6 +177,15 @@ jobs:
           grep -q '"snd:"' dxb/xnu/bsd/dev/sweet_mali.c
           LC_ALL=C grep -aqF 'S21SND' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
           LC_ALL=C grep -aqF 's21-calliope' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
+
+      - name: Verify the Kit 126 patch (0253) applied
+        run: |
+          if [ ! -f xnu/patches/0253-s21-p3s-hot-step-bt-after-patch.patch ]; then exit 0; fi
+          grep -q 'S21HOT126' dxb/xnu/bsd/dev/sweet_tmu.c
+          grep -q 'S21HOT126' dxb/xnu/bsd/dev/sweet_mali.c
+          grep -q 'bt_wait_patched' dxb/xnu/bsd/dev/s21_bt.c
+          LC_ALL=C grep -aqF 'S21HOT126' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
+          LC_ALL=C grep -aqF 'S21BT126' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
 
       - name: Verify Kit 77 extended GPU pool
         if: github.ref_name == 'codex/ci-kit77' || github.ref_name == 'codex/ci-kit84' || github.ref_name == 'codex/ci-kit85'
