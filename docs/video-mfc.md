@@ -5,7 +5,7 @@ Estado em 28/12/2026, ramo `claude/video-mfc-2`:
 | Etapa | O que faz | Estado |
 | --- | --- | --- |
 | 1 e 2 | olhar e ligar o bloco | **passou no aparelho** (log 138, `video-chip-1.zip`, teste 1) |
-| 3 e 4 | firmware e dois vídeos curtos | o teste 2 parou sem o firmware (log 139) e precisa ser repetido; ainda não se sabe se o chip decodifica |
+| 3 e 4 | firmware e dois vídeos curtos | o teste 2 parou sem o firmware (logs 139 e 143) e precisa ser repetido; ainda não se sabe se o chip decodifica |
 | 5 | o iOS usa o decodificador | escrita e testada só no computador; nada dela rodou no aparelho |
 
 Sem `s21mfc=` na linha de boot o kernel não toca no bloco, e o `mediaserverd` não recebe biblioteca nenhuma.
@@ -35,6 +35,15 @@ mfc: S21MFC end: stopped; video stays in software
 
 As etapas 1 e 2 passaram de novo. Nenhum vídeo foi decodificado, então o teste não diz nada sobre o decodificador. O log não guarda o começo do boot,
 onde ficam as linhas `drop:`; por ele não dá para saber se o firmware não foi gravado no pacote ou se não foi copiado.
+
+## Log 143: parou no mesmo ponto
+
+O teste 2 repetido também terminou em `S21MFC 3 no /usr/bin/mfc_fw.bin (2)`. Sem travamento; bateria a 47 °C e pico de 92 °C no processador. O log ainda não
+diz por que o arquivo falta: a gravação pelo `firmware.sh` é separada da instalação pelo app, e nada impede instalar sem ela.
+
+Por isso o `video-teste2b.zip` (SHA-256 `6219ff38c447c7c35a2ff833cdce11a28c5b8ea79c668ac2bb0e39b8df1b0b38`, `tools/pack_video_t2.py`) faz tudo em um comando, `bash teste2.sh`: grava o
+firmware, relê o pacote, prepara a BOOT e só então pergunta se grava. Não tem `kit.json`, para o app não o instalar sem o firmware. Se depois dele o arquivo
+ainda faltar, o defeito está na cópia feita pelo kernel (`0176`), e o próximo kernel precisa guardar as linhas `drop:`.
 
 ## YouTube parado no Safari: é a falta de saída de áudio, não o decodificador
 
