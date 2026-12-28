@@ -57,7 +57,9 @@ HEAD = r'''
 #include <stdlib.h>
 #include <string.h>
 #include <sys/types.h>
+#undef __unused
 #define __unused __attribute__((unused))
+#undef MIN
 #define MIN(a, b) ((a) < (b) ? (a) : (b))
 #define KERN_SUCCESS 0
 #define NULLVP NULL
