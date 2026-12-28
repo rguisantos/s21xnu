@@ -1,15 +1,85 @@
 #!/bin/bash
-# S21 Ultra hardware video codec (Exynos 2100 MFC core 0): first steps, up to a short test video decoded at boot.
+# S21 Ultra hardware video codec (Exynos 2100 MFC core 0): bring-up, a short test video decoded at boot, a device for mediaserverd.
 # dxb runs patches/*.sh from the XNU source root before applying *.patch; 0259 brings the headers, 0261 starts it.
 set -euo pipefail
 
 [[ "${MACHINE_CONFIG:-}" == SWEET ]] || exit 0
 [[ -f bsd/conf/files ]] || exit 1
 
+cat > bsd/dev/s21_mfc_dev.h <<'EOF_SWEET_HDR'
+/*
+ * /dev/s21-mfc: the Exynos 2100's H.264 and HEVC decoder for mediaserverd (kernel: bsd/dev/s21_mfc.c, patch 0260, boot-arg
+ * s21mfc=5; library: userland/s21mfc/s21_mfc_decoder.c). The node is there from boot when s21mfc=5; the block is started and tested
+ * about 25 s later. One client at a time.
+ *
+ * open(): ENXIO until the block has passed its test, or for good when it failed; EBUSY while another client has it; EPERM
+ * for anybody but mediaserverd and root. On any of them the video is decoded in software.
+ *
+ * S21_MFC_OPEN gives the parameter sets (Annex B); S21_MFC_DECODE one access unit and the planes of an NV12 picture, which gets the
+ * picture that this same access unit decodes to: pictures come in decoding order and none is held back. The kernel copies
+ * it there.
+ *
+ * The patch carries this file's text; tools/test_mfc.py checks that both are the same.
+ */
+#ifndef S21_MFC_DEV_H
+#define S21_MFC_DEV_H
+
+#include <stdint.h>
+#include <sys/ioccom.h>
+
+#define S21_MFC_DEV             "/dev/s21-mfc"
+#define S21_MFC_ABI             0x21000001u
+#define S21_MFC_H264            0u
+#define S21_MFC_HEVC            1u
+#define S21_MFC_HEADER_MAX      4096u
+
+struct s21_mfc_open {
+	uint32_t abi;                   /* in: S21_MFC_ABI */
+	uint32_t codec;                 /* in */
+	uint64_t header;                /* in: the parameter sets, Annex B */
+	uint32_t header_bytes;          /* in: at most S21_MFC_HEADER_MAX */
+	uint32_t verdict;               /* out: not 0: the stream is software's, there is no session and the rest is not filled */
+	uint32_t width, height;         /* out: the picture shown */
+	uint32_t stream_room;           /* out: the most bytes one access unit may be */
+	uint32_t pictures;              /* out: the pictures there is room for, for the log */
+};
+
+/* verdicts: enum mfc_verdict of hakios.mfc_stream.h, and: */
+#define S21_MFC_LEAVE_CODEC     100u    /* this codec's test video was not decoded right at boot */
+
+struct s21_mfc_decode {
+	uint64_t stream;                /* in: one access unit, Annex B */
+	uint64_t y, uv;                 /* in: where the picture goes */
+	uint32_t y_stride, uv_stride;   /* in: bytes a row */
+	uint32_t bytes;                 /* in: over stream_room marks an access unit that is not whole: EFBIG */
+	uint32_t tag;                   /* in: comes back with its picture */
+	uint32_t flags;                 /* in: S21_MFC_SYNC */
+	uint32_t shown;                 /* out: a picture came: 0 none */
+	uint32_t shown_tag;             /* out */
+	uint32_t shown_damaged;         /* out: it leans on a broken one and was not copied: to be dropped */
+	uint32_t error_code;            /* out: the firmware's, for the log */
+	uint32_t reserved;
+};
+#define S21_MFC_SYNC            1u      /* H.264 an IDR picture; HEVC an IDR, BLA or CRA picture */
+
+/*
+ * S21_MFC_OPEN's errors: EINVAL (arguments, or a header that cannot be read), EBADMSG, ENOMEM (the firmware does not take the stream, or
+ * wants more memory than there is), EIO (the block is dead until the next boot).
+ *
+ * S21_MFC_DECODE's errors: EBADMSG, EFBIG (this access unit is not decoded; the session goes on, and the pictures up to the next
+ * sync frame come back damaged). After any other the session is over: ENXIO (none), ESTALE (the stream changed size), EFAULT, EIO.
+ */
+#define S21_MFC_OPEN            _IOWR('M', 0x30, struct s21_mfc_open)
+#define S21_MFC_DECODE          _IOWR('M', 0x31, struct s21_mfc_decode)
+
+#endif /* S21_MFC_DEV_H */
+EOF_SWEET_HDR
+
 cat > bsd/dev/s21_mfc.c <<'EOF_SWEET_SRC'
 /*
- * Exynos 2100 video codec (Samsung MFC, IP version 1500010c), core 0 of two: the steps up to a test video decoded.
- * It gives user space nothing; iOS goes on decoding in software whatever happens here.
+ * Exynos 2100 video codec (Samsung MFC, IP version 1500010c), core 0 of two: the steps up to a test video decoded,
+ * and, with s21mfc=5, a device that decodes for mediaserverd (bsd/dev/s21_mfc_dev.h, userland/s21mfc). Whatever fails here, iOS goes on
+ * decoding in software.
  *
  * Boot-arg s21mfc=N runs the steps up to N, 25 s after the root is mounted. Without it nothing is mapped or touched.
  *   1  look     the power domain and its clocks in CMU_TOP, read only
@@ -17,6 +87,9 @@ cat > bsd/dev/s21_mfc.c <<'EOF_SWEET_SRC'
  *   3  firmware /usr/bin/mfc_fw.bin (the phone's own /vendor/firmware/mfc_fw.bin; never in git) copied to memory, its
  *               signature checked by the hypervisor, the codec's processor started, SYS_INIT, its version
  *   4  decode   two short built-in videos, H.264 and HEVC, six frames of 176x144 each; every frame's CRC-32 against ffmpeg's
+ *   5  device   /dev/s21-mfc, for mediaserverd only, one client at a time; a codec whose test video failed is not offered
+ * s21mfcwin=1 asks the hypervisor for the codec's access to the session's memory, 32 KB at a time, as Wi-Fi's driver does for its own
+ * (0110). Samsung's driver does not ask, so it is off: for a phone where step 3 passes and step 4 gets no answer.
  * A step that fails ends it until the next boot. Every wait is bounded. Log lines: "mfc: S21MFC".
  *
  * Hardware facts were read in Samsung's GPL-2.0 kernel for the Exynos 2100 (GoRhanHee/android_kernel_samsung_exynos2100_o1s
@@ -28,7 +101,9 @@ cat > bsd/dev/s21_mfc.c <<'EOF_SWEET_SRC'
  * Memory: 0xA0000000, in the low bank's System RAM of Android's /proc/iomem (92200000-b89fffff), where XNU has nothing. The
  * codec's addresses are 32 bits wide and the SysMMUs are left off, so it sees physical addresses. The firmware gets
  * 1 MB of its own: the hypervisor may take it away from the processor once checked, so it is not touched again.
- * The session (the firmware's context, stream, scratch, motion vectors) and the pictures come after it, up to 16 MB.
+ * The session (the firmware's context, stream, scratch, motion vectors) comes after it, up to 32 MB, and is mapped uncached. The
+ * pictures are the other 96 MB: only the codec writes them, so they are mapped cached and each is flushed before it is read.
+ * No region of the vendor device tree with a fixed address lies in these 128 MB.
  */
 #if defined(ARM64_BOARD_CONFIG_SWEET)
 #include <sys/param.h>
@@ -37,10 +112,14 @@ cat > bsd/dev/s21_mfc.c <<'EOF_SWEET_SRC'
 #include <sys/vnode.h>
 #include <sys/vnode_internal.h>
 #include <sys/proc.h>
+#include <sys/conf.h>
+#include <sys/kauth.h>
+#include <miscfs/devfs/devfs.h>
 #include <sys/uio.h>
 #include <kern/kalloc.h>
 #include <kern/clock.h>
 #include <kern/thread.h>
+#include <kern/locks.h>
 #include <kern/sched_prim.h>
 #include <machine/machine_routines.h>
 #include <vm/memory_types.h>
@@ -52,9 +131,11 @@ cat > bsd/dev/s21_mfc.c <<'EOF_SWEET_SRC'
 #include "hakios.mfc_session.h"
 #include "hakios.mfc_selftest.h"
 #pragma clang diagnostic pop
+#include "s21_mfc_dev.h"
 
 extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
 extern vm_offset_t ml_io_map_unmappable(vm_offset_t phys_addr, vm_size_t size, unsigned int flags);
+extern void FlushPoC_DcacheRegion(vm_offset_t va, size_t length);
 extern void sweet_mali_log_str(const char *s);
 void s21_mfc_start(void);
 
@@ -113,6 +194,9 @@ void s21_mfc_start(void);
 #define M_VERSION       0x0034U
 
 /* hypervisor and secure monitor */
+#define HVC_SET_S2MPU   0xC6000100ULL   /* one 32 KB piece of memory for a subsystem's block */
+#define S2MPU_READ_WRITE 3ULL
+#define S2MPU_PIECE     0x8000ULL
 #define HVC_FW_AP       0xC6000102ULL   /* let a checked firmware reach its memory */
 #define HVC_S2MPU_PD    0xC6000108ULL   /* 1: put a domain's S2MPU state back */
 #define HVC_PD_BITMAP   0xC6000109ULL   /* the domains that have an S2MPU */
@@ -127,18 +211,21 @@ void s21_mfc_start(void);
 #define MF_MEM          0xA0000000ULL
 #define MF_FW_BYTES     0x100000U       /* 64 KB aligned, as the S2MPU wants */
 #define MF_CTX_BYTES    0x8000U
-#define MF_MEM_BYTES    0x1000000U
+#define MF_MEM_BYTES    0x8000000U
 #define MF_HEAD_BYTES   0x200000U       /* the firmware, its context, room to the next MB */
 #define MF_SESSION      0x200000U       /* offset: one decode session's own memory */
-#define MF_SESSION_BYTES 0xA00000U
-#define MF_PICTURES     0xC00000U       /* offset: the decoded pictures */
-#define MF_PICTURE_BYTES 0x80000U       /* room of one, both planes */
+#define MF_SESSION_BYTES 0x1E00000U
+#define MF_PICTURES     0x2000000U      /* offset: the decoded pictures, to the end */
+#define MF_PICTURES_BYTES (MF_MEM_BYTES - MF_PICTURES)
+#define MF_PICTURE_BYTES 0x80000U       /* room of one of a test video's, both planes */
 #define MF_STREAM_BYTES 0x40000U
+#define MF_SCRATCH_GUESS 0x400000U      /* what the firmware may ask for its scratch; it says the real size after the header */
 #define MF_FW_PATH      "/usr/bin/mfc_fw.bin"
 #define MF_FW_LEAST     0x10000U
 
 static volatile uint8_t *mf_regs, *mf_mmu0, *mf_mmu1, *mf_cmu, *mf_top, *mf_pmu;
-static uint8_t *mf_mem;                 /* MF_MEM, MF_MEM_BYTES of it */
+static uint8_t *mf_mem;                 /* MF_MEM up to MF_PICTURES, uncached */
+static uint8_t *mf_pics;                /* MF_PICTURES to the end, cached: only read, after a flush */
 static uint32_t mf_steps;
 static uint32_t mf_at = 3;              /* the step mf_stop() speaks of */
 static uint32_t mf_error;               /* ERROR_CODE as it was with the last answer */
@@ -390,22 +477,24 @@ mf_stop(const char *why, uint32_t got)
 	mf_wr(mf_regs, R_RISC_ON, 0);
 }
 
-/* before the block is powered, as Samsung's loader does: the image in place and its signature checked */
-static bool
+/* the image in place: its size, or 0 */
+static uint32_t
 mf_load(void)
 {
 	uint8_t *buf = kalloc_data(MF_FW_BYTES, Z_WAITOK | Z_ZERO);
 	uint32_t bytes;
-	uint64_t r;
 
 	if (buf == NULL) {
-		return false;
+		return 0;
 	}
 	bytes = mf_read_firmware(buf, MF_FW_BYTES);
-	mf_mem = bytes == 0 ? NULL : (uint8_t *)ml_io_map_unmappable((vm_offset_t)MF_MEM, MF_MEM_BYTES, VM_WIMG_WCOMB);
-	if (mf_mem == NULL) {
+	if (bytes != 0) {
+		mf_mem = (uint8_t *)ml_io_map_unmappable((vm_offset_t)MF_MEM, MF_PICTURES, VM_WIMG_WCOMB);
+		mf_pics = (uint8_t *)ml_io_map_unmappable((vm_offset_t)(MF_MEM + MF_PICTURES), MF_PICTURES_BYTES, VM_WIMG_COPYBACK);
+	}
+	if (mf_mem == NULL || mf_pics == NULL) {
 		kfree_data(buf, MF_FW_BYTES);
-		return false;
+		return 0;
 	}
 	for (uint32_t i = 0; i < MF_FW_BYTES; i += 8) {         /* the rest of the megabyte is zeros */
 		*(volatile uint64_t *)(void *)(mf_mem + i) = *(uint64_t *)(void *)(buf + i);
@@ -415,21 +504,46 @@ mf_load(void)
 	}
 	__asm__ volatile ("dsb sy" : : : "memory");
 	kfree_data(buf, MF_FW_BYTES);
-	r = mf_hvc(HVC_VERIFY_FW, S2MPU_MFC0, MF_MEM, bytes, MF_FW_BYTES);
-	mf_log("mfc: S21MFC 3 firmware %u bytes at %llx: signature check %llx%s", bytes, MF_MEM, r, r == 0 ? " (good)" : " (refused)");
-	return r == 0;
+	return bytes;
 }
 
+/* s21mfcwin=1: the session's memory and the pictures' opened to the codec, piece by piece */
+static void
+mf_open_window(void)
+{
+	uint32_t want = 0;
+	uint64_t r = 0, at = MF_MEM + MF_SESSION;
+
+	if (!PE_parse_boot_argn("s21mfcwin", &want, sizeof(want)) || want != 1) {
+		return;
+	}
+	for (; r == 0 && at < MF_MEM + MF_MEM_BYTES; at += S2MPU_PIECE) {
+		r = mf_hvc(HVC_SET_S2MPU, S2MPU_MFC0, at, S2MPU_PIECE, S2MPU_READ_WRITE);
+	}
+	if (r == 0) {
+		mf_log("mfc: S21MFC 3 the hypervisor opens the session's memory to the codec");
+	} else {
+		mf_log("mfc: S21MFC 3 the hypervisor refuses to open memory to the codec: %llx at %llx", r, at - S2MPU_PIECE);
+	}
+}
+
+/* with the block powered: Samsung's driver has the signature checked then ("must be requested after power on") */
 static bool
-mf_firmware(void)
+mf_firmware(uint32_t bytes)
 {
 	uint32_t a, v;
-	uint64_t r = mf_hvc(HVC_FW_AP, S2MPU_MFC0, 0, 0, 0);
+	uint64_t r = mf_hvc(HVC_VERIFY_FW, S2MPU_MFC0, MF_MEM, bytes, MF_FW_BYTES);
 
+	mf_log("mfc: S21MFC 3 firmware %u bytes at %llx: signature check %llx%s", bytes, MF_MEM, r, r == 0 ? " (good)" : " (refused)");
+	if (r != 0) {
+		return false;
+	}
+	r = mf_hvc(HVC_FW_AP, S2MPU_MFC0, 0, 0, 0);
 	if (r != 0) {
 		mf_log("mfc: S21MFC 3 FAIL: the hypervisor gives the firmware no memory (%llx)", r);
 		return false;
 	}
+	mf_open_window();
 	/* addresses are physical: neither SysMMU translates or blocks */
 	mf_wr(mf_mmu0, M_CTRL, mf_rd(mf_mmu0, M_CTRL) & ~3U);
 	mf_wr(mf_mmu1, M_CTRL, mf_rd(mf_mmu1, M_CTRL) & ~3U);
@@ -502,8 +616,8 @@ mf_io_clear(__unused void *ctx, uint32_t at, uint32_t bytes)
 {
 	uint64_t off = (uint64_t)at - MF_MEM;
 
-	if (at < MF_MEM + MF_SESSION || off + bytes > MF_MEM_BYTES) {
-		return;                 /* never the firmware's */
+	if (at < MF_MEM + MF_SESSION || off + bytes > MF_PICTURES) {
+		return;                 /* never the firmware's, and no picture */
 	}
 	for (uint32_t i = 0; i < bytes; i += 8) {
 		*(volatile uint64_t *)(void *)(mf_mem + off + i) = 0;
@@ -540,9 +654,10 @@ mf_give(const struct mfc_session *s, const uint8_t *from, uint32_t bytes)
 static uint32_t
 mf_picture_crc(const struct mfc_session *s, uint32_t picture)
 {
-	const uint8_t *y = mf_mem + MF_PICTURES + picture * MF_PICTURE_BYTES, *uv = y + s->plane0;
+	const uint8_t *y = mf_pics + picture * MF_PICTURE_BYTES, *uv = y + s->plane0;
 	uint32_t crc = 0;
 
+	FlushPoC_DcacheRegion((vm_offset_t)y, MF_PICTURE_BYTES);
 	for (uint32_t row = 0; row < s->crop_h; row++) {
 		crc = crc32(crc, y + (s->crop_y + row) * s->stride + s->crop_x, s->crop_w);
 	}
@@ -593,7 +708,9 @@ mf_play(struct mfc_session *s, uint32_t codec, const char **where, uint32_t *rig
 	for (uint32_t i = 0; i < MFC_SELFTEST_FRAMES; i++) {
 		uint32_t at = (uint32_t)MF_MEM + MF_PICTURES + i * MF_PICTURE_BYTES, bytes = t.units[i + 1] - t.units[i], crc;
 
-		mf_io_clear(NULL, at, MF_PICTURE_BYTES);
+		/* RAM outlives a restart: a right picture of the boot before must not pass for this one's */
+		memset(mf_pics + i * MF_PICTURE_BYTES, 0, MF_PICTURE_BYTES);
+		FlushPoC_DcacheRegion((vm_offset_t)(mf_pics + i * MF_PICTURE_BYTES), MF_PICTURE_BYTES);
 		mf_give(s, t.stream + t.units[i], bytes);
 		if ((e = mfc_session_frame(s, &mf_io, bytes, 100 + i, i == 0 ? MFC_FRAME_SYNC : 0, at, at + s->plane0, &r)) != 0) {
 			mf_log("mfc: S21MFC 4 %s frame %u: failure %d, error %x", t.name, i, e, r.error_code);
@@ -610,6 +727,8 @@ mf_play(struct mfc_session *s, uint32_t codec, const char **where, uint32_t *rig
 	}
 	return 0;
 }
+
+static bool mf_right[2];                /* by codec: the test video came out right */
 
 static bool
 mf_decode(void)
@@ -632,35 +751,379 @@ mf_decode(void)
 		    right, MFC_SELFTEST_FRAMES);
 		if (c != 0) {
 			mf_stop("the firmware is not understood any more", 0);
+			mf_right[MFC_STREAM_H264] = mf_right[MFC_STREAM_HEVC] = false;
 			return false;
 		}
-		all = all && e == 0 && right == MFC_SELFTEST_FRAMES;
+		mf_right[codec] = e == 0 && right == MFC_SELFTEST_FRAMES;
+		all = all && mf_right[codec];
 	}
 	return all;
+}
+
+/* step 5: the device */
+static lck_mtx_t *mf_lock;              /* held over every call: one client, one session, one command at a time */
+static bool mf_ready;                   /* the block passed its test and still answers */
+static struct {
+	bool open, running;
+	struct mfc_session s;
+	uint32_t picture_bytes, pictures;
+	uint32_t in, shown, dropped, errors;
+	uint64_t decode_ns, decode_most_ns, copy_ns;
+} mf_user;
+static uint32_t mf_sessions;            /* so far; the first S21MFC_SAID are named in the log */
+#define S21MFC_SAID     40
+
+static uint64_t
+mf_ns_since(uint64_t begun)
+{
+	uint64_t ns = 0;
+
+	absolutetime_to_nanoseconds(mach_absolute_time() - begun, &ns);
+	return ns;
+}
+
+static void
+mf_session_end(void)
+{
+	uint32_t in = mf_user.in, n = in == 0 ? 1 : in, copies = mf_user.shown == 0 ? 1 : mf_user.shown;
+
+	if (!mf_user.running) {
+		return;
+	}
+	mf_user.running = false;
+	if (mf_sessions <= S21MFC_SAID) {
+		mf_log("mfc: S21MFC 5 session %u ends: %u units in, %u pictures out, %u dropped, %u errors; decode %llu us (most %llu), copy %llu us",
+		    mf_sessions, in, mf_user.shown, mf_user.dropped, mf_user.errors, mf_user.decode_ns / n / 1000, mf_user.decode_most_ns / 1000,
+		    mf_user.copy_ns / copies / 1000);
+	}
+	if (mf_ready && mfc_session_close(&mf_user.s, &mf_io) != 0) {
+		mf_ready = false;
+		mf_stop("the firmware does not close a session", 0);
+	}
+}
+
+/* the block stopped answering: nobody gets it again until the next boot */
+static void
+mf_check_alive(void)
+{
+	if (mf_ready && mfc_session_dead(&mf_user.s)) {
+		mf_ready = false;
+		mf_user.running = false;
+		mf_stop("the firmware is not understood any more", 0);
+	}
+}
+
+static int
+mf_session_start(struct s21_mfc_open *o)
+{
+	struct mfc_session *s = &mf_user.s;
+	struct mfc_stream_info info;
+	const char *name = o->codec == S21_MFC_HEVC ? "HEVC" : "H.264", *where = "";
+	uint8_t *header;
+	int e;
+
+	if (o->abi != S21_MFC_ABI || o->codec > S21_MFC_HEVC || o->header_bytes == 0 || o->header_bytes > S21_MFC_HEADER_MAX) {
+		return EINVAL;
+	}
+	mf_session_end();
+	if (!mf_ready) {
+		return EIO;
+	}
+	o->verdict = 0;
+	if (!mf_right[o->codec]) {
+		o->verdict = S21_MFC_LEAVE_CODEC;
+		return 0;
+	}
+	header = kalloc_data(o->header_bytes, Z_WAITOK | Z_ZERO);
+	if (header == NULL) {
+		return ENOMEM;
+	}
+	e = copyin((user_addr_t)o->header, header, o->header_bytes);
+	if (e == 0) {
+		e = mfc_stream_probe(o->codec, header, o->header_bytes, &info) != 0 ? EINVAL : 0;
+	}
+	if (e != 0) {
+		kfree_data(header, o->header_bytes);
+		return e;
+	}
+	o->verdict = mfc_stream_verdict_zc(&info, MF_SESSION_BYTES, MF_SCRATCH_GUESS);
+	if (o->verdict != MFC_TAKE) {
+		kfree_data(header, o->header_bytes);
+		return 0;
+	}
+	memset(&mf_user.in, 0, sizeof(mf_user) - offsetof(__typeof__(mf_user), in));
+	memset(s, 0, sizeof(*s));
+	mf_at = 5;
+	mf_refused = false;
+	where = "OPEN_INSTANCE";
+	e = mfc_session_open(s, &mf_io, o->codec, MF_MEM + MF_SESSION, MF_SESSION_BYTES, mfc_stream_buffer_bytes(&info));
+	if (e == 0) {
+		(void)mfc_session_decode_order(s);
+		mf_give(s, header, o->header_bytes);
+		where = "SEQ_HEADER";
+		e = mfc_session_header(s, &mf_io, o->header_bytes, &info);
+	}
+	kfree_data(header, o->header_bytes);
+	if (e == 0) {
+		where = "the pictures' memory";
+		mf_user.picture_bytes = (s->plane0 + s->plane1 + 4095) & ~4095U;
+		mf_user.pictures = MF_PICTURES_BYTES / mf_user.picture_bytes;
+		/* what the firmware keeps, the one being decoded and one to spare */
+		e = mf_user.pictures < s->min_dpb + 2 ? ENOMEM : 0;
+	}
+	if (e == 0) {
+		where = "INIT_BUFFERS";
+		e = mfc_session_buffers(s, &mf_io);
+	}
+	mf_sessions++;
+	if (e != 0) {
+		if (mf_sessions <= S21MFC_SAID) {
+			mf_log("mfc: S21MFC 5 session %u, %s %ux%u: stopped at %s: %d, error %x", mf_sessions, name, info.shown_width, info.shown_height,
+			    where, e, mf_error);
+		}
+		mf_check_alive();
+		if (mf_ready && mfc_session_close(s, &mf_io) != 0) {
+			mf_check_alive();
+		}
+		return e;
+	}
+	mf_user.running = true;
+	o->width = s->crop_w;
+	o->height = s->crop_h;
+	o->stream_room = mfc_session_stream_room(s);
+	o->pictures = mf_user.pictures;
+	if (mf_sessions <= S21MFC_SAID) {
+		mf_log("mfc: S21MFC 5 session %u, %s %ux%u: the firmware keeps %u pictures, room for %u of %u bytes", mf_sessions, name, s->crop_w,
+		    s->crop_h, s->min_dpb, mf_user.pictures, mf_user.picture_bytes);
+	}
+	return 0;
+}
+
+/* the address of a picture that the firmware does not hold, or 0 */
+static uint32_t
+mf_free_picture(void)
+{
+	const struct mfc_session *s = &mf_user.s;
+	uint32_t held = s->used | s->pending;
+
+	for (uint32_t i = 0; i < mf_user.pictures; i++) {
+		uint32_t at = (uint32_t)MF_MEM + MF_PICTURES + i * mf_user.picture_bytes, slot = 0;
+
+		while (slot < s->slots && !((held & (1U << slot)) && s->slot_y[slot] == at)) {
+			slot++;
+		}
+		if (slot == s->slots) {
+			return at;
+		}
+	}
+	return 0;
+}
+
+/* `rows` rows of a plane to the client */
+static int
+mf_copy_plane(uint32_t at, uint32_t first, uint32_t rows, user_addr_t to, uint32_t to_stride)
+{
+	const struct mfc_session *s = &mf_user.s;
+	const uint8_t *from = mf_pics + (at - (MF_MEM + MF_PICTURES)) + (uint64_t)first * s->stride;
+	int e = 0;
+
+	FlushPoC_DcacheRegion((vm_offset_t)from, (size_t)rows * s->stride);
+	for (uint32_t row = 0; row < rows && e == 0; row++) {
+		e = copyout(from + (uint64_t)row * s->stride + s->crop_x, to + (uint64_t)row * to_stride, s->crop_w);
+	}
+	return e;
+}
+
+static int
+mf_session_unit(struct s21_mfc_decode *d)
+{
+	struct mfc_session *s = &mf_user.s;
+	struct mfc_frame_result r;
+	uint32_t at;
+	uint64_t begun, ns;
+	int e;
+
+	if (!mf_user.running) {
+		return ENXIO;
+	}
+	if (d->bytes == 0 || d->y == 0 || d->uv == 0 || d->y_stride < s->crop_w || d->uv_stride < s->crop_w) {
+		return EINVAL;
+	}
+	d->shown = d->shown_tag = d->shown_damaged = d->error_code = 0;
+	if (d->bytes <= mfc_session_stream_room(s)) {
+		uint8_t *to = mf_mem + (s->cpb_at - MF_MEM);
+
+		if ((e = copyin((user_addr_t)d->stream, to, d->bytes)) != 0) {
+			mf_session_end();
+			return e;
+		}
+		for (uint32_t i = 0; i < MFC_STREAM_PAD; i++) {
+			*(volatile uint8_t *)(to + d->bytes + i) = 0;
+		}
+		__asm__ volatile ("dsb sy" : : : "memory");
+	}
+	at = mf_free_picture();
+	if (at == 0) {
+		mf_session_end();
+		return ENOSPC;
+	}
+	mf_user.in++;
+	begun = mach_absolute_time();
+	e = mfc_session_frame(s, &mf_io, d->bytes, d->tag, (d->flags & S21_MFC_SYNC) ? MFC_FRAME_SYNC : 0, at, at + s->plane0, &r);
+	ns = mf_ns_since(begun);
+	mf_user.decode_ns += ns;
+	mf_user.decode_most_ns = ns > mf_user.decode_most_ns ? ns : mf_user.decode_most_ns;
+	d->error_code = r.error_code;
+	if (e != 0 && mf_user.errors++ < 4 && mf_sessions <= S21MFC_SAID) {
+		mf_log("mfc: S21MFC 5 session %u unit %u: failure %d, error %x", mf_sessions, mf_user.in, e, r.error_code);
+	}
+	if (e == EBADMSG || e == EFBIG) {
+		return e;               /* the session marks what leans on it */
+	}
+	if (e != 0) {
+		mf_check_alive();
+		mf_session_end();
+		return e;
+	}
+	if (!r.shown) {
+		return 0;
+	}
+	d->shown = 1;
+	d->shown_tag = r.shown_tag;
+	at = r.shown_slot >= 0 ? s->slot_y[r.shown_slot] : 0;
+	if (r.shown_damaged || at == 0 || !mfc_inside(at, s->plane0 + s->plane1, MF_MEM + MF_PICTURES, MF_MEM + MF_MEM_BYTES)) {
+		d->shown_damaged = 1;
+		mf_user.dropped++;
+		return 0;
+	}
+	begun = mach_absolute_time();
+	e = mf_copy_plane(at, s->crop_y, s->crop_h, (user_addr_t)d->y, d->y_stride);
+	if (e == 0) {
+		e = mf_copy_plane(at + s->plane0, s->crop_y / 2, s->crop_h / 2, (user_addr_t)d->uv, d->uv_stride);
+	}
+	mf_user.copy_ns += mf_ns_since(begun);
+	if (e != 0) {
+		mf_session_end();
+		return e;
+	}
+	mf_user.shown++;
+	return 0;
+}
+
+static int
+mf_dev_open(__unused dev_t dev, __unused int flags, __unused int type, __unused proc_t p)
+{
+	char name[MAXCOMLEN + 1] = "";
+	int e = 0;
+
+	if (kauth_cred_getuid(kauth_cred_get()) != 0) {
+		proc_selfname(name, sizeof(name));
+		if (strcmp(name, "mediaserverd") != 0) {
+			return EPERM;
+		}
+	}
+	lck_mtx_lock(mf_lock);
+	if (!mf_ready) {
+		e = ENXIO;
+	} else if (mf_user.open) {
+		e = EBUSY;
+	} else {
+		mf_user.open = true;
+	}
+	lck_mtx_unlock(mf_lock);
+	return e;
+}
+
+static int
+mf_dev_close(__unused dev_t dev, __unused int flags, __unused int type, __unused proc_t p)
+{
+	lck_mtx_lock(mf_lock);
+	mf_session_end();
+	mf_user.open = false;
+	lck_mtx_unlock(mf_lock);
+	return 0;
+}
+
+static int
+mf_dev_ioctl(__unused dev_t dev, u_long cmd, caddr_t data, __unused int flag, __unused proc_t p)
+{
+	int e;
+
+	lck_mtx_lock(mf_lock);
+	if (cmd == S21_MFC_OPEN) {
+		e = mf_ready ? mf_session_start((struct s21_mfc_open *)(void *)data) : EIO;
+	} else if (cmd == S21_MFC_DECODE) {
+		e = mf_ready ? mf_session_unit((struct s21_mfc_decode *)(void *)data) : EIO;
+	} else {
+		e = ENOTTY;
+	}
+	lck_mtx_unlock(mf_lock);
+	return e;
+}
+
+static const struct cdevsw mf_cdevsw = {
+	.d_open       = mf_dev_open,
+	.d_close      = mf_dev_close,
+	.d_read       = eno_rdwrt,
+	.d_write      = eno_rdwrt,
+	.d_ioctl      = mf_dev_ioctl,
+	.d_stop       = eno_stop,
+	.d_reset      = eno_reset,
+	.d_ttys       = NULL,
+	.d_select     = eno_select,
+	.d_mmap       = eno_mmap,
+	.d_strategy   = eno_strat,
+	.d_reserved_1 = eno_getc,
+	.d_reserved_2 = eno_putc,
+	.d_type       = 0,
+};
+
+/* the node, at once: mediaserverd's library registers its decoders when it sees it, and open() answers ENXIO until mf_ready */
+static bool
+mf_dev_make(void)
+{
+	int major;
+
+	mf_lock = lck_mtx_alloc_init(lck_grp_alloc_init("s21mfc", LCK_GRP_ATTR_NULL), LCK_ATTR_NULL);
+	major = cdevsw_add(-1, &mf_cdevsw);
+	if (major < 0 || devfs_make_node(makedev(major, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0666, "s21-mfc") == NULL) {
+		mf_log("mfc: S21MFC 5 FAIL: no device");
+		return false;
+	}
+	return true;
 }
 
 static void
 mf_thread(__unused void *arg, __unused wait_result_t w)
 {
-	bool ok;
+	bool ok, device = false;
 
 	while (rootvnode == NULLVP) {
 		mf_msleep(500);
+	}
+	if (mf_steps >= 5) {
+		device = mf_dev_make();
 	}
 	mf_msleep(25000);
 	mf_log("mfc: S21MFC s21mfc=%u", mf_steps);
 	ok = mf_look();
 	if (ok && mf_steps >= 2) {
 		/* without a good firmware the block is still looked at, as with s21mfc=2 */
-		bool loaded = mf_steps >= 3 && mf_load();
+		uint32_t bytes = mf_steps >= 3 ? mf_load() : 0;
 
 		ok = mf_block();
 		if (ok && mf_steps >= 3) {
-			ok = loaded && mf_firmware();
+			ok = bytes != 0 && mf_firmware(bytes);
 		}
 		if (ok && mf_steps >= 4) {
 			ok = mf_decode();
 		}
+	}
+	if (device && (mf_right[S21_MFC_H264] || mf_right[S21_MFC_HEVC])) {
+		lck_mtx_lock(mf_lock);
+		mf_ready = true;
+		lck_mtx_unlock(mf_lock);
+		mf_log("mfc: S21MFC 5 " S21_MFC_DEV " ready:%s%s", mf_right[S21_MFC_H264] ? " H.264" : "", mf_right[S21_MFC_HEVC] ? " HEVC" : "");
 	}
 	mf_log("mfc: S21MFC end: %s", ok ? "every step asked for passed" : "stopped; video stays in software");
 }
@@ -671,7 +1134,7 @@ s21_mfc_start(void)
 	thread_t th;
 
 	PE_parse_boot_argn("s21mfc", &mf_steps, sizeof(mf_steps));
-	if (mf_steps < 1 || mf_steps > 4) {
+	if (mf_steps < 1 || mf_steps > 5) {
 		return;
 	}
 	if (kernel_thread_start(mf_thread, NULL, &th) == KERN_SUCCESS) {

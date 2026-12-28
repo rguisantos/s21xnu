@@ -146,7 +146,15 @@ jobs:
         env:
           # keep going after errors so one run reports every compile failure
           MAKEFLAGS: ${{ inputs.keep_going == 'false' && '' || '-k' }}
-        run: bash build.sh
+        run: |
+          set -o pipefail
+          bash build.sh 2>&1 | tee ../build.log
+
+      - name: Name the compile errors in the run's notes
+        if: always()
+        run: |
+          grep -E '(error|fatal error):' build.log | sort -u | head -9 | while IFS= read -r l; do echo "::error title=xnu::$l"; done
+          grep -E 'patch(ing)? .*(FAILED|failed|does not apply)|error: patch|s21_mfc' build.log | grep -v ' -c ' | sort -u | head -5 | while IFS= read -r l; do echo "::notice title=xnu::$l"; done
 
       - name: Verify battery 0211 and Metal 0210 patches applied
         run: |
@@ -182,11 +190,14 @@ jobs:
           LC_ALL=C grep -aqF 'S21HOT126' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
           LC_ALL=C grep -aqF 'S21BT126' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
 
-      - name: Verify the video codec patches (0260, 0261) applied
+      - name: Verify the video codec patches (0260-0262) applied
         run: |
           if [ ! -f xnu/patches/0260-s21-mfc.sh ]; then exit 0; fi
           grep -q 's21_mfc_start();' dxb/xnu/bsd/dev/sweet_s21keys.c
-          LC_ALL=C grep -aqF 'S21MFC 4 %s stopped at' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
+          grep -q 's21_mfc_env(path, pid, extra)' dxb/xnu/bsd/dev/s21_eagl.c
+          for s in 'S21MFC 4 %s stopped at' 'S21MFC 5 session %u ends' 'DYLD_INSERT_LIBRARIES=/usr/bin/libs21mfc.dylib'; do
+            LC_ALL=C grep -aqF "$s" dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
+          done
 
       - name: Verify the Kit 127 patch (0254) applied
         run: |
@@ -277,3 +288,12 @@ jobs:
           name: xnu-kernel
           path: out/
           if-no-files-found: warn
+
+      # the kernel alone: about 6 MB in place of 60; its SHA-256 goes into the run's notes
+      - name: Note the kernel's hash
+        run: echo "::notice title=kernel.development.sweet::$(shasum -a 256 out/kernel.development.sweet | cut -d' ' -f1)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-${{ github.run_id }}
+          path: out/kernel.development.sweet
+          if-no-files-found: error

@@ -1,0 +1,62 @@
+0262: mediaserverd gets /usr/bin/libs21mfc.dylib when the video codec is offered to it (0260, boot-arg s21mfc=5).
+
+diff --git a/bsd/dev/s21_eagl.c b/bsd/dev/s21_eagl.c
+index 81c6023..b5d53c3 100644
+--- a/bsd/dev/s21_eagl.c
++++ b/bsd/dev/s21_eagl.c
+@@ -187,6 +187,46 @@ s21_bt_env(const char *path, int pid, const char **extra)
+ 	return 1;
+ }
+ 
++/*
++ * 0262 (S21MFC): with s21mfc=5, mediaserverd, which decodes video for every app, gets the library that offers it the codec of
++ * s21_mfc.c. The first four launches of a boot get it; later ones start stock, so that a broken library cannot keep sound and video
++ * down. mfc_env=0 leaves it out.
++ */
++#define S21MFC_SHIM            "/usr/bin/libs21mfc.dylib"
++static int
++s21_mfc_env(const char *path, int pid, const char **extra)
++{
++	static unsigned launches;
++	uint32_t steps = 0;
++	int on = 1;
++	vnode_t vp = NULLVP;
++	char b[128];
++
++	if (strcmp(path, "/usr/sbin/mediaserverd") != 0) {
++		return 0;
++	}
++	PE_parse_boot_argn("s21mfc", &steps, sizeof(steps));
++	PE_parse_boot_argn("mfc_env", &on, sizeof(on));
++	if (steps != 5 || on == 0) {
++		return 0;
++	}
++	if (++launches > 4) {
++		if (launches == 5) {
++			sweet_mali_log_str("mfc: S21MFC mediaserverd starts without the library from its fifth launch on");
++		}
++		return 0;
++	}
++	if (vnode_lookup(S21MFC_SHIM, 0, &vp, vfs_context_kernel()) != 0) {
++		sweet_mali_log_str("mfc: S21MFC mediaserverd: no " S21MFC_SHIM);
++		return 0;
++	}
++	vnode_put(vp);
++	extra[0] = "DYLD_INSERT_LIBRARIES=" S21MFC_SHIM;
++	snprintf(b, sizeof(b), "mfc: S21MFC mediaserverd (pid %d, launch %u) gets %s", pid, launches, S21MFC_SHIM);
++	sweet_mali_log_str(b);
++	return 1;
++}
++
+ /*
+  * The existing global AMFI stand-in already answers 0x7b to every dyld
+  * policy call.  This query exists only to mark the injected process in the
+@@ -211,7 +251,7 @@ s21_eagl_env(const char *path, int pid, const char **extra, int max)
+ 	if (path == NULL || max < 1) {
+ 		return 0;
+ 	}
+-	if (s21_bt_env(path, pid, extra) != 0) {
++	if (s21_bt_env(path, pid, extra) != 0 || s21_mfc_env(path, pid, extra) != 0) {
+ 		return 1;
+ 	}
+ 	if (strcmp(path, S21EAGL_TARGET) != 0) {

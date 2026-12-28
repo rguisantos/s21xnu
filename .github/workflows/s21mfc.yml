@@ -1,0 +1,50 @@
+name: s21mfc
+# libs21mfc.dylib (userland/s21mfc): the library that offers the Exynos 2100's video codec to iOS 16's VideoToolbox.
+on:
+  workflow_dispatch:
+  push:
+    branches: [claude/video-mfc-2]
+    paths: ['.github/workflows/s21mfc.yml', 'userland/s21mfc/**']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: macos-15-intel
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build, test and check
+        run: |
+          set -o pipefail
+          {
+            set -e
+            D=userland/s21mfc
+            # the Scion Project's headers travel in the kernel's patch (0259)
+            mkdir -p gen/bsd/conf gen/bsd/dev host out
+            touch gen/bsd/conf/files
+            (cd gen && MACHINE_CONFIG=SWEET bash ../xnu/patches/0259-s21-mfc-scion-headers.sh)
+            W="-O2 -Wall -Wextra -Werror -Wno-unused-parameter -Wno-four-char-constants -Wno-multichar"
+            F="-framework CoreFoundation -framework CoreMedia -framework CoreVideo"
+            xcrun -sdk macosx clang $W -g -fsanitize=address,undefined -DS21MFC_HOST -I$D -Igen/bsd/dev -Wno-unused-function \
+              $D/s21_mfc_decoder.c $D/host_test.m $F -o host/host_test
+            host/host_test
+            SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+            xcrun clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min=16.0 $W -dynamiclib -I$D $D/s21_mfc_decoder.c \
+              -install_name /usr/bin/libs21mfc.dylib $F -framework IOKit -Wl,-undefined,error -o out/libs21mfc.dylib
+            codesign -f -s - out/libs21mfc.dylib
+            test "$(xcrun lipo out/libs21mfc.dylib -archs)" = arm64
+            strings out/libs21mfc.dylib | grep -F s21xnu.videodecoder.avc.exynos-mfc
+            xcrun otool -L out/libs21mfc.dylib
+            shasum -a 256 out/libs21mfc.dylib
+          } 2>&1 | tee build.log
+      - name: The result as a note
+        if: always()
+        run: |
+          grep -E 'error:|Assertion|ERROR|SUMMARY|runtime error|not found' build.log | head -9 | while IFS= read -r l; do echo "::error title=s21mfc::$l"; done
+          { grep '^ok ' build.log | tr '\n' ';'; [ -f out/libs21mfc.dylib ] && shasum -a 256 out/libs21mfc.dylib; } | sed 's/^/::notice title=s21mfc::/'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: libs21mfc
+          path: out/libs21mfc.dylib

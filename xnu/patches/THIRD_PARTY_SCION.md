@@ -16,6 +16,14 @@ Romário's yes of 2026-12-28.
 
 They were written for the Galaxy S9 (Exynos 9810). What drives them on the Exynos 2100 (`0260-s21-mfc.sh`) is ours.
 
+`userland/s21mfc/` holds, from the same commit and under the same licence:
+
+| file | from | changed |
+|------|------|---------|
+| hakios.mfc_nal.h | `drivers/media/mfc/` | no |
+| mfc27_frames.h | `tools/ios27/video/` | no |
+| s21_mfc_decoder.c | `tools/ios27/video/mfc27.c` | yes; its first lines say what |
+
 MIT No Attribution
 
 Copyright (c) 2025-2026 Scion Project contributors
