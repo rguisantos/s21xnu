@@ -57,6 +57,9 @@ jobs:
       - name: Kit 125 host tests (power-off sequence, light sensor)
         run: python3 tools/test_kit125.py
 
+      - name: Loudspeaker host tests (s21snd)
+        run: python3 tools/test_sound.py
+
       - name: Poster Metal registry regression
         run: python3 tools/test_poster_0215.py
 
@@ -147,6 +150,14 @@ jobs:
           grep -q 'S21ALS125' dxb/xnu/iokit/Kernel/arm/hid/SweetHID.cpp
           LC_ALL=C grep -aqF 'S21OFF125' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
           LC_ALL=C grep -aqF 'S21ALS125' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
+
+      - name: Verify the loudspeaker patches (0260, 0261) applied
+        run: |
+          if [ ! -f xnu/patches/0260-s21-sound.sh ]; then exit 0; fi
+          grep -q 's21_sound_start' dxb/xnu/bsd/dev/sweet_s21keys.c
+          grep -q '"snd:"' dxb/xnu/bsd/dev/sweet_mali.c
+          LC_ALL=C grep -aqF 'S21SND' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
+          LC_ALL=C grep -aqF 's21-calliope' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
 
       - name: Verify Kit 77 extended GPU pool
         if: github.ref_name == 'codex/ci-kit77' || github.ref_name == 'codex/ci-kit84' || github.ref_name == 'codex/ci-kit85'

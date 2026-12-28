@@ -1,13 +1,16 @@
 #!/usr/bin/env python3
 """Put another kernel into a boot image that already works on the phone; everything else in it stays.
 
-  swap_kernel.py BOOT.img KERNEL OUT.img [--args "s21als=1"] [--lab-key PEM]
+  swap_kernel.py BOOT.img KERNEL OUT.img [--args "s21als=1"] [--calliope FILE] [--lab-key PEM]
 
 BOOT.img is the BOOT image of the last p3s kit (S21-baremetal's prepare_xnu_boot.py): boot v3, the shim as its kernel, the
 SWEETXNU payload in its ramdisk, an AVB footer. Kept: header, shim, ADT, command line. New: the kernel's segments, and the
 footer's size, digest and signature. --args go to the ADT's sweet-boot-args (patch 0247; a kernel without it ignores them),
 because the command line is full; "name=" takes one out again. --lab-key signs with that RSA4096 key; without it a new key is
 made and thrown away, as prepare_xnu_boot.py does (the phone is unlocked, no key of ours is trusted either way).
+
+--calliope puts the phone's own /vendor/firmware/calliope_sram.bin into the ADT for the speaker (patch 0260). The result then
+holds Samsung's firmware: keep it on the phone, do not share it.
 
 Only files are written. An image with a RAM disk or Wi-Fi files inside its payload is refused.
 """
@@ -141,7 +144,16 @@ def extra_args(blob, new, cmdline):
     return adt_bootargs.put(blob, ' '.join(have)), ' '.join(have)
 
 
-def swap(img, kernel_path, args='', pem=None):
+def add_firmware(blob, data):
+    """/chosen s21-calliope: the signed audio firmware, which the hypervisor checks. Sizes as the kernel takes them."""
+    need(0x10000 <= len(data) <= 0x20000 and len(data) % 4 == 0, 'calliope: %d bytes is no calliope_sram.bin' % len(data))
+    root, _ = adt.parse(blob)
+    chosen, = [c for c in root.children if c.name == 'chosen']
+    chosen.props = [p for p in chosen.props if p[0] != 's21-calliope'] + [('s21-calliope', 0, data)]
+    return adt.serialize(root)
+
+
+def swap(img, kernel_path, args='', pem=None, calliope=None):
     head, shim, pad, old, body = split(img)
     need(avb_ok(img) and vbmeta(img)['size'] == body, 'the image does not match its own AVB footer: damaged?')
     o = read_payload(old)
@@ -152,6 +164,9 @@ def swap(img, kernel_path, args='', pem=None):
          % (len(o['segs']), count))
     tree, extra = extra_args(o['adt'], args, o['cmdline']) if args else (o['adt'], None)
     need(not args or b'sweet-boot-args' in kernel, 'this kernel has no patch 0247 and would ignore --args')
+    if calliope is not None:
+        need(b's21-calliope' in kernel, 'this kernel has no patch 0260 and would ignore --calliope')
+        tree = add_firmware(tree, calliope)
     with tempfile.TemporaryDirectory() as d:
         path = os.path.join(d, 'adt.bin')
         with open(path, 'wb') as f:
@@ -180,12 +195,17 @@ def main():
     ap.add_argument('kernel')
     ap.add_argument('out')
     ap.add_argument('--args', default='')
+    ap.add_argument('--calliope', metavar='FILE', help='calliope_sram.bin of this phone')
     ap.add_argument('--lab-key')
     a = ap.parse_args()
     need(not os.path.exists(a.out), a.out + ' exists already')
     with open(a.boot, 'rb') as f:
         img = f.read()
-    new, info = swap(img, a.kernel, a.args, a.lab_key)
+    fw = None
+    if a.calliope:
+        with open(a.calliope, 'rb') as f:
+            fw = f.read()
+    new, info = swap(img, a.kernel, a.args, a.lab_key, fw)
     with open(a.out, 'wb') as f:
         f.write(new)
     print('from     %s' % sha(img))
@@ -193,6 +213,8 @@ def main():
     print('cmdline  %s' % info['cmdline'])
     if info['extra'] is not None:
         print('more     %s' % info['extra'])
+    if fw is not None:
+        print('calliope %s  %d bytes' % (sha(fw), len(fw)))
     print('boot.img %s  %s' % (sha(new), a.out))
 
 
