@@ -68,6 +68,12 @@ sensor, então uma etapa serve para as duas. A principal (108 MP) e a frontal (4
 - `CSIS domain 1/1`: o domínio do receptor já está ligado no início; a etapa 3 não precisa ligá-lo, só abri-lo pelo EL3.
 - Corrigido depois: o driver liga o buck-boost sem mudar a tensão dele (só entre 3,4 e 3,6 V), põe o BUCK2 em 1,3 V e no fim devolve os dois.
 
+## O que o log 137 mostrou (2026-12-28, `camera-2.zip`)
+- `rail 0f did not turn on (18 -> da)`: o buck-boost ligou. O driver escreveu D8 e leu DA: o chip acende sozinho o bit 1 (dedução: aviso de tensão
+  boa), e a conferência exigia o valor exato. O driver desfez tudo e parou; nenhum sensor foi ligado. Máxima de 86 °C, sem queda.
+- Corrigido: nos bucks os bits 1:0 não entram na conferência. Para não perder outro teste por excesso de cuidado, o driver também aceita pinos em
+  0xF (entrada de interrupção), usa o resistor interno se o I2C do sensor não subir sozinho, e aceita qualquer receptor versão 5.
+
 ## O app Câmera não aparece no iOS
 O app está na raiz (a lista `S21APPS117` traz "Camera"). O iOS o esconde quando o aparelho não declara câmera: o MobileGestalt procura
 `IODeviceTree:/arm-io/isp` com `camera-rear` e `camera-front` (visto no ios-redfin, `tools/mkadt.py --camera`), e o nosso `mkadt.py` não cria esse nó.

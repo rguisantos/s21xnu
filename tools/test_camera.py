@@ -87,7 +87,7 @@ static uint8_t count(int i)
 	if (partner && !a[0xA71]) { ok = 0; }
 	return ok ? (uint8_t)((now_us - since[i]) / 33333 % 255) : 0xFF;
 }
-static int stuck = -1, dead = -1, drop_reg = -1, order_ok = 1, ons[2];
+static int nopull, stuck = -1, dead = -1, drop_reg = -1, order_ok = 1, ons[2];
 #define PIN(b, o, p) (((b)[(o) / 4] >> ((p) * 4)) & 0xF)
 #define OUT1(b, o, p) (PIN(b, o, p) == 1 && (((b)[(o) / 4 + 1] >> (p)) & 1))
 static int powered(int i)               /* every rail right */
@@ -101,6 +101,7 @@ static int alive(int i)
 	    !(top[0x1814 / 4 + n] & 31) && (top[0x201C / 4 + n] >> 20 & 3) == 3 && (top[0x300C / 4 - 2 + n] & 3) == 2;
 }
 static uint8_t rd(int k, uint32_t a) { 
+	if (k == 0 && (a == 0x0D || a == 0x0F) && (pm[a] & 0xC0)) { return pm[a] | 2; }         /* seen in log 137 */
 	return k == 0 ? pm[a & 255] : a == 5 && cm_level >= 2 ? count(k - 1) : a < 8 ? sens[k - 1][a] : page[k - 1][1][a & 0xFFFF]; }
 static uint8_t msg[3][4];
 static int nmsg[3];
@@ -170,7 +171,8 @@ void delay(int us)
 		struct dev *v = &D[k];
 		uint32_t *con = &cmgp[v->bank / 4], *dat = con + 1;
 		int up = k == 0 || (pm[0x23] & 0x80), on = k == 0 || (alive(k - 1) && dead != k - 1);
-		int c = (con[0] & 0xF) != 1 && up && stuck != k, m = ((con[0] >> 4) & 0xF) != 1 && up, d = m && !v->drive0;
+		int hi = !nopull || k == 0 || (con[2] & 0xFF) == 0x33;
+		int c = (con[0] & 0xF) != 1 && up && hi && stuck != k, m = ((con[0] >> 4) & 0xF) != 1 && up && hi, d = m && !v->drive0;
 		if (k && (page[k - 1][1][0x100] & 1) && !powered(k - 1)) { left_on |= !nostop; page[k - 1][1][0x100] = 0; }
 		if (!on) { v->state = IDLE; v->drive0 = 0; }
 		else if (c && v->scl && d != v->sda) { flush(k); v->state = d ? IDLE : ADDR; v->bit = 0; v->drive0 = 0; v->sh = 0; }
@@ -235,6 +237,8 @@ int main(int argc, char **argv)
 	if (!strcmp(t, "bbdrop")) { drop_reg = 0x0F; }
 	if (!strcmp(t, "buckdrop")) { drop_reg = 0x0E; }
 	if (!strcmp(t, "pmstuck")) { stuck = 0; }
+	if (!strcmp(t, "nopull")) { nopull = 1; }
+	if (!strcmp(t, "eint")) { cmgp[0x260 / 4] = 0xF; cmgp[0xC0 / 4] = 0xFF; }
 	if (!strcmp(t, "stuck")) { stuck = 1; }
 	if (!strcmp(t, "dead")) { dead = 0; }
 	if (!strcmp(t, "other")) { sens[1][1] = 0xB1; }
@@ -300,6 +304,8 @@ part = src.split('/* HOST-TEST-BEGIN', 1)[1].split('*/\n', 1)[1].split('/* HOST-
 OK = ('camera supply on (was off)', 'tele 3x: model 30a1 rev a2 = S5K3J1', 'tele 10x: model 30a1 rev a2 = S5K3J1', 'done')
 CASES = {
     'good': ('11', OK),
+    'nopull': ('11', OK),
+    'eint': ('11', OK),
     'ldoon': ('11', ('camera supply on (was on)',) + OK[1:]),                                                    # already on and right: used, left on
     'dead': ('11', ('tele 3x: no answer', OK[2], 'done')),
     'stuck': ('01', ('tele 3x: its I2C is not idle', OK[2], 'done')),

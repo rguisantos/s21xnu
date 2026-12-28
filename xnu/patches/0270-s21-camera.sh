@@ -305,13 +305,19 @@ cm_bus_take(const struct cm_bus *b, struct cm_pin s[2])
 {
 	cm_save(&s[0], b->bank, 0);
 	cm_save(&s[1], b->bank, 1);
-	if (s[0].con == 1 || s[0].con > 3 || s[1].con == 1 || s[1].con > 3) {
-		return -1;
+	for (int i = 0; i < 2; i++) {           /* 0xF = interrupt input, as free as 0 */
+		if (s[i].con == 1 || (s[i].con > 3 && s[i].con != 0xF)) {
+			return -1;
+		}
 	}
 	cm_func(b->bank, 0, 0);
 	cm_func(b->bank, 1, 0);
 	R32(b->bank + 8) &= ~0xFFU;             /* no internal pulls: the idle setting pulls down */
 	delay(50);
+	if (!cm_get(b->bank, 0) || !cm_get(b->bank, 1)) {
+		R32(b->bank + 8) |= 0x33U;      /* no resistor on the board pulls it up: ours */
+		delay(100);
+	}
 	return cm_get(b->bank, 0) && cm_get(b->bank, 1) ? 0 : -1;
 }
 
@@ -336,12 +342,14 @@ struct cm_rail { uint8_t reg, was, was_v, touched; };
 /*
  * Turns a rail on: its voltage first, its on bits after (a buck keeps the voltage in the next register). A rail that
  * is already on is left alone when it is right, and refused when it is not: somebody else is using it.
+ * Bits 1:0 of a buck's control are the chip's own: the buck-boost read 0xDA after 0xD8 (log 137).
  */
+#define PB_BUCK_OURS 0xFCU
 static int
 cm_rail_on(struct cm_rail *r, uint8_t reg, uint8_t sel)
 {
 	int buck = reg == PB_BUCK2 || reg == PB_BB;
-	uint8_t on = buck ? 0xC0U : 0x80U, now = 0, v;
+	uint8_t on = buck ? 0xC0U : 0x80U, ours = buck ? PB_BUCK_OURS : 0xFFU, now = 0, v;
 
 	r->reg = reg;
 	if (pb_rd(reg, &r->was) || (buck && pb_rd(reg + 1, &r->was_v))) {
@@ -361,7 +369,7 @@ cm_rail_on(struct cm_rail *r, uint8_t reg, uint8_t sel)
 		return -1;
 	}
 	v = (uint8_t)((buck ? r->was : sel) | on);
-	if (pb_wr(reg, v) || pb_rd(reg, &now) || now != v) {
+	if (pb_wr(reg, v) || pb_rd(reg, &now) || ((now ^ v) & ours)) {
 		cm_log("cam: S21CAM1 rail %02x did not turn on (%02x -> %02x)", reg, r->was, now);
 		return -1;
 	}
@@ -372,13 +380,13 @@ static int
 cm_rail_off(struct cm_rail *r)
 {
 	int buck = r->reg == PB_BUCK2 || r->reg == PB_BB;
-	uint8_t now = 0, v = 0;
+	uint8_t ours = buck ? PB_BUCK_OURS : 0xFFU, now = 0, v = 0;
 
 	if (!r->touched) {
 		return 0;
 	}
 	for (int i = 0; i < 3; i++) {
-		if (!pb_wr(r->reg, r->was) && !pb_rd(r->reg, &now) && now == r->was &&
+		if (!pb_wr(r->reg, r->was) && !pb_rd(r->reg, &now) && !((now ^ r->was) & ours) &&
 		    (!buck || (!pb_rd(r->reg + 1, &v) && (v == r->was_v || (!pb_wr(r->reg + 1, r->was_v) &&
 		    !pb_rd(r->reg + 1, &v) && v == r->was_v))))) {
 			r->touched = 0;
@@ -719,7 +727,7 @@ rx_on(const struct cm_cam *c)
 	R32(cm_cmu + CMU_QCH + 4 * c->rx) = (rx.qch & ~7U) | 1U;
 
 	v = R32(s);
-	if ((v >> 16) != 0x0504U || (R32(s + CS_CTRL) & 1U)) {
+	if ((v >> 24) != 5 || (R32(s + CS_CTRL) & 1U)) {
 		cm_log("cam: S21CAM3 %s: receiver version %08x control %08x, left alone", c->name, v, R32(s + CS_CTRL));
 		goto fail;
 	}
@@ -901,7 +909,7 @@ cm_probe(const struct cm_cam *c, int *streams)
 	cm_save(&rst, cm_cmgp + c->rst, 0);
 	cm_save(&vana, cm_peric1 + CM_GPP11, c->vana);
 	cm_save(&mclk, cm_peric1 + CM_GPG1, c->mclk);
-	if (rst.con > 1 || vana.con > 1 || mclk.con > 2) {
+	if ((rst.con > 1 && rst.con != 0xF) || (vana.con > 1 && vana.con != 0xF) || (mclk.con > 2 && mclk.con != 0xF)) {
 		cm_log("cam: S21CAM1 %s: pins in other use (%x %x/%x %x), left alone", c->name, rst.con, vana.con,
 		    vana.dat, mclk.con);
 		return -1;

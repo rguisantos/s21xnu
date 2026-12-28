@@ -6,7 +6,9 @@
   its buck-boost (0x0F = 0x18, 3.5 V set) is off, and so is BUCK2, set to 0.8 V. Samsung's kernel turns the buck-boost on at boot; nothing does here.
   The CSIS domain was already on (1/1). No crash; 86 C at most. Fixed after it: the driver turns the buck-boost on at the voltage found (3.4 to 3.6 V
   only), sets BUCK2 to 1.3 V, and puts both back. `s21cam=3` now runs both sensors alone first and brings the receiver up only for those that streamed.
-- **Second package, `camera-2.zip` (`s21cam=3`), NOT run yet:** CI run 52217348422 (22a0cd8, `macos-15-intel`) passed, kernel SHA-256
+- **Second package, `camera-2.zip` (`s21cam=3`), the owner's log 137:** the buck-boost did turn on, but reads 0xDA after 0xD8 (bit 1 is the
+  chip's own) and the exact read-back check gave up before any sensor. Fixed: bits 1:0 of the bucks are ignored; pins at 0xF are accepted, the
+  internal pull-up is used when the sensor bus does not rise. CI run 52217348422 (22a0cd8, `macos-15-intel`) passed, kernel SHA-256
   `f98921024d0ae263b7216e751ca1a946e9b8178e592115c24d5e664f45c2d914`, BOOT
   `51a15ed6babc44bcb0529e459c6e4826f6003a69ba7640ba224c77a8ecf59110`; read back with the app's `Kit.java`. In the project files, not in a repository.
 - The Camera app is in the root (`S21APPS117`) but hidden: iOS wants `/arm-io/isp` with `camera-rear`/`camera-front` in the ADT (ios-redfin's
