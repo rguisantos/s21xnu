@@ -36,6 +36,18 @@ mfc: S21MFC end: stopped; video stays in software
 As etapas 1 e 2 passaram de novo. Nenhum vídeo foi decodificado, então o teste não diz nada sobre o decodificador. O log não guarda o começo do boot,
 onde ficam as linhas `drop:`; por ele não dá para saber se o firmware não foi gravado no pacote ou se não foi copiado.
 
+## YouTube parado no Safari: é a falta de saída de áudio, não o decodificador
+
+Na rodada do log 139, com o vídeo em software, o Romário abriu Shorts no Safari e só viu a imagem parada.
+
+- O log mostra superfícies de vídeo (brilho e cor separados) de 360x640 e, depois, até 786x1704, mas só 8 em 1800 quadros de tela. Um vídeo tocando daria
+  dezenas por segundo. É o que se espera de primeiros quadros decodificados e um relógio que não anda. O log não traz erro do Safari nem do `mediaserverd`.
+- A causa já estava escrita em `audio/SweetAudio.c`: sem um dispositivo de saída de áudio, um vídeo com trilha de som não sai da velocidade 0, e "YouTube
+  cannot play". A raiz do p3s não tem o `SweetAudio.driver`, e o `VirtualAudio.plugin` está desligado (`NOTES.md`, Kit 124). É a causa provável, não testada.
+- O chip não muda isso. Falta pôr na raiz o `SweetAudio.driver` e religar o `VirtualAudio.plugin` (`tools/s21-root-fixes.py`). O pacote do `s21drop` só grava em
+  `/usr/bin`, então isso pede outra ferramenta ou uma raiz refeita.
+- **Teste 3:** usar um vídeo sem trilha de som, ou olhar só o log. Um vídeo com som deve continuar parado mesmo que o chip decodifique certo.
+
 ## O que foi descoberto
 
 - O chip tem dois núcleos MFC, versão `1500010c` e `1500010d`. Usamos só o primeiro.
