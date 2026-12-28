@@ -54,6 +54,7 @@ void sweet_hid_key(int k, int d) { (void)k; (void)d; }
 void sweet_reboot_recovery_ext(const char *w) { (void)w; }
 void sweet_threadwatch_start(void) {}
 void s21_tsl2510_start(void) {}
+void s21_mfc_start(void) { }
 static char last_log[400];
 void sweet_mali_log_str(const char *s) { if (strstr(s, "S21OFF125")) { strcpy(last_log, s); } }
 static int arg_off = -1, arg_acok = -1;
