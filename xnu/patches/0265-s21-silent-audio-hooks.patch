@@ -1,0 +1,46 @@
+0265: hooks of the silent audio device's installer (0264): its call before launchd, a rename for the kernel, its log lines kept.
+
+diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
+index 0e86d8d..4b1cf8f 100644
+--- a/bsd/dev/sweet_mali.c
++++ b/bsd/dev/sweet_mali.c
+@@ -142,4 +142,5 @@ mali_log(const char *fmt, ...)
+ 	/* ... and the clock settings and present-copy timings, which the 128 KiB ring loses by the end of a run (run164) */
+ 	if (!strncmp(line, "S21POSTER:", 10) ||
++	    !strncmp(line, "sweetaudio:", 11) ||
+ 	    !strncmp(line, "bt:", 3) ||
+ 	    !strncmp(line, "haptic:", 7) ||
+diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
+index 8932c82..de260d7 100644
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -1109,4 +1109,9 @@ bsdinit_task(void)
+ 		s21_drop_install();
+ 	}
++	/* 0264: the silent audio device goes into the root, or out of it (boot-arg s21audio) */
++	{
++		extern void s21_silent_audio(void);
++		s21_silent_audio();
++	}
+ #endif
+ 
+diff --git a/bsd/vfs/vfs_syscalls.c b/bsd/vfs/vfs_syscalls.c
+index 90e68bb..f70ecad 100644
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -9677,4 +9677,15 @@ out1:
+ }
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++/* 0265: rename() for the kernel's own use (0264), absolute paths only */
++int s21_rename(const char *from, const char *to);
++int
++s21_rename(const char *from, const char *to)
++{
++	return renameat_internal(vfs_context_kernel(), AT_FDCWD, CAST_USER_ADDR_T(from),
++	           AT_FDCWD, CAST_USER_ADDR_T(to), UIO_SYSSPACE, 0);
++}
++#endif
++
+ int
+ rename(__unused proc_t p, struct rename_args *uap, __unused int32_t *retval)

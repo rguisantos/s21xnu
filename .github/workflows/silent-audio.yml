@@ -1,0 +1,34 @@
+name: silent-audio
+# audio/SweetAudio.c, the audio output that drops what it is given, called on a Mac as the audio server would.
+on:
+  workflow_dispatch:
+  push:
+    branches: [claude/audio-mudo]
+    paths: ['.github/workflows/silent-audio.yml', 'audio/**', 'tools/audio_blob.py', 'tools/test_silent_audio.py']
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-15-intel
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          set -o pipefail
+          {
+            set -e
+            clang -O1 -g -fsanitize=address,undefined -Wno-deprecated-declarations audio/host_test.c -framework CoreFoundation -framework IOKit -o host_test
+            ./host_test
+            python3 tools/test_silent_audio.py
+            xcrun -sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -O2 -bundle -framework CoreFoundation -framework IOKit \
+              audio/SweetAudio.c -o SweetAudio
+            codesign -f -s - -i com.sweet.audio SweetAudio
+            python3 tools/audio_blob.py SweetAudio audio/Info.plist blob.sh
+            echo "ok the driver for iOS: $(stat -f %z SweetAudio) bytes"
+          } 2>&1 | tee build.log
+      - if: always()
+        run: |
+          grep -E 'error:|Assertion|ERROR|SUMMARY|runtime error' build.log | head -9 | while IFS= read -r l; do echo "::error title=silent-audio::$l"; done
+          grep '^ok ' build.log | tr '\n' ';' | sed 's/^/::notice title=silent-audio::/'

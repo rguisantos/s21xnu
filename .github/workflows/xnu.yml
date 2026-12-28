@@ -71,6 +71,19 @@ jobs:
       - name: Kit 128 host tests (older LE commands, own address)
         run: python3 tools/test_kit128.py
 
+      - name: Silent audio device, host tests (0264, into the root and out of it)
+        run: python3 tools/test_silent_audio.py
+
+      - name: Build the silent audio device and put it in the kernel's patches (0263)
+        run: |
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          xcrun clang -arch arm64 -isysroot "$SDK" -miphoneos-version-min=16.0 -O2 -bundle -framework CoreFoundation -framework IOKit \
+            audio/SweetAudio.c -o SweetAudio
+          codesign -f -s - -i com.sweet.audio SweetAudio
+          codesign -v SweetAudio
+          python3 tools/audio_blob.py SweetAudio audio/Info.plist xnu/patches/0263-s21-sweetaudio-blob.sh
+          echo "::notice title=SweetAudio::$(shasum -a 256 SweetAudio | cut -d' ' -f1) $(stat -f %z SweetAudio) bytes"
+
       - name: Poster Metal registry regression
         run: python3 tools/test_poster_0215.py
 
@@ -146,7 +159,9 @@ jobs:
         env:
           # keep going after errors so one run reports every compile failure
           MAKEFLAGS: ${{ inputs.keep_going == 'false' && '' || '-k' }}
-        run: bash build.sh
+        run: |
+          set -o pipefail
+          bash build.sh 2>&1 | tee ../build.log
 
       - name: Verify battery 0211 and Metal 0210 patches applied
         run: |
@@ -188,6 +203,18 @@ jobs:
           grep -q 'bt_quick_reset() || bt_bringup()' dxb/xnu/bsd/dev/s21_bt.c
           grep -q 'S21BT127' dxb/xnu/bsd/kern/kern_control.c
           LC_ALL=C grep -aqF 'BT_HCI_TRANSPORT=H4:POSIX:com.apple.uart.bluetooth' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
+
+      - name: Verify the silent audio device (0263-0265) is in
+        run: |
+          K=dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
+          grep -q 's21_silent_audio();' dxb/xnu/bsd/kern/bsd_init.c
+          grep -q '^s21_rename' dxb/xnu/bsd/vfs/vfs_syscalls.c
+          grep -q '"sweetaudio:"' dxb/xnu/bsd/dev/sweet_mali.c
+          python3 - "$K" <<'PY'
+          import sys
+          k, d = open(sys.argv[1], 'rb').read(), open('SweetAudio', 'rb').read()
+          assert d in k and open('audio/Info.plist', 'rb').read() in k and b'S21AUD1 installed' in k
+          PY
 
       - name: Verify the Kit 128 patch (0255) applied
         run: |
@@ -279,6 +306,13 @@ jobs:
           if-no-files-found: warn
 
       # The kernel alone: about 6 MB in place of 60, to download on the phone. Its SHA-256 also goes into the run's notes.
+      - name: Name the compile errors in the run's notes
+        if: failure()
+        run: |
+          [ -f build.log ] || exit 0
+          grep -E '(error|fatal error):' build.log | sort -u | head -9 | while IFS= read -r l; do echo "::error title=xnu::$l"; done
+          grep -E '026[45]-s21' build.log | sort -u | head -5 | while IFS= read -r l; do echo "::notice title=xnu::$l"; done
+
       - name: Note the kernel's hash
         run: echo "::notice title=kernel.development.sweet::$(shasum -a 256 out/kernel.development.sweet | cut -d' ' -f1)"
       - uses: actions/upload-artifact@v4
