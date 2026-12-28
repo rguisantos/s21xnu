@@ -1,9 +1,9 @@
-Alto-falante do S21 Ultra, kit 3: etapa 4, os bipes
+Alto-falante do S21 Ultra, kit 4: etapa 4, os bipes
 
-A ETAPA 1 PASSOU NO APARELHO (log 140). AS ETAPAS 2, 3 E 4 NUNCA RODARAM NELE
-E PODEM TRAVAR O APARELHO.
+AS ETAPAS 1 E 2 PASSARAM NO APARELHO E A 3 RODOU SEM TRAVAR (log 147). LIGAR O
+AMPLIFICADOR (ETAPA 4) NUNCA RODOU NELE E PODE TRAVAR O APARELHO.
 É a BOOT do kit 126 com outro kernel. Não toca o som do iOS: só bipes.
-Use no lugar do alto-falante-2.zip.
+Use no lugar do alto-falante-3.zip, que mandava o som para a saída errada.
 
 ANTES
   Bateria acima de 50%, aparelho frio e SEM cabo USB.

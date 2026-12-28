@@ -130,6 +130,7 @@ static uint32_t sn_rd(vm_offset_t b, uint32_t o)
 		if (o == 0x14) { return strcmp(T, "nopower") ? abox[0x10 / 4] & 1 : 0; }
 		if (o == SN_RDMA + 0x30) {
 			if (!enabled_at || !strcmp(T, "stall")) { return enabled_at ? 1U << 31 : 0; }
+			if (!strcmp(T, "dead") || (!strcmp(T, "sync") && !(abox[0x800 / 4] & abox[0x810 / 4] & abox[0x820 / 4] & 1))) { return 0; }
 			uint64_t f = frames() % (SN_FRAMES * SN_PERIODS);
 			return 1U << 31 | (uint32_t)(f / SN_FRAMES) << 20 | (uint32_t)(f % SN_FRAMES) / 2;
 		}
@@ -149,9 +150,20 @@ static void sn_wr(vm_offset_t b, uint32_t o, uint32_t v)
 		if (o == SN_RDMA && ((v ^ abox[o / 4]) & 1)) {
 			if (v & 1) {
 				assert(opened && abox[(SN_RDMA + 8) / 4] == SN_RING && abox[(SN_RDMA + 12) / 4] == SN_RING + 61440);
-				assert((abox[0x210 / 4] & 0x7F) == 8 && (abox[0x240 / 4] & 15) == 8 && (abox[0x60 / 4] >> 16 & 15) == 2);
+				assert((abox[0x210 / 4] & 0x7F) == 4 && (abox[0x240 / 4] & 15) == 8 && (abox[0x60 / 4] >> 16 & 15) == 2);
 				assert(abox[SN_UAIF / 4] == 0x01880015 && abox[SN_UAIF / 4 + 1] == 0x19C5F7DF);
 				assert(!(mmu[0] & 7) && !(mmu[0x2000] & 1));
+				/* the registers as t2s's own driver leaves them for this stream, run against a register file (2026-12-28) */
+				static const uint32_t heard[][2] = {
+					{ 0x010, 1 }, { 0x030, 6 }, { 0x034, 0x10000000 }, { 0x048, 0x10 }, { 0x060, 0x20000 }, { 0x210, 4 }, { 0x240, 8 },
+					{ 0x260, 0x190019 }, { 0x264, 0x900 }, { 0x270, 0x30000001 }, { 0x290, 0x300 }, { 0x2A4, 0 }, { 0x2D0, 0x100 },
+					{ 0x320, 0x02001000 }, { 0x380, 0x802C00 }, { 0x390, 0x802C80 }, { 0x394, 0x802D00 }, { 0x3A0, 0x802E00 },
+					{ 0x3B0, 0x802F00 }, { 0x3C0, 0x803000 }, { 0x3D0, 0x803100 }, { 0xC20, 0x01880015 }, { 0xC24, 0x19C5F7DF },
+					{ 0xC2C, 0x800000 }, { 0x1808, SN_RING }, { 0x180C, 0x9580F000 }, { 0x1810, 0x1E00 }, { 0x1814, SN_RING },
+					{ 0x1818, 0x800000 }, { 0x1824, 3 },
+				};
+				for (unsigned i = 0; i < sizeof(heard) / sizeof(heard[0]); i++) { assert(abox[heard[i][0] / 4] == heard[i][1]); }
+				assert(v == 0x00201923);
 				enabled_at = 1; dma_t0 = now_us;
 			} else { enabled_at = 0; }
 		}
@@ -247,11 +259,16 @@ with tempfile.TemporaryDirectory() as d:
     look = run('otp5', 1)
     assert look[0] == 1 and look[4].count('(UNKNOWN)') == 2 and 'OTP map 2 header 00001500 abcd0300' in run('good', 1)[4]
     assert 'OTP word 10 reads' in run('flip')[4]
+    good = run('good', 3)[4]
+    assert 'try 2' not in good and 'RDMA8 ctrl' not in good
+    again = run('sync')                                         # the second try moves: the tones follow
+    assert again[:3] == (4, 4, 0) and again[4].count('RDMA8 ctrl') == 1
+    assert run('dead')[4].count('RDMA8 ctrl') == 2
     assert run('noblob', 1)[0] == 1
     assert run('good', 2)[:2] == (2, 0)
     assert run('good', 3)[:2] == (3, 0)
     for case, most in (('ldo', 0), ('pins', 0), ('silent', 0), ('noblob', 1), ('domainoff', 1), ('nopower', 1), ('badsig', 1),
-                       ('nostage2', 1), ('nopll', 2), ('stall', 2), ('novol', 3), ('fault', 3), ('otp5', 3), ('flip', 3)):
+                       ('nostage2', 1), ('nopll', 2), ('stall', 2), ('dead', 2), ('novol', 3), ('fault', 3), ('otp5', 3), ('flip', 3)):
         got = run(case)
         assert got[0] == most, (case, got)
         assert got[1] == (2 if case == 'fault' else 0), (case, got)

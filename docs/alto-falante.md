@@ -89,6 +89,25 @@ Passou inteira, sem travar, com máxima de 84 °C no processador:
 - O domínio de áudio já vem ligado do carregador, então a etapa 2 pode começar.
 - Falta saber o tipo dos ajustes de fábrica (só o driver novo mostra), a PLL de áudio e a resposta do hipervisor.
 
+## Resultado no aparelho: etapa 4 (log 147, 28/12/2026, 16:22, `alto-falante-3.zip`)
+
+Sem som e sem travar, com máxima de 90 °C. Parou na etapa 3, antes de o amplificador ser ligado:
+
+    2: signature check -> 0, memory opened -> 0
+    3: PLL ... = 1179648635 Hz
+    3: SysMMU ctrl 00000024 vm 00000000
+    3: DMA 0 frames in 510209 us = 0 Hz (48000 wanted), status 00000000 uaif 01880015
+    END: step 2 of 4 good
+
+- **Provado:** o hipervisor aceitou o firmware e abriu a memória, a PLL está na velocidade certa e os amplificadores têm ajustes de fábrica do
+  tipo 3 (o kit 2 também os aceitaria). O DMA não andou.
+- **Erro nosso, provado no código:** o driver ligava o RDMA8 à saída SIFS2 (`0x210` = 8), e não à SIFS1 (`4`). A revisão de 28/12 disse que as
+  rotas batiam com o caminho ouvido, e estava errada neste ponto; o teste de computador repetia o mesmo engano.
+- **Inferência:** foi isso que deixou o DMA parado. Só o próximo teste confirma.
+
+O kit 4 corrige a rota. O teste no computador agora compara os 30 registradores com os que o driver do t2s deixa, obtidos rodando o código dele.
+Se o DMA não andar, o kit tenta mais uma vez com as unidades de sincronismo ligadas e anota o estado do caminho no log.
+
 ## O que falta para o som do iOS
 
 1. Ouvir os bipes no aparelho.

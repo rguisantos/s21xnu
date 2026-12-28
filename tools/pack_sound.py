@@ -43,7 +43,7 @@ def main():
     else:
         kernel = open(a.kernel, 'rb').read()
     need(sha(kernel) == a.sha256, 'the kernel is not the one of the run')
-    need(b'OTP map %u' in kernel, 'the kernel lacks the driver of kit 3')
+    need(b'start, try %d' in kernel, 'the kernel lacks the driver of kit 4')
     with tempfile.TemporaryDirectory() as d:
         p = [os.path.join(d, n) for n in ('base', 'kernel', 'som1')]
         open(p[0], 'wb').write(boot)

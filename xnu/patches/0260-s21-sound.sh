@@ -762,7 +762,8 @@ sn_route(void)
 	for (unsigned i = 0; i < sizeof(set) / sizeof(set[0]); i++) {
 		sn_wr(sn_abox, set[i].reg, set[i].val);
 	}
-	sn_upd(sn_abox, 0x210, 0x7F, 4U << 1);          /* RDMA8: from memory, to SIFS1, no rate converter */
+	/* RDMA8: from memory (bits 6:5), no rate converter (bit 0), out (4:1) to SIFS1. Out counts 1, 2, 4, 6...: 4 here is SIFS2 (log 147) */
+	sn_upd(sn_abox, 0x210, 0x7F, 2U << 1);
 	sn_upd(sn_abox, 0x240, 0xF, 8);                 /* SIFS1 takes RDMA8 */
 	sn_upd(sn_abox, 0x060, 0xFU << 16, 2U << 16);   /* UAIF2's speaker side takes SIFS1 */
 	sn_wr(sn_abox, 0x2A4, 0);
@@ -837,25 +838,59 @@ sn_dma_run(unsigned ms, uint32_t *us)
 	return n;
 }
 
+/* what the DMA's way looks like when nothing moves: only read, all of it seen or written before */
+static void
+sn_dma_dump(void)
+{
+	sn_log("3: RDMA8 ctrl %08x status %08x at %08x str %08x end %08x", sn_rd(sn_abox, SN_RDMA), sn_rd(sn_abox, SN_RDMA + 0x30),
+	    sn_rd(sn_abox, SN_RDMA + 0x38), sn_rd(sn_abox, SN_RDMA + 0x08), sn_rd(sn_abox, SN_RDMA + 0x0C));
+	sn_log("3: chain %08x sel %08x ch %08x/%08x route %08x sync %08x %08x %08x", sn_rd(sn_abox, 0x210), sn_rd(sn_abox, 0x240),
+	    sn_rd(sn_abox, 0x264), sn_rd(sn_abox, 0x290), sn_rd(sn_abox, 0x060), sn_rd(sn_abox, 0x800), sn_rd(sn_abox, 0x810),
+	    sn_rd(sn_abox, 0x820));
+	sn_log("3: power %08x uaif %08x %08x, bclk div %08x, SysMMU ctrl %08x vm %08x", sn_rd(sn_abox, 0x14), sn_rd(sn_abox, SN_UAIF),
+	    sn_rd(sn_abox, SN_UAIF + 4), sn_rd(sn_cmu, 0x1834), sn_rd(sn_mmu, 0), sn_rd(sn_mmu, 0x8000));
+	sn_log("3: Q-channels %08x %08x %08x %08x, gates %08x %08x %08x %08x", sn_rd(sn_cmu, 0x301C), sn_rd(sn_cmu, 0x3028),
+	    sn_rd(sn_cmu, 0x3044), sn_rd(sn_cmu, 0x3048), sn_rd(sn_cmu, 0x2010), sn_rd(sn_cmu, 0x2028), sn_rd(sn_cmu, 0x2058),
+	    sn_rd(sn_cmu, 0x2074));
+}
+
 static int
 sn_silence(void)
 {
+	static const uint16_t qch[] = { 0x301C, 0x3028, 0x3044, 0x3048 };
 	uint32_t us = 0, n, hz;
 
 	if (sn_clocks() || sn_route()) {
 		return -1;
 	}
-	sn_log("> DMA ring and start");
 	for (uint32_t o = 0; o < SN_RING_BYTES; o += 4) {
 		*(volatile uint32_t *)(sn_ring + o) = 0;
 	}
-	sn_dma_start();
-	sn_wait(20);
-	n = sn_dma_run(500, &us);
-	hz = us ? (uint32_t)((uint64_t)n * 1000000U / us) : 0;
-	sn_log("3: DMA %u frames in %u us = %u Hz (48000 wanted), status %08x uaif %08x", n, us, hz,
-	    sn_rd(sn_abox, SN_RDMA + 0x30), sn_rd(sn_abox, SN_UAIF));
-	return hz > 45000 && hz < 51000 ? 0 : -1;
+	for (int try = 1; ; try++) {
+		sn_log("> DMA ring and start, try %d", try);
+		sn_dma_start();
+		sn_wait(20);
+		n = sn_dma_run(500, &us);
+		hz = us ? (uint32_t)((uint64_t)n * 1000000U / us) : 0;
+		sn_log("3: DMA %u frames in %u us = %u Hz (48000 wanted), status %08x uaif %08x", n, us, hz,
+		    sn_rd(sn_abox, SN_RDMA + 0x30), sn_rd(sn_abox, SN_UAIF));
+		if (hz > 45000 && hz < 51000) {
+			return 0;
+		}
+		sn_dma_dump();
+		if (try == 2) {
+			return -1;
+		}
+		/* once more with what t2s's older path (RDMA3) also set: the mixers' sync units on, the clocks' enable bits */
+		sn_dma_stop();
+		sn_log("> mixer sync and clock requests for try 2");
+		for (uint32_t o = 0x800; o <= 0x820; o += 0x10) {
+			sn_wr(sn_abox, o, 1);
+		}
+		for (unsigned i = 0; i < sizeof(qch) / sizeof(qch[0]); i++) {
+			sn_upd(sn_cmu, qch[i], 3, 3);
+		}
+	}
 }
 
 /* ---- step 4 ---- */

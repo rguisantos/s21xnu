@@ -41,7 +41,13 @@ A kit of its own on purpose: it may hang the phone. Kit 126 has been merged into
   `kernel-52231813798` (6.7 MB). `tools/pack_sound.py` makes the kit from it.
 - **Test kit 3, `alto-falante-3.zip`** (SHA256 bd5ac02f09945ad501ccb91c752f94755598e35ee2250de8f63429d4242aca99, in the project's files): step 1 image
   a64d44609ded7f95..., made on kit 126's BOOT. `preparar.sh` 1, 4, 4 topo and volta tried here with stand-in paths and a made-up firmware file.
-- Next: the owner's log of step 4 with kit 3. Steps 2-4 have not run on the phone.
+- **Step 4 of kit 3 on the phone (log 147, 2026-12-28 16:22): silent, no hang, CPU peak 90 C; stopped in step 3.** Seen: both HVCs return 0, ABOX 3.1.1, PLL 1179.648
+  MHz, OTP map 3 on both amplifiers, SysMMU ctrl 0x24 vm 0, RDMA8 status 0 (not even in progress), 0 frames. The amplifier was never powered.
+  Our bug: 0x210 bits 4:1 were 4 = SIFS2; SIFS1 is 2 (t2s `ABOX2100_FC_OUT_SIFS(1)` = 4 in place). The 2026-12-28 review above missed it and the made-up
+  phone asserted the same wrong value. That it is why the DMA stood still is inferred.
+- **Kit 4 driver:** route fixed; `tools/test_sound.py` checks 30 registers against what t2s's own functions write (compiled against a register file, not in git);
+  if the DMA does not move, a register dump and one retry with 0x800/0x810/0x820 = 1 and the Q-channels' enable bits.
+- Next: the owner's log of step 4 with kit 4.
 - Left for iOS sound: a kernel audio device with a high-pass filter, limiter and volume ceiling; `SweetAudio.driver` writing to it, and a rebuilt root.
 
 ## Kit 125 (2026-12-26, branch claude/kit125 on top of claude/kit124 95c53b4, NOT run on the phone)
