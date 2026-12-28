@@ -29,6 +29,8 @@ SHIM = r'''
 #include <sys/stat.h>
 #include <unistd.h>
 #define ARM64_BOARD_CONFIG_SWEET 1
+#undef FREAD            /* the Mac's headers have these two */
+#undef FWRITE
 typedef struct vn { int fd; int dir; } *vnode_t; typedef void *vfs_context_t; typedef char *caddr_t;
 static const char *root; static int arg = -1, fail_write, fail_rename;
 static char *at(const char *p) { static char b[4][512]; static int i; i = (i + 1) & 3; assert(p[0] == '/'); snprintf(b[i], 512, "%s%s", root, p); return b[i]; }
