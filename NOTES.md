@@ -3,7 +3,7 @@
 ## Video codec, step 5: iOS uses it (2026-12-28, branch claude/video-mfc-2 = claude/kit-video + claude/kit127, step 5 NOT run on the phone)
 Full write-up, in Portuguese: `docs/video-mfc.md`.
 - **Log 138 (s21-kits, 08bbd84): `s21mfc=2` passed on the phone.** Domain already on at boot, both SysMMUs v8 and off, registers answer, no hang.
-  **Log 139 (80778ab): `s21mfc=4` stopped at `no /usr/bin/mfc_fw.bin (2)`**: the firmware was not in the root, nothing was decoded, no hang. Same again in log 143 (c13fb27); `tools/pack_video_t2.py` makes a one-command test 2.
+  **Log 139 (80778ab): `s21mfc=4` stopped at `no /usr/bin/mfc_fw.bin (2)`**: the firmware was not in the root, nothing was decoded, no hang. Same again in log 143 (c13fb27); `tools/pack_video_t2.py` makes a one-command test 2. Log 145 (fdcf204): ran with the firmware in the pack, no hang, but the ring had lost the `mfc:` lines (177 s of iOS); 0266 keeps them and `drop:` from the next kernel on.
 - Built: kernel run 52225438283 `64f5323df951ba13…`, library run 52228021619 `d154ba87d483665e…`, both in artifact `mfc2-files` of run 52230786838.
 - YouTube in Safari shows a still picture (owner, same boot as log 139, software video): 8 YUV surfaces shown in 1800 frames, no error. Likely no audio
   output device, as `audio/SweetAudio.c` says; the root has no `SweetAudio.driver`. Not the codec's: step 5 needs a video with no audio track to be seen moving.

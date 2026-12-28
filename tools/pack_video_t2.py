@@ -22,7 +22,8 @@ No Termux, dentro desta pasta:  bash teste2.sh
 Ele põe o firmware do seu Android no pacote do iOS, confere, prepara a BOOT e pergunta antes de gravar e
 reiniciar. Se algo falhar, ele para sem tocar na BOOT, e o motivo fica em Download/teste2.txt.
 
-No iOS, espere 2 minutos, volte pela Fox e envie o log.
+Na tela de bloqueio do iOS, conte 1 minuto sem tocar em nada, volte com volume + e volume - por 3 segundos e envie o log.
+Com mais tempo que isso, o log perde o trecho do teste (log 145).
 Pode travar e reiniciar. Voltar ao Android, na Fox:
   mount /cache ; sh /cache/s21xnu/s21-troca.sh android
 '''

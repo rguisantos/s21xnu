@@ -190,11 +190,12 @@ jobs:
           LC_ALL=C grep -aqF 'S21HOT126' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
           LC_ALL=C grep -aqF 'S21BT126' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
 
-      - name: Verify the video codec patches (0260-0262) applied
+      - name: Verify the video codec patches (0260-0262, 0266) applied
         run: |
           if [ ! -f xnu/patches/0260-s21-mfc.sh ]; then exit 0; fi
           grep -q 's21_mfc_start();' dxb/xnu/bsd/dev/sweet_s21keys.c
           grep -q 's21_mfc_env(path, pid, extra)' dxb/xnu/bsd/dev/s21_eagl.c
+          grep -q 'mali_keep_mfc_len' dxb/xnu/bsd/dev/sweet_mali.c
           for s in 'S21MFC 4 %s stopped at' 'S21MFC 5 session %u ends' 'DYLD_INSERT_LIBRARIES=/usr/bin/libs21mfc.dylib'; do
             LC_ALL=C grep -aqF "$s" dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
           done

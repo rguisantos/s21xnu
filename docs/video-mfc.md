@@ -5,7 +5,7 @@ Estado em 28/12/2026, ramo `claude/video-mfc-2`:
 | Etapa | O que faz | Estado |
 | --- | --- | --- |
 | 1 e 2 | olhar e ligar o bloco | **passou no aparelho** (log 138, `video-chip-1.zip`, teste 1) |
-| 3 e 4 | firmware e dois vídeos curtos | o teste 2 parou sem o firmware (logs 139 e 143) e precisa ser repetido; ainda não se sabe se o chip decodifica |
+| 3 e 4 | firmware e dois vídeos curtos | o teste 2 parou sem o firmware (logs 139 e 143) e, com ele, o log perdeu o resultado (log 145); precisa ser repetido; ainda não se sabe se o chip decodifica |
 | 5 | o iOS usa o decodificador | escrita e testada só no computador; nada dela rodou no aparelho |
 
 Sem `s21mfc=` na linha de boot o kernel não toca no bloco, e o `mediaserverd` não recebe biblioteca nenhuma.
@@ -41,9 +41,18 @@ onde ficam as linhas `drop:`; por ele não dá para saber se o firmware não foi
 O teste 2 repetido também terminou em `S21MFC 3 no /usr/bin/mfc_fw.bin (2)`. Sem travamento; bateria a 47 °C e pico de 92 °C no processador. O log ainda não
 diz por que o arquivo falta: a gravação pelo `firmware.sh` é separada da instalação pelo app, e nada impede instalar sem ela.
 
-Por isso o `video-teste2b.zip` (SHA-256 `6219ff38c447c7c35a2ff833cdce11a28c5b8ea79c668ac2bb0e39b8df1b0b38`, `tools/pack_video_t2.py`) faz tudo em um comando, `bash teste2.sh`: grava o
+Por isso o `video-teste2b.zip` (SHA-256 `fb7ec91f6faa46705b487afff9ae2c1b0b6a41e10dc235f8c3a098e36f9c7bbb`, `tools/pack_video_t2.py`) faz tudo em um comando, `bash teste2.sh`: grava o
 firmware, relê o pacote, prepara a BOOT e só então pergunta se grava. Não tem `kit.json`, para o app não o instalar sem o firmware. Se depois dele o arquivo
 ainda faltar, o defeito está na cópia feita pelo kernel (`0176`), e o próximo kernel precisa guardar as linhas `drop:`.
+
+## Log 145: o teste rodou, mas o log perdeu o resultado
+
+Com o `video-teste2b.zip` ele chegou à pergunta "sim", o que o script só faz depois de reler o firmware no pacote. O iOS ficou de pé até a volta pelas teclas,
+aos 177 s; bateria a 42 °C e pico de 90 °C no processador. Não há nenhuma linha `S21MFC`: o teste escreve por volta dos 40 s, e o anel de 128 KiB só guardava
+o que veio depois. Não dá para dizer se a raiz recebeu o firmware nem se o chip decodificou.
+
+- Repetir com o mesmo kit, voltando 1 minuto depois da tela de bloqueio (nos logs 139 e 143 as linhas ainda estavam no anel).
+- O `0266` dá 12 KiB próprios às linhas `mfc:` e `drop:`, repetidas no fim do log. Entra no kernel do teste 3.
 
 ## YouTube parado no Safari: é a falta de saída de áudio, não o decodificador
 
