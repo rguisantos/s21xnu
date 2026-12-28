@@ -10,20 +10,39 @@ on:
 
 permissions:
   contents: read
-  actions: read
+  actions: write        # to ask again for a kernel build that got no machine
+  checks: read
 
 env:
-  KERNEL_RUN: '52225438283'
+  KERNEL_RUN: '52380052416'
   LIB_RUN: '52228021619'
 
 jobs:
   package:
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 350
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: Wait for the kernel; ask again while GitHub has no Mac free
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          R="repos/$GITHUB_REPOSITORY"
+          while :; do
+            s=$(gh api "$R/actions/runs/$KERNEL_RUN" --jq '.status + " " + (.conclusion // "")' || true)
+            case "$s" in
+              'completed success') exit 0 ;;
+              completed*)
+                job=$(gh api "$R/actions/runs/$KERNEL_RUN/jobs" --jq '.jobs[0].id')
+                gh api "$R/check-runs/$job/annotations" --jq '.[].message' | grep -q 'not acquired by Runner' || { echo "::error::the kernel: $s"; exit 1; }
+                echo "$(date -u +%T) no machine, again"
+                gh api -X POST "$R/actions/runs/$KERNEL_RUN/rerun-failed-jobs"
+                sleep 60 ;;
+            esac
+            sleep 45
+          done
       - name: Both runs passed, and what they built has not changed since
         env:
           GH_TOKEN: ${{ github.token }}
@@ -50,7 +69,7 @@ jobs:
           K=kernel/kernel.development.sweet
           (cd kernel && grep ' [ *]\{0,1\}\(\./\)\{0,1\}kernel\.development\.sweet$' SHA256SUMS | sha256sum -c)
           python3 tools/test_swap_kernel.py "$K"
-          for m in 'S21MFC 5 session %u ends' S21BT127 S21HOT126 sweet-boot-args; do LC_ALL=C grep -aqF "$m" "$K"; done
+          for m in 'S21MFC 5 session %u ends' 'user: mfc:' S21BT127 S21HOT126 sweet-boot-args; do LC_ALL=C grep -aqF "$m" "$K"; done
           mkdir out
           cp "$K" lib/libs21mfc.dylib out/
           (cd out && sha256sum kernel.development.sweet libs21mfc.dylib | tee SHA256SUMS)
