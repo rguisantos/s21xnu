@@ -83,9 +83,11 @@ em 28/12/2026. `tools/pack_modem2.py` monta o pacote a partir do `kit127.zip` pu
 `s21cp=2`, e o kit 127, sem mudança, para voltar. A base é o kit 126, como no `modem-1.zip`, que já rodou no aparelho; por isso o botão do
 Bluetooth do kit 127 não funciona durante o teste.
 
-    python3 tools/pack_modem2.py kit127.zip xnu-kernel.zip modem-2.zip
+    python3 tools/pack_modem2.py kit127.zip modem2-kernel.zip modem-2.zip
 
-O programa recusa um kernel sem `S21CP2`, um kit 127 diferente do publicado e qualquer mudança além do kernel e do argumento, e relê o pacote
+O `modem2-kernel.zip` (6,7 MB) sai do run [52224694119](https://github.com/rguisantos/s21xnu/actions/runs/52224694119): é só o kernel do run
+acima, SHA-256 `e06b53659f7a069287fe9a5ccf69fa8d03b7a70356673861a859c879cdcf44d1`, já posto e relido em uma imagem inventada de 64 MiB.
+O programa recusa qualquer outro kernel, um kit 127 diferente do publicado e qualquer mudança além do kernel e do argumento, e relê o pacote
 como o app faz. `tools/test_pack_modem2.py kit127.zip` testa isso com um kernel inventado. **O pacote com o kernel real ainda não foi montado.**
 
 A ordem de energia foi conferida outra vez, linha por linha, com `cal-if/exynos2100/pmucal_cp_exynos2100.h` e `cal-if/pmucal_cp.c` da Samsung

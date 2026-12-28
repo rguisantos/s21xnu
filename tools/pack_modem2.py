@@ -5,8 +5,8 @@
 
 KIT127.zip   the published kit 127 (private s21-kits, kits/kit127.zip). It holds the two BOOT images used here: kit 126's, which
              gets the new kernel, as in modem-1.zip, and kit 127's, which goes in unchanged to go back.
-KERNEL       kernel.development.sweet of xnu run 52219616469, or a zip that holds it (the run's xnu-kernel artifact, or a
-             smaller one made from it). With the run's SHA256SUMS in the zip, the kernel has to match it.
+KERNEL       kernel.development.sweet of xnu run 52219616469, or a zip that holds it (that run's xnu-kernel artifact, or the
+             small modem2-kernel one of modem2-kernel.yml). It has to be that build, by its SHA-256.
 
 Only the kernel and the ADT argument s21cp=2 differ from kit 126. Everything is read back from OUT.zip before it is called done.
 """
@@ -26,7 +26,7 @@ import swap_kernel as sk  # noqa: E402
 BOOT_SIZE = 64 << 20
 KIT126 = '2e90c942d8df5993531b3f1d307aa43661e480cbd438119e4e6993b50cf550f2'
 KIT127 = '155cb3a1351ac052831fe3ea9ba588273e5db1d488ddb25dd0fc8dfba3836835'
-ARTIFACT = 'ee4035a984defe4c67c652f86db2c430f845bdb37683e67ee21da6833dbc9d5a'     # xnu-kernel of run 52219616469
+KERNEL_SHA = 'e06b53659f7a069287fe9a5ccf69fa8d03b7a70356673861a859c879cdcf44d1'   # run 52219616469, as run 52224694119 read it
 KERNEL = 'kernel.development.sweet'
 MARKS = (b'S21CP1', b'S21CP2', b'S21HOT126', b'S21BT126')
 ARGS = 's21cp=2'
@@ -79,27 +79,20 @@ O QUE PROCURAR NO LOG (linhas "cp: S21CP2")
 
 Origem: github.com/rguisantos/s21xnu, ramo claude/kit-modem, commit 33c1cd4,
 run 52219616469. Kernel SHA-256:
-KERNEL_SHA
+KERNEL_HASH
 '''
 
 
-def kernel_bytes(path):
+def kernel_bytes(path, want):
     with open(path, 'rb') as f:
-        data = f.read()
-    if data[:4] != b'PK\3\4':
-        return data, 'a bare kernel, not compared with the run'
-    whole = sk.sha(data)
-    with zipfile.ZipFile(io.BytesIO(data)) as z:
-        names = [n for n in z.namelist() if n.split('/')[-1] == KERNEL]
-        sk.need(len(names) == 1, '%d %s in the zip, one expected' % (len(names), KERNEL))
-        k = z.read(names[0])
-        sums = [n for n in z.namelist() if n.split('/')[-1] == 'SHA256SUMS']
-        listed = [ln.split()[0] for n in sums for ln in z.read(n).decode('ascii', 'replace').splitlines()
-                  if ln.split()[1:] and ln.split()[1].lstrip('*').split('/')[-1] == KERNEL]
-    sk.need(all(h == sk.sha(k) for h in listed), 'the kernel does not match the SHA256SUMS next to it')
-    if whole == ARTIFACT:
-        return k, "the run's artifact, digest ok"
-    return k, 'matches the SHA256SUMS in the zip' if listed else 'no SHA256SUMS in the zip'
+        k = f.read()
+    if k[:4] == b'PK\3\4':
+        with zipfile.ZipFile(io.BytesIO(k)) as z:
+            names = [n for n in z.namelist() if n.split('/')[-1] == KERNEL]
+            sk.need(len(names) == 1, '%d %s in the zip, one expected' % (len(names), KERNEL))
+            k = z.read(names[0])
+    sk.need(sk.sha(k) == want, 'the kernel is not the one of run 52219616469')
+    return k
 
 
 def base(z, name, want):
@@ -117,8 +110,8 @@ def extra(img):
     return [p[2].rstrip(b'\0').decode() for p in chosen.props if p[0] == 'sweet-boot-args']
 
 
-def pack(kit127, kernel, out, kit126_sha=KIT126, kit127_sha=KIT127, size=BOOT_SIZE):
-    k, where = kernel_bytes(kernel)
+def pack(kit127, kernel, out, kernel_sha=KERNEL_SHA, kit126_sha=KIT126, kit127_sha=KIT127, size=BOOT_SIZE):
+    k = kernel_bytes(kernel, kernel_sha)
     for m in MARKS:
         sk.need(m in k, 'the kernel has no %s: not the build of modem stage 2' % m.decode())
     with zipfile.ZipFile(kit127) as z:
@@ -144,7 +137,7 @@ def pack(kit127, kernel, out, kit126_sha=KIT126, kit127_sha=KIT127, size=BOOT_SI
          'aviso': 'Volta ao kit atual, sem o teste do modem.'}]}
     files = {IMAGE: gzip.compress(new, 9, mtime=0), BACK: back,
              'kit.json': (json.dumps(kits, ensure_ascii=False, indent=1) + '\n').encode(),
-             'LEIA-ME.txt': README.replace('KERNEL_SHA', sk.sha(k)).encode()}
+             'LEIA-ME.txt': README.replace('KERNEL_HASH', sk.sha(k)).encode()}
     files['SHA256SUMS'] = ''.join('%s  %s\n' % (sk.sha(b), n) for n, b in sorted(files.items())).encode()
     with zipfile.ZipFile(out, 'x', zipfile.ZIP_STORED) as z:
         for n in sorted(files):
@@ -156,7 +149,7 @@ def pack(kit127, kernel, out, kit126_sha=KIT126, kit127_sha=KIT127, size=BOOT_SI
         for e in json.loads(z.read('modem/kit.json'))['kits']:
             b = gzip.decompress(z.read('modem/' + e['imagem']))
             sk.need(sk.sha(b) == e['sha256'] and len(b) == size and sk.avb_ok(b), e['imagem'] + ' does not read back')
-    return dict(kernel=sk.sha(k), where=where, image=sk.sha(new), kits=kits)
+    return dict(kernel=sk.sha(k), image=sk.sha(new), kits=kits)
 
 
 def main():
@@ -165,7 +158,7 @@ def main():
     r = pack(*sys.argv[1:])
     with open(sys.argv[3], 'rb') as f:
         whole = hashlib.sha256(f.read()).hexdigest()
-    print('kernel   %s (%s)' % (r['kernel'], r['where']))
+    print('kernel   %s' % r['kernel'])
     print('image    %s  %s' % (r['image'], IMAGE))
     print('package  %s  %s' % (whole, sys.argv[3]))
 

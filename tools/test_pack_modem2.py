@@ -52,8 +52,8 @@ with tempfile.TemporaryDirectory() as d:
     good = hashlib.sha256(kernel).hexdigest()
     name = pm.KERNEL.replace('.', '__')
     out = os.path.join(d, 'modem-2.zip')
-    r = pm.pack(KIT, w('k.zip', zipped(**{name: kernel, 'SHA256SUMS': '%s  ./%s\n' % (good, pm.KERNEL)})), out)
-    assert r['kernel'] == good and 'SHA256SUMS' in r['where']
+    r = pm.pack(KIT, w('k.zip', zipped(**{name: kernel, 'SHA256SUMS': 'x'})), out, good)
+    assert r['kernel'] == good
     with zipfile.ZipFile(out) as z:
         kits = json.loads(z.read('modem/kit.json'))['kits']
         new = gzip.decompress(z.read('modem/' + kits[0]['imagem']))
@@ -67,9 +67,10 @@ with tempfile.TemporaryDirectory() as d:
     assert pm.extra(old) == [] and pm.extra(new) == ['s21cp=2'] and b'S21CP2' in b[3] and b'S21CP2' not in a[3]
 
     n = os.path.join(d, 'no.zip')
-    refused('does not match', KIT, w('bad.zip', zipped(**{name: kernel, 'SHA256SUMS': '%s  ./%s\n' % ('0' * 64, pm.KERNEL)})), n)
-    refused('S21CP2', KIT, w('k1', kernel.replace(b'S21CP2', b'S21CPx')), n)
+    refused('not the one of run', KIT, w('k', kernel), n)
+    other = kernel.replace(b'S21CP2', b'S21CPx')
+    refused('S21CP2', KIT, w('k1', other), n, hashlib.sha256(other).hexdigest())
     refused('one expected', KIT, w('empty.zip', zipped(other=b'x')), n)
-    refused('not the published', KIT, w('k', kernel), n, '0' * 64)
+    refused('not the published', KIT, w('k', kernel), n, good, '0' * 64)
     assert not os.path.exists(n)
 print('pack_modem2: ok')

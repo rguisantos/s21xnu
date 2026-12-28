@@ -11,7 +11,8 @@
   ee4035a984defe4c67c652f86db2c430f845bdb37683e67ee21da6833dbc9d5a.
 - **Package `modem-2.zip`: script ready, NOT built (branch claude/modem-kit2-pacote).** `tools/pack_modem2.py` puts that kernel and `s21cp=2` into kit 126's
   BOOT and adds kit 127 to go back; its test passes with a made-up kernel. The session that wrote it could not download the artifact: its network
-  does not allow productionresultssa12.blob.core.windows.net. Next: get the kernel, run the script, hand the package to the owner.
+  does not allow productionresultssa12.blob.core.windows.net. `modem2-kernel.yml` puts that kernel
+  alone (SHA256 e06b53659f7a0692…, 6.7 MB zipped) in run 52224694119's `modem2-kernel` for the owner to hand over. Next: run the script with it.
 - The order was read again against Samsung's `pmucal_cp_exynos2100.h` and `pmucal_cp.c` (xfwdrev dd57fa9): the same registers, bits, waits and SMC arguments.
 - The owner's yes ends at this package. Stage 3 (firmware to RAM and the signature check) needs a new one.
 
