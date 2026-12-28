@@ -206,6 +206,12 @@ jobs:
           grep -q 's21_bt_null_call' dxb/xnu/osfmk/arm64/sleh.c
           for s in S21BT129 s21btaudio bt_nullcall; do LC_ALL=C grep -aqF "$s" dxb/fakeroot/System/Library/Kernels/kernel.development.sweet; done
 
+      - name: Verify the audio plug-in link (0257) applied
+        run: |
+          if [ ! -f xnu/patches/0257-s21-p3s-bt-audio-plugin-link.patch ]; then exit 0; fi
+          grep -q 's21_bt_symlink' dxb/xnu/bsd/vfs/vfs_syscalls.c
+          LC_ALL=C grep -aqF 'S21BT130' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
+
       - name: Verify Kit 77 extended GPU pool
         if: github.ref_name == 'codex/ci-kit77' || github.ref_name == 'codex/ci-kit84' || github.ref_name == 'codex/ci-kit85'
         run: |

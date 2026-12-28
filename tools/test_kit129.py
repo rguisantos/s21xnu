@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Kit 129 host tests: the whole of bsd/dev/s21_bt.c, put together from the patches, run against a made-up UART, clock tree and
+"""Kit 129 (and 0257) host tests: the whole of bsd/dev/s21_bt.c, put together from the patches, run against a made-up UART, clock tree and
 controller. The controller answers only at its own rate, goes back to 115200 after its patch, and loses what overflows the FIFO.
 Needs a C compiler and patch(1)."""
 import glob
@@ -92,15 +92,19 @@ static int PE_parse_boot_argn(const char *k, void *v, size_t n) {
 static int PE_parse_boot_arg_str(const char *k, char *v, size_t n) { (void)k; (void)v; (void)n; return 0; }
 
 /* files: the patch, and where the audio plug-in is */
-static int plug_in, plug_aside = 1, renames;
+enum vtype { VNON, VREG, VDIR, VBLK, VCHR, VLNK };
+static enum vtype plug_in, plug_aside = VDIR; static int dev_link, renames, links, unlinks, fs_fail;
 static uint8_t *hcd; static uint32_t hcd_len;
 #define vfs_context_kernel() NULL
 #define vfs_context_ucred(c) NULL
 #define vfs_context_proc(c) NULL
-static int vnode_lookup(const char *p, int f, vnode_t *vp, void *c) { (void)f; (void)c; *vp = (void *)1;
-	if (strstr(p, "HAL/BTAudio")) return plug_in ? 0 : ENOENT;
-	if (strstr(p, "HAL.disabled/BTAudio")) return plug_aside ? 0 : ENOENT;
-	return ENOENT; }
+static enum vtype vnode_vtype(vnode_t v) { return (enum vtype)(uintptr_t)v; }
+static int vnode_lookup(const char *p, int f, vnode_t *vp, void *c) { (void)c; enum vtype t = VNON;
+	if (strstr(p, "HAL/BTAudio")) {
+		t = plug_in;
+		if (strstr(p, "/Info.plist")) t = plug_in == VDIR || (plug_in == VLNK && dev_link && plug_aside == VDIR && !(f & 1)) ? VREG : VNON;
+	} else if (strstr(p, "HAL.disabled/BTAudio")) t = plug_aside;
+	*vp = (void *)(uintptr_t)t; return t == VNON ? ENOENT : 0; }
 #define vnode_put(v) (void)(v)
 #define vnode_open(p, f, m, l, v, c) (*(v) = (void *)1, 0)
 #define vnode_close(v, f, c) (void)(v)
@@ -116,7 +120,16 @@ static int vnode_lookup(const char *p, int f, vnode_t *vp, void *c) { (void)f; (
 #define UIO_READ 0
 #define IO_NOAUTH 0
 #define O_NOFOLLOW 0
-static int s21_bt_rename(const char *a, const char *b) { renames++; assert(strcmp(a, b)); plug_in = !plug_in; plug_aside = !plug_aside; return 0; }
+static int s21_bt_rename(const char *a, const char *b) { enum vtype *x = strstr(a, "HAL/") ? &plug_in : &plug_aside, *y = x == &plug_in ? &plug_aside : &plug_in;
+	assert(strcmp(a, b) && *x == VDIR && *y == VNON); if (fs_fail) return EIO; renames++; *y = *x; *x = VNON; return 0; }
+static int s21_bt_symlink(const char *t, const char *p) { assert(!strcmp(t, "/dev/s21btaudio") && strstr(p, "HAL/BTAudio") && plug_in == VNON);
+	if (fs_fail) return EIO; links++; plug_in = VLNK; return 0; }
+static int s21_bt_unlink(const char *p) { assert(strstr(p, "HAL/BTAudio") && plug_in == VLNK); unlinks++; plug_in = VNON; return 0; }
+typedef struct { int x; } devdirent_t_; typedef struct { void *de_dnp; } devdirent_t; static devdirent_t droot, *dev_root = &droot;
+#define DEVFS_LOCK() (void)0
+#define DEVFS_UNLOCK() (void)0
+static int devfs_make_symlink(void *d, char *n, int m, char *t, devdirent_t **e) { (void)d; (void)m; (void)e;
+	assert(!strcmp(n, "s21btaudio") && strstr(t, "HAL.disabled/BTAudioHALPlugin.driver")); dev_link++; return 0; }
 
 /* user space */
 static char me[17] = "bluetoothd"; static uint32_t w_magic = 0xfeedfacf, w_bl = 0x97ffffff;
@@ -258,7 +271,11 @@ int main(int argc, char **argv) {
 	if (strstr(t, "back")) c_reset_slow = 1;
 	if (strstr(t, "src200")) src_hz = 200000000U;
 	if (strstr(t, "src800")) src_hz = 800000000U;
-	if (strstr(t, "plugin")) { plug_in = 1; plug_aside = 0; }
+	if (strstr(t, "plugin")) { plug_in = VDIR; plug_aside = VNON; }
+	if (strstr(t, "link")) plug_in = VLNK;
+	if (strstr(t, "none")) plug_aside = VNON;
+	if (strstr(t, "two")) plug_in = VDIR;
+	if (strstr(t, "full")) fs_fail = 1;
 	uint64_t t0 = now_ns;
 	s21_bt_init();
 	double took = (double)(now_ns - t0) / 1e9;
@@ -270,8 +287,18 @@ int main(int argc, char **argv) {
 	assert(fast ? took < 6 : took > 13);
 	assert(((R32(alive_, 0) >> 8) & 15) == (fast ? 2 : 1));                 /* RTS: the UART's, or a GPIO held low */
 	if (!fast) assert(clk() == 26000000U && !(R32(alive_, 4) & 4));
-	assert(!!strstr(args, "s21btaudio") == renames && plug_in + plug_aside == 1);
-	if (strstr(args, "s21btaudio=1")) assert(plug_in);
+	/* the audio plug-in: there with this kernel, and with the next one only if it is meant to stay */
+	int want = strstr(args, "s21btaudio=") ? strstr(args, "s21btaudio=")[11] - '0' : -1;
+	vnode_t v; int here = vnode_lookup(BT_AUDIO "/Info.plist", 0, &v, NULL) == 0, had = dev_link; dev_link = 0;
+	int next = vnode_lookup(BT_AUDIO "/Info.plist", 0, &v, NULL) == 0; dev_link = had;
+	bool odd = strstr(t, "none") || strstr(t, "two") || strstr(t, "full");
+	if (!odd && want == 1) assert(here && !next && plug_in == VLNK && plug_aside == VDIR && dev_link == 1 && says("through the link: 0 0"));
+	if (!odd && want == 2) assert(here && next && plug_in == VDIR && plug_aside == VNON && !dev_link);
+	if (!odd && want == 0) assert(!here && plug_in == VNON && plug_aside == VDIR && !dev_link);
+	if (want == -1 || strstr(t, "none") || strstr(t, "two")) assert(!renames && !links && !unlinks && !dev_link);
+	if (strstr(t, "full")) assert(!next && plug_aside == VDIR);
+	if (strstr(t, "link") && want == 1) assert(!renames && !links && !unlinks);
+	if (strstr(t, "only")) return 0;
 
 	/* bluetoothd comes */
 	assert(bt_connect(NULL, &sc, &u) == 0 && bt_connect(NULL, &sc, &u) == EBUSY);
@@ -325,7 +352,7 @@ int main(int argc, char **argv) {
 with tempfile.TemporaryDirectory() as d:
     c = driver(d)
     c = re.sub(r'^#include .*$', '', c, flags=re.M)
-    c = re.sub(r'^extern (vm_offset_t ml_io_map|void sweet_mali|void s21_bluetooth|int s21_bt_rename).*$', '', c, flags=re.M)
+    c = re.sub(r'^extern (vm_offset_t ml_io_map|void sweet_mali|void s21_bluetooth|int s21_bt_rename|int s21_bt_symlink|int s21_bt_unlink).*$', '', c, flags=re.M)
     for a, b in (('return *(volatile uint32_t *)(bt_uart + off);', 'return sim_rd(off);'),
                  ('*(volatile uint32_t *)(bt_uart + off) = v;', 'sim_wr(off, v);'),
                  ('__asm__ volatile ("dmb ish" ::: "memory");', '')):
@@ -336,11 +363,18 @@ with tempfile.TemporaryDirectory() as d:
     subprocess.run([os.environ.get('CC', 'cc'), '-O1', '-g', '-w', '-Werror=implicit-function-declaration',
                     '-Werror=int-conversion', '-fsanitize=undefined', '-fno-sanitize-recover', '-o', exe, src], check=True)
     for a, name in (('sweetbt=2 s21btaudio=1', 'fast'), ('sweetbt=2', 'fast gate'), ('sweetbt=2', 'fast src200'),
-                    ('sweetbt=2', 'fast src800'), ('sweetbt=2 s21btaudio=0', 'fast plugin'), ('sweetbt=2', 'slow mute'),
+                    ('sweetbt=2', 'fast src800'), ('sweetbt=2 s21btaudio=0', 'fast plugin'),
+                    ('sweetbt=2 s21btaudio=1', 'fast plugin only'), ('sweetbt=2 s21btaudio=1', 'fast link only'),
+                    ('sweetbt=2 s21btaudio=0', 'fast link only'), ('sweetbt=2 s21btaudio=2', 'fast link only'),
+                    ('sweetbt=2 s21btaudio=2', 'fast only'), ('sweetbt=2 s21btaudio=2', 'fast plugin only'), ('sweetbt=2', 'fast link only'),
+                    ('sweetbt=2 s21btaudio=1', 'fast none only'), ('sweetbt=2 s21btaudio=1', 'fast two only'),
+                    ('sweetbt=2 s21btaudio=1', 'fast full only'), ('sweetbt=2', 'slow mute'),
                     ('sweetbt=2', 'slow dead'), ('sweetbt=2', 'slow notop'), ('sweetbt=2 bt_baud=115200', 'slow asked'),
                     ('sweetbt=2', 'fast back')):
         subprocess.run([exe, a, name], check=True)
 
 PATCH = open(os.path.join(ROOT, 'xnu/patches/0256-s21-p3s-bt-fast-early-off-audio.patch')).read()
 assert '+\t\t\t\tset_saved_state_pc(state, get_saved_state_lr(state));' in PATCH and '+s21_bt_rename(' in PATCH
+LINK = open(os.path.join(ROOT, 'xnu/patches/0257-s21-p3s-bt-audio-plugin-link.patch')).read()
+assert '+s21_bt_symlink(' in LINK and '+s21_bt_unlink(' in LINK
 print('kit 129: ok')

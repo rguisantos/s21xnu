@@ -1,0 +1,179 @@
+S21 Ultra (p3s), next Bluetooth kit: Apple's Bluetooth audio plug-in is there only for a kernel that has Bluetooth (S21BT130).
+Kit 129 (0256) moved BTAudioHALPlugin.driver back to its place, which stays in the iOS root for every other test kit. Most of those
+have no Bluetooth, and there the plug-in may keep mediaserverd and launchd busy (tools/s21-root-fixes.py, run 200).
+
+s21btaudio=1 now leaves the plug-in aside and puts a link in its place, to /dev/s21btaudio, a name this kernel makes in devfs at each
+start and that leads to it. Under any other kernel the link leads nowhere. It also takes back what kit 129 moved. s21btaudio=2 is kit
+129's way, s21btaudio=0 takes the link out and leaves the plug-in aside. Only the link is ever written or deleted.
+tools/test_kit129.py covers it on a made-up file system. Not run on the phone: whether mediaserverd loads a plug-in through a link, and
+passes over one that leads nowhere, is for the phone to say.
+
+diff --git a/bsd/dev/s21_bt.c b/bsd/dev/s21_bt.c
+--- a/bsd/dev/s21_bt.c
++++ b/bsd/dev/s21_bt.c
+@@ -45,12 +45,14 @@
+ #include <sys/mount.h>
+ #include <sys/proc.h>
+ #include <sys/systm.h>
+ #include <sys/uio.h>
+ #include <sys/vnode.h>
+ #include <sys/dirent.h>
++#include <os/refcnt.h>
++#include <miscfs/devfs/devfsdefs.h>
+ 
+ extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+ extern void sweet_mali_log_str(const char *s);
+ extern void s21_bluetooth_publish(const uint8_t *address, uint32_t speed);
+ 
+ void s21_bt_init(void);
+@@ -1920,57 +1922,100 @@
+ 		bt_log("bt: S21BT129 %u s: bluetoothd's empty terminate slot: returned to its caller", bt_up());
+ 	}
+ 	return 1;
+ }
+ 
+ /*
+- * S21BT129: Apple's own audio plug-in for Bluetooth. tools/s21-root-fixes.py put it aside when this root was made, because
+- * without a bluetoothd it kept mediaserverd busy; without it no sound can go to a Bluetooth speaker. Before launchd starts:
+- *   s21btaudio=1  back in its place
+- *   s21btaudio=0  aside again
+- *   none          touches nothing
+- * A rename, nothing written or deleted. It stays that way for later kits.
++ * Apple's own audio plug-in for Bluetooth. tools/s21-root-fixes.py put it aside when this root was made, because without a
++ * bluetoothd it kept mediaserverd busy; without it no sound can go to a Bluetooth speaker. Kit 129 moved it back, which stays in
++ * the root for every other kit, and most of those have no Bluetooth. S21BT130: the plug-in stays aside for good, and in its
++ * place is a link to /dev/s21btaudio, a name that only this kernel makes, and that leads to it. With any other kernel the link
++ * leads nowhere and there is no plug-in. Before launchd starts:
++ *   s21btaudio=1  the link, whatever a kit before left there
++ *   s21btaudio=2  the plug-in itself in its place, as kit 129
++ *   s21btaudio=0  neither
++ *   none          touches nothing, and the link leads nowhere
++ * Nothing but the link is ever written or deleted.
+  */
+ #define BT_AUDIO        "/System/Library/Audio/Plug-Ins/HAL/BTAudioHALPlugin.driver"
+ #define BT_AUDIO_ASIDE  "/System/Library/Audio/Plug-Ins/HAL.disabled/BTAudioHALPlugin.driver"
++#define BT_AUDIO_DEV    "s21btaudio"
+ 
+ extern int s21_bt_rename(const char *from, const char *to);     /* vfs_syscalls.c */
++extern int s21_bt_symlink(const char *target, const char *path);
++extern int s21_bt_unlink(const char *path);
+ 
+-static bool
++/* what is there: VNON, VDIR, VLNK (not followed) */
++static enum vtype
+ bt_there(const char *path)
+ {
+ 	vnode_t vp = NULLVP;
++	enum vtype t;
+ 
+ 	if (vnode_lookup(path, VNODE_LOOKUP_NOFOLLOW, &vp, vfs_context_kernel()) != 0) {
+-		return false;
++		return VNON;
+ 	}
++	t = vnode_vtype(vp);
+ 	vnode_put(vp);
+-	return true;
++	return t;
++}
++
++/* /dev/s21btaudio, for as long as this kernel runs */
++static int
++bt_audio_dev(void)
++{
++	static char name[] = BT_AUDIO_DEV, target[] = BT_AUDIO_ASIDE;
++	devdirent_t *ent = NULL;
++	int e;
++
++	DEVFS_LOCK();
++	e = devfs_make_symlink(dev_root->de_dnp, name, 0555, target, &ent);
++	DEVFS_UNLOCK();
++	return e;
+ }
+ 
+ static void
+ bt_audio_plugin(void)
+ {
+-	int on = -1, e = 0;
+-	bool in, aside;
++	enum vtype in, aside;
++	int on = -1, e = 0, d = 0;
+ 
+-	if (!PE_parse_boot_argn("s21btaudio", &on, sizeof(on)) || (on != 0 && on != 1)) {
++	if (!PE_parse_boot_argn("s21btaudio", &on, sizeof(on)) || on < 0 || on > 2) {
+ 		return;
+ 	}
+ 	in = bt_there(BT_AUDIO);
+ 	aside = bt_there(BT_AUDIO_ASIDE);
+-	if (in == (on == 1)) {
+-		bt_log("bt: S21BT129 audio plug-in already %s", in ? "in place" : aside ? "aside" : "gone from this root");
++	if ((in == VDIR) == (aside == VDIR)) {
++		bt_log("bt: S21BT130 audio plug-in: %s, nothing changed", in == VDIR ? "two of them" : "not in this root");
+ 		return;
+ 	}
+-	if (on ? !aside : aside) {
+-		bt_log("bt: S21BT129 audio plug-in: %s, nothing changed", on ? "not in this root" : "two of them");
+-		return;
++	if (in == VLNK && on != 1) {
++		e = s21_bt_unlink(BT_AUDIO);
++		in = e == 0 ? VNON : in;
++	}
++	if (e == 0 && in == VDIR && on != 2) {
++		e = s21_bt_rename(BT_AUDIO, BT_AUDIO_ASIDE);
++		in = e == 0 ? VNON : in;
++	} else if (e == 0 && in == VNON && on == 2) {
++		e = s21_bt_rename(BT_AUDIO_ASIDE, BT_AUDIO);
++	}
++	if (e == 0 && on == 1) {
++		if (in == VNON) {
++			e = s21_bt_symlink("/dev/" BT_AUDIO_DEV, BT_AUDIO);
++		}
++		d = bt_audio_dev();
++		if (e == 0 && d == 0) {
++			/* as mediaserverd will find it */
++			vnode_t vp = NULLVP;
++			d = vnode_lookup(BT_AUDIO "/Info.plist", 0, &vp, vfs_context_kernel());
++			if (d == 0) {
++				vnode_put(vp);
++			}
++		}
+ 	}
+-	e = on ? s21_bt_rename(BT_AUDIO_ASIDE, BT_AUDIO) : s21_bt_rename(BT_AUDIO, BT_AUDIO_ASIDE);
+-	bt_log("bt: S21BT129 audio plug-in %s: %d", on ? "put back" : "put aside", e);
++	bt_log("bt: S21BT130 audio plug-in %s: %d %d", on == 0 ? "aside" : on == 1 ? "through the link" : "in its place", e, d);
+ }
+ 
+ void
+ s21_bt_init(void)
+ {
+ 	int mode = 0;
+diff --git a/bsd/vfs/vfs_syscalls.c b/bsd/vfs/vfs_syscalls.c
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -9704,12 +9704,27 @@
+ int
+ s21_bt_rename(const char *from, const char *to)
+ {
+ 	return renameat_internal(vfs_context_kernel(), AT_FDCWD, CAST_USER_ADDR_T(from),
+ 	           AT_FDCWD, CAST_USER_ADDR_T(to), UIO_SYSSPACE, 0);
+ }
++
++/* S21BT130: the same for symlink() and unlink() */
++int s21_bt_symlink(const char *target, const char *path);
++int
++s21_bt_symlink(const char *target, const char *path)
++{
++	return symlinkat_internal(vfs_context_kernel(), CAST_USER_ADDR_T(target), AT_FDCWD, CAST_USER_ADDR_T(path), UIO_SYSSPACE);
++}
++
++int s21_bt_unlink(const char *path);
++int
++s21_bt_unlink(const char *path)
++{
++	return unlink1(vfs_context_kernel(), NULLVP, CAST_USER_ADDR_T(path), UIO_SYSSPACE, 0);
++}
+ #endif
+ 
+ int
+ renameat(__unused proc_t p, struct renameat_args *uap, __unused int32_t *retval)
+ {
+ 	return renameat_internal(vfs_context_current(), uap->fromfd, uap->from,

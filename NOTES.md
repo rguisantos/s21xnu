@@ -117,6 +117,9 @@ Fixes brought from other ports after reading their code. What each rests on, and
   `ce17bc9b707a855b0b200246732ce29c53ea6dcc9fb9d6f35a7dc43905308d59`, artifact `kernel-52378398145`. On the kit 123 BOOT: kit 129 (`s21btaudio=1`)
   `704ec6687843ebf22096807154620d8d257de3d27ea262f3ae1b46ee1c931977`, `kit129-lento` (`s21btaudio=0 bt_baud=115200`) `d0e1a442515885d0c62995795628538309c9b50439023e0596d6ed3b934b26b7`.
   Package `kit129.zip` (`190adbe8d5bac9838fdaecfb02cad80f847a56958932050fc6432ccee4e7dcfd`) in the private s21-kits repo. Not run on the phone.
+- **Next Bluetooth kit (branch `claude/kit130-duet`, `0257`, `S21BT130`): written, not built, waits for kit 129's log.** The audio plug-in kit 129 moves back
+  stays in the root for the other test kits, most of them without Bluetooth. Now it stays aside, and a link in its place leads to `/dev/s21btaudio`, which only this
+  kernel makes. `docs/kit130.md`; `tools/test_kit129.py` covers the folder's states.
 - **Bluetooth (`0246`, `S21BT124`).** Samsung's `bcm4389C1_semco.hcd` starts with an 11-byte record that is not part of the
   patch (`4c fc 08 e8 23 2c 00 99 92 02 00`). Logs 120-122 stop on record 0, `0xfc4c`, 12 bytes on the wire: that record. Two
   Linux ports of the SM-G998B (`omnipha/linux-samsung-s21-exynos2100`, `papadopouloskyriakos/unboundsrv`) leave it out and
