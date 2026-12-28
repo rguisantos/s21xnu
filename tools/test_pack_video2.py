@@ -78,6 +78,9 @@ def main():
         refused('a kernel without step 5', kit127, files('old.zip', before), baremetal, no)
         refused('a library that changed', kit127, files('lib.zip', new, b'other', '%s  %s\n%s  %s\n' % (sk.sha(new), p.KERNEL, sk.sha(b'library'), p.LIB)),
                 baremetal, no)
+        keep, p.PANICS = p.PANICS, p.PANICS + (sk.sha(new),)
+        refused('a kernel known to panic', kit127, files('p.zip', new), baremetal, no)
+        p.PANICS = keep
         assert not os.path.exists(no)
         keep, p.KIT127 = p.KIT127, '0' * 64
         refused('another BOOT', kit127, files('b.zip', new), baremetal, no)

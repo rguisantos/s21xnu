@@ -159,9 +159,16 @@ No log: `S21MFC 5 /dev/s21-mfc ready: H.264 HEVC`, `S21MFC mediaserverd: decoder
    `tools/test_pack_video2.py` testa o empacotador e o `teste3.sh` com um celular de mentira. O `teste3.sh` é o `teste2.sh` que já rodou no aparelho, com a
    biblioteca. Não há `kit.json`, para o app não instalar a BOOT sem o firmware e a biblioteca.
 
-Biblioteca: run 52228021619 (SHA-256 `d154ba87d483665ea8046b20f715fbcff0691db25835d3467672c9ca6068aa91`, passou no teste no macOS). Kernel: run 52380052416,
-com o `0266`, ainda na fila do GitHub em 28/12/2026 às 21:40 UTC. O `mfc2-files` da run 52389429490 espera por ele, pede de novo quando falta máquina e
-junta os dois. O kernel anterior (run 52225438283, `64f5323d…`) não guarda as linhas do vídeo. O kit ainda não foi montado.
+Biblioteca: run 52228021619 (SHA-256 `d154ba87d483665ea8046b20f715fbcff0691db25835d3467672c9ca6068aa91`, passou no teste no macOS). O kit ainda não foi montado.
+
+**Não usar** os kernels das runs 52225438283 (`64f5323d…`) e 52380052416 (`be42d0a6…`), nem os `mfc2-files` das runs 52230786838 e 52389429490. A etapa 5 deles
+zerava sete contadores com um `memset()` só, a partir do primeiro. No XNU o `memset()` confere o tamanho do membro apontado (4 bytes, contra 40 pedidos) e
+chama `panic()`: o aparelho reiniciaria ao abrir o primeiro vídeo. O clang avisava no log da compilação, e isso só foi visto em 28/12/2026, antes de rodar no
+aparelho. As etapas 1 a 4, do log 146, não passam por ali.
+
+- Correção no `0260`: os contadores são zerados um a um.
+- `tools/test_mfc.py` agora usa o `memset()` e o `memcpy()` conferidos, como o kernel; com o código antigo ele falha.
+- O `xnu.yml` para se o clang avisar de novo, e o `pack_video2.py` recusa os dois kernels.
 
 ## Riscos do teste
 

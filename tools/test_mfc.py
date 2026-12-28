@@ -59,6 +59,13 @@ HEAD = r'''
 #include <stdlib.h>
 #include <string.h>
 #include <sys/types.h>
+/* as the kernel has them (osfmk/libsa/string.h): a write past the member that the pointer names is a panic there, not only one past the object */
+#undef memset
+#undef memcpy
+#undef memmove
+#define memset(s, c, n) __builtin___memset_chk(s, c, n, __builtin_object_size(s, 1))
+#define memcpy(d, s, n) __builtin___memcpy_chk(d, s, n, __builtin_object_size(d, 1))
+#define memmove(d, s, n) __builtin___memmove_chk(d, s, n, __builtin_object_size(d, 1))
 #undef __unused
 #define __unused __attribute__((unused))
 #undef MIN

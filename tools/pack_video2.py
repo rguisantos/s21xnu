@@ -25,6 +25,8 @@ import swap_kernel as sk  # noqa: E402
 
 BOOT_SIZE = 64 << 20
 KIT127 = '155cb3a1351ac052831fe3ea9ba588273e5db1d488ddb25dd0fc8dfba3836835'
+# finished builds whose step 5 panics at the first video (a memset() past its member, docs/video-mfc.md)
+PANICS = ('64f5323df951ba13254f7a7de172e8108330f91c58fe75e0504fbc31ca8ea18b', 'be42d0a6d6539d1df1583585da37d59f695cbb3d1c94f5b74c258c8391804f4c')
 KERNEL, LIB = 'kernel.development.sweet', 'libs21mfc.dylib'
 MARKS = (b'S21MFC 5 session %u ends', b'S21BT127', b'S21HOT126', b'DYLD_INSERT_LIBRARIES=/usr/bin/libs21mfc.dylib', b'user: mfc:')
 BACK = 'kit127-boot.img.gz'
@@ -88,6 +90,7 @@ def built(path):
     sums = dict(reversed(line.split()) for line in files['SHA256SUMS'].decode().splitlines())
     for n in (KERNEL, LIB):
         sk.need(sk.sha(files[n]) == sums[n], n + ' is not the one that was built')
+    sk.need(sums[KERNEL] not in PANICS, 'this kernel panics at the first video; take a later build')
     for m in MARKS:
         sk.need(m in files[KERNEL], 'the kernel has no %s' % m.decode())
     return files[KERNEL], files[LIB]

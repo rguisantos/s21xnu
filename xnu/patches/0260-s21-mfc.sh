@@ -851,7 +851,9 @@ mf_session_start(struct s21_mfc_open *o)
 		kfree_data(header, o->header_bytes);
 		return 0;
 	}
-	memset(&mf_user.in, 0, sizeof(mf_user) - offsetof(__typeof__(mf_user), in));
+	/* one by one: the kernel's memset() panics when it goes past the member it is given */
+	mf_user.in = mf_user.shown = mf_user.dropped = mf_user.errors = 0;
+	mf_user.decode_ns = mf_user.decode_most_ns = mf_user.copy_ns = 0;
 	memset(s, 0, sizeof(*s));
 	mf_at = 5;
 	mf_refused = false;
