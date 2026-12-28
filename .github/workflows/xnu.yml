@@ -269,3 +269,13 @@ jobs:
           name: xnu-kernel
           path: out/
           if-no-files-found: warn
+
+      # The kernel alone (from claude/kit128-duet): about 6 MB in place of 60, to download on the phone. Its SHA-256 also
+      # goes into the run's notes.
+      - name: Note the kernel's hash
+        run: echo "::notice title=kernel.development.sweet::$(shasum -a 256 out/kernel.development.sweet | cut -d' ' -f1)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-${{ github.run_id }}
+          path: out/kernel.development.sweet
+          if-no-files-found: error

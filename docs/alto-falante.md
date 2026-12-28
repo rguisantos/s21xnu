@@ -74,6 +74,21 @@ Corrigido no driver, para o próximo kit (o `alto-falante-2.zip` não tem isto, 
 
 Continua sem resposta até o teste: se o hipervisor deixa o DMA ler a nossa faixa de memória, com a SysMMU desligada. No S21+ ela estava ligada.
 
+## Resultado no aparelho: etapa 1 (log 140, 28/12/2026, 01:25, `alto-falante-2.zip`)
+
+Passou inteira, sem travar, com máxima de 84 °C no processador:
+
+    1: LDO2 ec (EC = on, 1.8 V)
+    1: audio domain cfg 00000001 status 00000001 pad 00200860
+    1: gpb1 con 00000000 dat 04, gpb2 con 00000000
+    1: gpp9 con 00000000 dat 0c pud 00001111
+    1: SCL gpp9-2: 40 ok id 35a40 rev a0, 41 ok id 35a40 rev a0
+    END: step 1 of 1 good
+
+- Os dois amplificadores respondem pelo nosso I2C feito à mão, com o relógio em `gpp9-2`, como suposto.
+- O domínio de áudio já vem ligado do carregador, então a etapa 2 pode começar.
+- Falta saber o tipo dos ajustes de fábrica (só o driver novo mostra), a PLL de áudio e a resposta do hipervisor.
+
 ## O que falta para o som do iOS
 
 1. Ouvir os bipes no aparelho.

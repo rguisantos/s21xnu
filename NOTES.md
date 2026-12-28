@@ -35,7 +35,9 @@ A kit of its own on purpose: it may hang the phone. Kit 126 has been merged into
   irq4, irq1 and PWR_CTRL2 (read only). `alto-falante-2.zip` lacks this; if its step 4 says "trims not understood", use the new kernel.
   Still open: t2s played through an enabled SysMMU with the ring mapped; we switch it off and give the physical address.
   0260/0261 are also the numbers of the video kit's patches: renumber one when both are merged.
-- Next: the owner's log of step 1, then step 4.
+- **Step 1 passed on the phone (log 140, 2026-12-28 01:25, kit alto-falante-2).** LDO2 EC; AUD domain on (1/1, pad 00200860); both amplifiers 35a40 rev A0 over
+  the bit-banged bus, SCL gpp9-2; no hang, CPU peak 84 C. The first CI run of this branch (52224640098) never got a machine, no code error.
+- Next: step 4 with the kernel of this branch (`alto-falante-3.zip`).
 - Left for iOS sound: a kernel audio device with a high-pass filter, limiter and volume ceiling; `SweetAudio.driver` writing to it, and a rebuilt root.
 
 ## Kit 125 (2026-12-26, branch claude/kit125 on top of claude/kit124 95c53b4, NOT run on the phone)
