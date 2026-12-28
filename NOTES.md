@@ -6,6 +6,7 @@ Full write-up, in Portuguese: `docs/audio-mudo.md`. YouTube in Safari stands at 
   `s21audio=0` takes both aside; without it nothing is touched. The change stays in the root for later kits. `0265`: the call, `s21_rename()`, kept log lines.
 - The driver's bytes travel in the kernel: CI builds `audio/SweetAudio.c` and `tools/audio_blob.py` makes `0263` from it (never in git).
 - On the S21+ the same driver made Safari play (run 239, `8b53185`), after rate 0 without it (run 234, `ecb87f4`).
+- Built: run 52343365170, kernel `9aabe185a98ad219…`, SweetAudio `a6f7c2b4646276c2…`.
 - `tools/pack_audio.py` makes `audio-mudo-1.zip` from kit 128's BOOT.
 
 ## Kit 125 (2026-12-26, branch claude/kit125 on top of claude/kit124 95c53b4, NOT run on the phone)
