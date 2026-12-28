@@ -1,0 +1,70 @@
+# Alto-falante do S21 Ultra: driver em etapas (`s21snd`)
+
+**Nada disto rodou no S21 Ultra ainda.** O caminho foi ouvido em um Galaxy S21+ com Linux
+([t2s-mainline-linux](https://github.com/jimmycarles9991-glitch/t2s-mainline-linux), 14/12/2026). Este kit só faz o aparelho tocar
+quatro bipes curtos vindos do kernel. O som do iOS é a etapa seguinte.
+
+## O caminho
+
+    memória > RDMA8 (DMA) > SIFS1 (mixer) > UAIF2 (porta serial, 48 kHz) > CS35L41 0x40 (embaixo) e 0x41 (em cima)
+
+O processador de áudio da Samsung (Calliope) nunca é ligado. Mesmo assim o arquivo assinado dele, `calliope_sram.bin`, é
+necessário: sem ele o hipervisor entrega zeros ao DMA de áudio. O driver copia o arquivo para a SRAM de áudio, pede ao
+hipervisor para conferir a assinatura (HVC `0xC6000110`) e para abrir a memória (HVC `0xC6000102`).
+
+O arquivo sai do `/vendor/firmware` do próprio aparelho, no Termux, e vai dentro da BOOT que você monta. Não está no git nem no
+kit. Não compartilhe a BOOT montada.
+
+## Etapas
+
+O parâmetro de boot `s21snd=N` escolhe até onde ir. Cada etapa inclui as anteriores. Sem o parâmetro, nada é tocado.
+
+| N | O que faz | Risco |
+|---|---|---|
+| 1 | Lê a alimentação dos amplificadores (LDO2) e o domínio de áudio; tira os amplificadores do reset e lê a identificação | Baixo |
+| 2 | Liga o bloco ABOX, copia o firmware e faz as duas chamadas ao hipervisor | Pode travar |
+| 3 | Relógios, rotas e DMA de silêncio por meio segundo; mede a velocidade. Amplificadores em reset | Pode travar |
+| 4 | Quatro bipes de 1 kHz, 0,4 s cada, um mais alto que o outro, em um alto-falante | Pode travar |
+
+Outros parâmetros: `s21sndamp=1` (embaixo, padrão) ou `2` (em cima, que também é o do ouvido); `s21sndwait=40` (segundos até começar).
+
+## Travas de segurança
+
+- **LDO2 nunca é escrito.** Mudar o modo dele reiniciou este mesmo modelo no Linux da omnipha. O driver só lê, e desiste se o
+  valor não for `EC` (ligado, 1,8 V).
+- Antes de cada acesso que pode travar, o log recebe uma linha `S21SND > ...`. Se o aparelho parar, a última diz onde foi.
+- Toda espera tem limite. Em qualquer falha, o DMA para e os dois amplificadores voltam ao reset.
+- O amplificador é ligado mudo, com o menor ganho e o menor pico de corrente do boost (1600 mA; o de fábrica é 4100 mA). O bipe mais alto
+  fica cerca de 22 dB abaixo do que o port do S21+ toca. Ainda não há proteção de alto-falante, então nada mais alto por enquanto.
+- O HVC `0xC6000108` (restaurar a S2MPU) não é usado: sem um backup antes, ele zera a proteção de memória do áudio.
+
+## Memória reservada
+
+O anel do DMA usa `0x95800000` a `0x9580FFFF`, na parte baixa da RAM que o XNU não usa: depois da janela do Wi-Fi (termina em
+`0x93400000`) e antes da câmera segura (`0x96000000`). Outros drivers não devem usar essa faixa.
+
+## Como ler o log
+
+| Linha | Quer dizer |
+|---|---|
+| `1: LDO2 ec` | Alimentação certa |
+| `1: SCL gpp9-2: 40 ok id 35a40 ...` | Amplificador respondeu. `SILENT` = não respondeu |
+| `2: signature check -> 0` e `2: memory opened -> 0` | Hipervisor aceitou |
+| `3: DMA ... = 48000 Hz` | DMA andando na velocidade certa |
+| `4: tones done` | Os quatro bipes foram enviados |
+| `END: step 4 of 4 good` | Tudo certo até a etapa pedida |
+
+Se a etapa 3 der 48000 Hz e a 4 terminar sem som, a suspeita é o DMA ainda lendo zeros.
+
+## O que falta para o som do iOS
+
+1. Ouvir os bipes no aparelho.
+2. Um dispositivo de áudio no kernel, com filtro, limitador e teto de volume, para proteger os alto-falantes.
+3. O plug-in `SweetAudio.driver` mandar o som para ele. Hoje ele só conta e descarta. Isso pede refazer a raiz do iOS.
+
+## Origem
+
+Só fatos (endereços, ordem, valores) foram tirados dos projetos; o código é nosso. Registradores do ABOX e desbloqueio: t2s-mainline-linux
+(GPL-2.0). Medidas no SM-G998B e alerta do LDO2: omnipha/linux-samsung-s21-exynos2100 (GPL-2.0). Preparo do CS35L41: jesvi-eulah/Jesvi-iOS.
+
+Código: `xnu/patches/0260-s21-sound.sh` e `0261`. Testes no computador, com um aparelho simulado: `tools/test_sound.py`.

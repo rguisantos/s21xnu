@@ -29,7 +29,8 @@ and [`docs/tracker-s21u-20261209.md`](docs/tracker-s21u-20261209.md) (mirrored i
 | Haptics (`CS40L25A`) | In progress | Cirrus Logic `CS40L25A` (`0x40`, `devid=0x0040A25A`) probed and vibrated on hardware (`0227`); `/dev/redwood-haptic` char device wired (`0233`, `sweethaptic=3`); UIKit feedback wired through `libs21ci` (kits 109-122); the HAL Actuator plug-in writes to the motor and `mkadt.py --haptics` adds `/product/haptics` (kit 124, needs a root with `SweetAudio.driver`; not run on the phone) |
 | Bluetooth (`BCM4389`) | In progress | Exynos 2100 UART1 (`0x10840000`) + `CMU_PERIC1`/`BT_EN`/`BT_WAKE` HCI probe (`0232`, `sweetbt=1`, pstore keep `0234`); `0246` skips the extra 11-byte record at the start of Samsung's firmware file, the likely cause of the stalled load (kit 124, not run on the phone) |
 | Shutdown / Restart | In progress | Exynos 2100 `PMU_PS_HOLD_CONTROL` (`0x15860000 + 0x30c`) + `INFORM2`/`INFORM3` + `SWRESET` wired unconditionally to `PE_halt_restart` (`0225`/`0229`/`0234`/`0246`); the PMIC steps are in `claude/kit125` (`0250`), see NOTES.md |
-| Audio, camera, cellular | Not implemented | Planned |
+| Audio | In progress | Loudspeaker bring-up without the audio DSP (`0260`, `s21snd=1..4`, off by default; `docs/alto-falante.md`). Not run on the phone; iOS has no sound yet |
+| Camera, cellular | Not implemented | Planned |
 
 ### p3s Kernel Patches (`xnu/patches/`)
 

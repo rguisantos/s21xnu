@@ -1,5 +1,25 @@
 # iOS 16 on sweet (Redmi Note 10 Pro, SM7150) & Galaxy S21 Ultra (p3s, Exynos 2100) - working notes
 
+## Loudspeaker bring-up (2026-12-27, branch claude/project-thread-fl577n on top of claude/kit125 263886e, NOT run on the phone)
+Separate from kit 126 on purpose: it may hang the phone. User-facing steps in `docs/alto-falante.md` (Portuguese).
+- **`0260` (`bsd/dev/s21_sound.c`), `0261` (its start, and `snd:` lines kept for the replay). Off unless `s21snd=1..4`.** Route RDMA8 > SIFS1 > UAIF2 >
+  CS35L41, 48 kHz, 2 slots of 32 bits, BCLK 3.072 MHz, DSP never started. Steps: 1 look (LDO2, AUD domain, amplifier ids), 2 ABOX power and the
+  hypervisor's unlock, 3 clocks, routing and a DMA of silence whose speed is measured, 4 four short quiet 1 kHz tones. `s21sndamp=1|2` (bottom, top),
+  `s21sndwait=S`. Every access that could hang is announced before it (`S21SND > ...`); every wait ends; a failure ends with the DMA stopped and both
+  amplifiers in reset.
+- **Unlock.** The audio DMA reads zeros until the phone's signed `calliope_sram.bin` is in the SRAM at 0x18e00000 and HVC 0xC6000110
+  (4, 0x18e00000, size, 0x20000) and then 0xC6000102 (4) both return 0. The file comes in `/chosen s21-calliope`:
+  `tools/swap_kernel.py --calliope FILE`, run on the phone. It is Samsung's: never in git, a kit or an artifact.
+- **Two things never to do.** Do not write S2MPS23 LDO2 (0x44, the amplifiers' 1.8 V, must read 0xEC): omnipha saw this model reset when its mode changed. Do
+  not call HVC 0xC6000108 with op 1 (restore) without op 0 (backup) before it: it writes zeros over the live S2MPU.
+- RDMA3/SIFS0, which Jesvi uses on the Exynos 990, stalls on the 2100 without the DSP (t2s).
+- PLL_AUD0's K is in CON8 (0x120) bits 31:16: omnipha's 0xa05b0200 / 0xbe01540f gives 1179.6486 MHz, the 1179.648 wanted.
+- The DMA ring is 0x95800000-0x9580ffff, low RAM that XNU does not manage, between the Wi-Fi window and secure_camera. Keep other drivers out of it.
+- Guesses to check on the phone: gpp9-2 is SCL (the driver tries both orders), the SysMMU may be switched off from EL1, PERIC2's GPIO bank has its clock on.
+- Facts: t2s-mainline-linux (GPL-2.0, heard on an S21+), omnipha (GPL-2.0, measured on the SM-G998B), Jesvi-iOS (CS35L41 set-up). The code is ours.
+- Host tests: `tools/test_sound.py` runs the driver's source against a made-up phone, 12 failures included.
+- Left for iOS sound: a kernel audio device with a high-pass filter, limiter and volume ceiling; `SweetAudio.driver` writing to it, and a rebuilt root.
+
 ## Kit 125 (2026-12-26, branch claude/kit125 on top of claude/kit124 95c53b4, NOT run on the phone)
 Two kernel pieces whose facts come from the Linux ports of the same SM-G998B. Only facts were taken from the GPL trees (registers, order,
 values); the code is ours. Patches 0248 and 0249 are left free for kit 124.
