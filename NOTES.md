@@ -86,6 +86,17 @@ values); the code is ours. Patches 0248 and 0249 are left free for kit 124.
   `1bffef8c1c536c026819178eded7ea82994f1844858f5770edc729abfc586404`. `kit128.zip` `1bf895203521ce298571b5acd69f8027d1c7034d6e8313d220db00768968e25e` in the private
   s21-kits repo, with kits 127 and 123 to go back. `test_swap_kernel.py` with this kernel, `test_make_kit.py`, and the app's own `Kit.java` and `s21kit.sh`
   on the finished zip all pass. The owner downloaded the artifact (GitHub's storage is out of reach here). **Not run on the phone.**
+- **Log 141 (kit 128, 2026-12-28 01:31).** The owner still saw "indisponível", but both parts of `0255` took and the service stayed up:
+  `LE features byte 1: f9 -> c9`, no `0x204a` any more, `200b own address type 1 -> 0`, no `cc 200b` error, and `0x200c` (scan on) sent as command 75 with no
+  error logged. No `client closed` and no `reason=` line, unlike log 136. An answer with status 0 is not logged, so "scan on accepted" is read from the silence.
+  - Times (seconds since boot): Settings open before 45, controller ready about 50, `bluetoothd` connected about 56, way back with the volume keys after 70 and
+    before about 75. So iOS had Bluetooth for less than 20 s, and Settings was opened before it was there. Whether the row would have changed is not known.
+  - Not ruled out: a stall that takes longer than that. fuxi-ios saw `reason=3602` 15 s after a vendor answer without data. PixOS (BCM4389 too, same firmware
+    build 203) kept `bluetoothd` for minutes with the same two rewrites (its `0225`, `0226`, `0231`), and now pairs devices.
+  - Heat: 86 C at most, thermal step 3 of 5, no reset; battery 40.5 C.
+  - Next: the same kit once more, with 2 full minutes before Settings is opened, and one minute in it. No new kernel until that is read.
+  - After the switch: a higher UART rate once the patch is in (sound needs it, and `0237`/`0238` failed before the patch), then PixOS's adapter for advertising
+    (`0xfd48` is refused with 0x01 here too).
 - Was next, with the phone cool: Bluetooth lines `S21BT126`, whether `S21HOT126` holds the gallery, and the power off (cable out). A power off erases the RAM
   log, so its result is in the `S21OFF125` lines of the *next* iOS start. The older plan was:
 - Next: the owner installs it and tests on the phone: power off (cable out) and Bluetooth first, then `s21als=1`. After that, kit 124's `libs21ci`
