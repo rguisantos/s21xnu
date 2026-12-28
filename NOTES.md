@@ -11,7 +11,9 @@ Hardware video decoding, first steps. Full write-up, in Portuguese: `docs/video-
   Exynos 2100's header (compared by script). New against the S9: the firmware's signature is checked by HVC 0xC6000110, subsystem 2 (MFC0).
 - Guesses, for the log to settle: 0xA0000000 is free (Android's /proc/iomem, not tried); the SysMMUs left off pass physical addresses; the
   hypervisor accepts a restore of S2MPU state that nobody saved, should the domain be off at boot.
-- `tools/test_mfc.py` passes (26 cases against a made-up chip that does not decode). Kernel: see the run of this commit on `claude/kit-video`.
+- `tools/test_mfc.py` passes (26 cases against a made-up chip that does not decode). Kernel built: run 52202170988 (8850440, Intel runner),
+  artifact `xnu-kernel` 18014391579, `kernel.development.sweet` `b264bb40d7b6bad7…`. Test kit `video-chip-1.zip` `08110044078197ef…` = kit 126's BOOT
+  with this kernel: `s21mfc=2` `eef7f7ed89316edd…`, `s21mfc=4` `a089ec96b60cc407…`.
 - Next: `s21mfc=2`, 3, then 4 on the phone. Before 3, `lab/s21xnu-p3s/video/mfc_drop_add.py` (S21-baremetal, `claude/kit-video`) adds the phone's
   own `/vendor/firmware/mfc_fw.bin` to the drop package (never in git). Then the device and the iOS 16.5 VideoToolbox decoder of Scion's.
 

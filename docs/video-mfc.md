@@ -58,8 +58,9 @@ quando a tabela deles foi escrita, então uma falha só no HEVC não condena o H
 
 ## O que falta
 
-1. No aparelho: `s21mfc=2`, depois `3`, depois `4`.
-2. Antes do `3`, levar o firmware à raiz do iOS. Ele é da Samsung e não vai para o git: sai do próprio Android do aparelho
+1. No aparelho: `s21mfc=2` e, se for bem, `s21mfc=4`, que passa também pela etapa 3. Kernel compilado na run 52202170988 (SHA-256
+   `b264bb40d7b6bad7da040417a3fd010bc81efc24dddd5fcdda100e1b6b81aed1`); o kit `video-chip-1.zip` traz as duas BOOTs e a ferramenta do firmware.
+2. Antes do `4`, levar o firmware à raiz do iOS. Ele é da Samsung e não vai para o git: sai do próprio Android do aparelho
    (`/vendor/firmware/mfc_fw.bin`). A ferramenta é `lab/s21xnu-p3s/video/mfc_drop_add.py` do S21-baremetal (ramo `claude/kit-video`).
 3. Criar o dispositivo para o `mediaserverd` e registrar o decodificador no VideoToolbox do iOS 16, com o código do Scion.
 4. Entregar os quadros direto em superfícies do iOS, sem cópia, e ligar a interrupção no lugar da espera.
