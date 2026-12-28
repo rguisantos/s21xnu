@@ -46,7 +46,8 @@ Na rodada do log 139, com o vídeo em software, o Romário abriu Shorts no Safar
   cannot play". A raiz do p3s não tem o `SweetAudio.driver`, e o `VirtualAudio.plugin` está desligado (`NOTES.md`, Kit 124). É a causa provável, não testada.
 - O chip não muda isso. Falta pôr na raiz o `SweetAudio.driver` e religar o `VirtualAudio.plugin` (`tools/s21-root-fixes.py`). O pacote do `s21drop` só grava em
   `/usr/bin`, então isso pede outra ferramenta ou uma raiz refeita.
-- **Teste 3:** usar um vídeo sem trilha de som, ou olhar só o log. Um vídeo com som deve continuar parado mesmo que o chip decodifique certo.
+- **Confirmado no aparelho (log 142, 28/12/2026):** com a saída de áudio muda (`docs/audio-mudo.md`, ramo `claude/audio-mudo`), o YouTube andou no Safari. Ela
+  fica na raiz do iOS, então o teste 3 pode usar o YouTube.
 
 ## O que foi descoberto
 

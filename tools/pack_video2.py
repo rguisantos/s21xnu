@@ -67,8 +67,8 @@ TESTE 3: o vídeo do iOS passa pelo chip
      Só siga se a última linha for "PRONTO". Sem isso o teste para no começo (foi assim no log 139).
   2. Aparelho frio, sem cabo. No app S21 Kits, escolha o zip e "teste 3".
   3. No iOS, espere 1 minuto. Abra um vídeo no Safari ou no Fotos e deixe 30 segundos.
-     Vídeo com som, como o YouTube, deve ficar parado no primeiro quadro: falta a saída de
-     áudio no iOS, e isso não é falha do chip. Só um vídeo sem trilha de som deve andar.
+     Pode ser o YouTube: ele anda desde que a saída de áudio muda foi instalada (audio-mudo-1.zip).
+     Se ela foi desfeita, vídeo com som para no primeiro quadro, e isso não é falha do chip.
   4. Volte pela Fox e envie o log.
   Se o vídeo falhar, o iOS deve voltar ao decodificador por software.
 
