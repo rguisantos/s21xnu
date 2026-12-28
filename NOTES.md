@@ -11,7 +11,11 @@
   internal pull-up is used when the sensor bus does not rise. CI run 52217348422 (22a0cd8, `macos-15-intel`) passed, kernel SHA-256
   `f98921024d0ae263b7216e751ca1a946e9b8178e592115c24d5e664f45c2d914`, BOOT
   `51a15ed6babc44bcb0529e459c6e4826f6003a69ba7640ba224c77a8ecf59110`; read back with the app's `Kit.java`. In the project files, not in a repository.
-- **Third package, `camera-3.zip` (`s21cam=3`), NOT run yet**, branch claude/camera-3: CI run 52221354103 (cba3826) passed, kernel SHA-256
+- **Fourth step, branch claude/camera-4:** the receiver takes LDO13 at 0.80 V, and a telephoto whose receiver saw nothing gets the other receiver once
+  (`now with the other receiver`). Host tests pass; the kernel is built by a dispatched `xnu` run, which now also uploads the kernel alone.
+- **Third package, `camera-3.zip` (`s21cam=3`), the owner's log 148:** both 3J1s answer (30A1 A2) and stream, 17 to 18 frames in 600 ms, four times
+  over, no read lost. EL3 opened the CSIS domain, the clocks took and the version read back, no crash. The receiver was not configured: LDO13 is
+  on at 0.80 V (0xC6) and the driver wanted 0.825 V or more. Branch claude/camera-3: CI run 52221354103 (cba3826) passed, kernel SHA-256
   `3d4f3b875f8f0272990f4fe7f569436768eb71617c86843eb98079382f098ff8`, BOOT `39865de9d337b4a364fa761fda583c2841e9dc82d2167808633c788cd0804e9b`,
   on the kit 126 BOOT; read back with the app's `Kit.java`. Built by `tools/camera/make_kit.py` from `camera-2.zip` and the kernel alone, which the
   owner fetched from the `camera-kernel` run 52224358416 because the session could not reach the artifact host. Delivered to the owner, in no repository.

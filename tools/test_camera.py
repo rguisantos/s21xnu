@@ -87,7 +87,7 @@ static uint8_t count(int i)
 	if (partner && !a[0xA71]) { ok = 0; }
 	return ok ? (uint8_t)((now_us - since[i]) / 33333 % 255) : 0xFF;
 }
-static int nopull, stuck = -1, dead = -1, drop_reg = -1, order_ok = 1, ons[2];
+static int crossed, nopull, stuck = -1, dead = -1, drop_reg = -1, order_ok = 1, ons[2];
 #define PIN(b, o, p) (((b)[(o) / 4] >> ((p) * 4)) & 0xF)
 #define OUT1(b, o, p) (PIN(b, o, p) == 1 && (((b)[(o) / 4 + 1] >> (p)) & 1))
 static int powered(int i)               /* every rail right */
@@ -122,7 +122,7 @@ static int phy_ok(int i)
 		ok = ok && q[0] == 1 && q[1] == 0x1450 && q[2] == 1 && q[3] == 0xEA40 && q[4] == 0x304 && q[5] == 0x8600 && q[6] == 0x4000 &&
 		    q[9] == (i == 0 && l < 4 ? 0x40U : 0) && q[12] == 9 && q[13] == 3 && (q[16] & 1) && q[20] == 0x81A;
 	}
-	return ok && (BL(B_SYS)[0x500 / 4] >> (3 + i) & 1) && (pmu[0x710 / 4] & 1) && mp[0x50] == 0xCA && mp[0x57] == 0xEC;
+	return ok && (BL(B_SYS)[0x500 / 4] >> (3 + i) & 1) && (pmu[0x710 / 4] & 1) && (mp[0x50] == 0xC6 || mp[0x50] == 0xCA) && mp[0x57] == 0xEC;
 }
 static int rx_ok(int i)
 {
@@ -147,7 +147,7 @@ static void rx_world(void)
 	if (rxbusy) { BL(B_CMU)[0x600 / 4] |= 0x10000; }
 	for (int i = 0; i < 2; i++) {
 		uint32_t *s = BL(B_CS3 + i);
-		int live = (s[1] & 1) && count(i) != 0xFF;
+		int live = (s[1] & 1) && count(i ^ crossed) != 0xFF;
 		s[1] &= ~2U;
 		if (live && !seen_rx[i]) { seen_rx[i] = 1; rx_since[i] = now_us; assert(s[0x500 / 4] == 0); }
 		if (!live) { seen_rx[i] = 0; }
@@ -250,16 +250,20 @@ int main(int argc, char **argv)
 	assert(blk != MAP_FAILED);
 	cm_cmu = (vm_offset_t)BL(B_CMU); cm_sys = (vm_offset_t)BL(B_SYS); cm_phy = (vm_offset_t)BL(B_PHY);
 	cm_csi[0] = (vm_offset_t)BL(B_CS3); cm_csi[1] = (vm_offset_t)BL(B_CS4);
-	mp[0x50] = 0x0A; mp[0x57] = 0x2C; pmu[0x710 / 4] = 0x4; top[0x104C / 4] = 0x10000007; top[0x1848 / 4] = 0x10000003;
+	mp[0x50] = 0xC6; mp[0x57] = 0x2C;       /* LDO13 as in log 148 */
+	 pmu[0x710 / 4] = 0x4; top[0x104C / 4] = 0x10000007; top[0x1848 / 4] = 0x10000003;
 	top[0x28C / 4] = 0xA0000000 | 102 << 16 | 2 << 8 | 1;
 	if (!strcmp(t, "domon")) { pmu[0x1E80 / 4] = 1; delay(1); el3 = 1; gate(); BL(B_CMU)[0x600 / 4] = 0x10; BL(B_CMU)[0x1800 / 4] = 2;
-		BL(B_CMU)[0x31B4 / 4] = 6; BL(B_CMU)[0x31B8 / 4] = 6; BL(B_PHY)[0x400] = 5; BL(B_SYS)[0x500 / 4] = 1; el3 = 0; gate(); mp[0x50] = 0xCA; pd_was = 1; }
+		BL(B_CMU)[0x31B4 / 4] = 6; BL(B_CMU)[0x31B8 / 4] = 6; BL(B_PHY)[0x400] = 5; BL(B_SYS)[0x500 / 4] = 1; el3 = 0; gate(); pd_was = 1; }
 	if (!strcmp(t, "pwrno")) { pwr_no = 1; }
 	if (!strcmp(t, "el3no")) { el3_no = 2; }
 	if (!strcmp(t, "el3off")) { el3_no = 1; }
 	if (!strcmp(t, "ldov")) { mp[0x57] = 0x1C; }
 	if (!strcmp(t, "ldohigh")) { mp[0x50] = 0x14; }
-	if (!strcmp(t, "ldodrop")) { pm_no = 2; }
+	if (!strcmp(t, "ldodrop")) { pm_no = 2; mp[0x50] = 0x0A; }
+	if (!strcmp(t, "ldooff")) { mp[0x50] = 0x0A; }
+	if (!strcmp(t, "ldolow")) { mp[0x50] = 0xC2; }
+	if (!strcmp(t, "crossed")) { crossed = 1; }
 	if (!strcmp(t, "ldoread")) { pm_no = 1; }
 	if (!strcmp(t, "pll")) { top[0x28C / 4] = 0; }
 	if (!strcmp(t, "busy")) { rxbusy = 1; }
@@ -342,9 +346,14 @@ UP = 'receiver up at 331 MHz'
 GOT = "frames of the sensor's 1"
 # s21cam=3: both sensors alone first; then again with the receiver, whose failures must not change the sensor's own count
 CASES3 = {
-    'good': ('11', two(UP, '(domain was off, clock was 7/3)', ' = streaming', GOT, ' = receiving', 'after 200 ms 00000000/06', 'stream off (counter ff)'), 4),
+    'good': ('11', two('PHY supplies found at c6 and 2c', UP, '(domain was off, clock was 7/3)', ' = streaming', GOT, ' = receiving', 'after 200 ms 00000000/06', 'stream off (counter ff)'), 4),
     'domon': ('11', two(UP, '(domain was on', ' = streaming', GOT, ' = receiving'), 4),
-    'norx': ('11', two(UP, ' = streaming', '0 frames of', '= NO frame got in'), 4),
+    'norx': ('11', ALONE + ('tele 3x: ', UP, '= NO frame got in', 'tele 10x: ', UP, '= NO frame got in', 'tele 3x: now with the other receiver, CSIS4', UP,
+                    '= NO frame got in', 'tele 10x: now with the other receiver, CSIS3', UP, '= NO frame got in', 'done'), 6),
+    'crossed': ('11', ALONE + ('tele 3x: ', UP, '= NO frame got in', 'tele 10x: ', UP, '= NO frame got in', 'other receiver, CSIS4', UP, ' = receiving',
+                       'other receiver, CSIS3', UP, ' = receiving', 'done'), 6),
+    'ldooff': ('11', two('PHY supplies found at 0a and 2c', UP, ' = receiving'), 4),
+    'ldolow': ('11', two('PHY supply 50 is at c2', ' = streaming'), 4),
     'rxerr': ('11', two(UP, ' = streaming', GOT, '= frames WITH errors', 'after 200 ms 00000010'), 4),
     'pwrno': ('11', two('the CSIS domain did not power up', ' = streaming'), 4),
     'el3no': ('11', two('EL3 did not open the CSIS domain (7)', ' = streaming'), 4),
@@ -383,6 +392,7 @@ with tempfile.TemporaryDirectory() as d:
             assert w in out[pos:], (case, w, out)
             pos = out.index(w, pos)
         assert 'NOT restored' not in out or case == 'busy', (case, out)
+        assert ('other receiver' in out) == (case in ('norx', 'crossed')), (case, out)
         assert ('done' in out) == ('done' in want or case == 'busy'), (case, out)
         assert all(len(x) < 200 for x in out.split('\n')), (case, out)
         if level:

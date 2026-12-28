@@ -22,7 +22,7 @@ import adt_bootargs  # noqa: E402
 import swap_kernel as sk  # noqa: E402
 
 KIT126 = '2e90c942d8df5993531b3f1d307aa43661e480cbd438119e4e6993b50cf550f2'
-MARKS = (b'S21CAM1', b'S21CAM2', b'S21CAM3', b'S21TURN', b'S21BT126', b'S21HOT126', b'sweet-boot-args')
+MARKS = (b'S21CAM1', b'S21CAM2', b'S21CAM3', b'now with the other receiver', b'S21TURN', b'S21BT126', b'S21HOT126', b'sweet-boot-args')
 
 
 def sha(b):
@@ -56,7 +56,7 @@ def build(previous, kernel, want, args, test, run, marks=MARKS):
     kit = {'kits': [
         {'nome': 'Câmera, teste %d (sem imagem)' % test, 'imagem': name, 'sha256': sha(boot),
          'aviso': 'Aparelho frio e sem cabo USB. Não use a lanterna nem espere foto: o kernel liga as duas teleobjetivas por um '
-                  'instante e conta quadros. Espere 2 minutos no iOS, volte pela Fox e mande o log. Se o aparelho reiniciar '
+                  'instante e conta quadros. Espere 1 minuto no iOS, volte pela Fox e mande o log. Se o aparelho reiniciar '
                   'sozinho, vá para a Fox e mande o log. Este kit ainda não rodou no aparelho.'},
         {'nome': 'Kit 126 (voltar)', 'imagem': 'kit126-boot.img.gz', 'sha256': KIT126,
          'aviso': 'O kit 126 sem o teste da câmera.'}]}

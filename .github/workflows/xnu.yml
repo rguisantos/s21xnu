@@ -190,6 +190,7 @@ jobs:
           grep -q 'sc_turn_copy(sk, sp, sr, dk, dp, dr, &m, turn);' dxb/xnu/iokit/Kernel/arm/SweetMali.cpp
           LC_ALL=C grep -aqF 'S21TURN' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
           LC_ALL=C grep -aqF 'S21CAM2' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
+          LC_ALL=C grep -aqF 'now with the other receiver' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
           LC_ALL=C grep -aqF 'S21CAM3' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
           LC_ALL=C grep -aqF 'S21CAM1' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
 
@@ -275,3 +276,12 @@ jobs:
           name: xnu-kernel
           path: out/
           if-no-files-found: warn
+
+      # The kernel alone: about 6 MB in place of 60, to download on the phone. Its SHA-256 also goes into the run's notes.
+      - name: Note the kernel's hash
+        run: echo "::notice title=kernel.development.sweet::$(shasum -a 256 out/kernel.development.sweet | cut -d' ' -f1)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-${{ github.run_id }}
+          path: out/kernel.development.sweet
+          if-no-files-found: error

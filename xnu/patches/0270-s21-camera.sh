@@ -140,7 +140,8 @@ static const struct cm_cam cm_cams[2] = {
 };
 
 static int cm_level = 1;                /* s21cam */
-static int cm_rx_turn;                  /* s21cam=3, second time round: the receiver too */
+static int cm_rx_turn;                  /* s21cam=3, second time round: the receiver too; third: the other receiver */
+static int cm_rx_blind;                 /* the last try: the sensor streamed, the receiver was up and saw nothing */
 
 #define CM_GPP11    0x40U
 #define CM_GPG1     0xE0U
@@ -518,13 +519,16 @@ rx_clk(vm_offset_t r, uint32_t v)
 	return -1;
 }
 
-/* the PHY's two supplies on the main PMIC: 0.85 V first. Only the on bits are written, never a voltage */
+/*
+ * The PHY's two supplies on the main PMIC, the low one first. Only the on bits are written, never a voltage: the owner's
+ * phone has LDO13 on at 0.80 V when we come (c6, log 148), inside the 0.725 to 1.3 V of Samsung's device tree.
+ */
 static int
 rx_ldos(const char *who)
 {
 	static const struct { uint8_t reg, lo, hi; } want[2] = {
-		{ 0x50, 0x08, 0x0C },           /* LDO13: 0.825 to 0.875 V */
-		{ 0x57, 0x2A, 0x2E },           /* LDO19: 1.75 to 1.85 V */
+		{ 0x50, 0x04, 0x0C },           /* LDO13: 0.775 to 0.875 V */
+		{ 0x57, 0x28, 0x30 },           /* LDO19: 1.7 to 1.9 V */
 	};
 
 	for (int i = 0; i < 2; i++) {
@@ -550,6 +554,7 @@ rx_ldos(const char *who)
 		}
 		delay(100);
 	}
+	cm_log("cam: S21CAM3 %s: PHY supplies found at %02x and %02x", who, rx.ldo[0].was, rx.ldo[1].was);
 	return 0;
 }
 
@@ -810,6 +815,7 @@ rx_report(const struct cm_cam *c, unsigned sensor, unsigned ms)
 	vm_offset_t s = cm_csi[c->rx];
 	const char *said = "NO frame got in";
 
+	cm_rx_blind = sensor >= 5 && !rx.frames;
 	if (rx.frames >= 5) {
 		said = (rx.late0 & CS_ERR0) || (rx.late1 & CS_ERR1) ? "frames WITH errors" : "receiving";
 	}
@@ -979,7 +985,7 @@ cm_run(void)
 	struct cm_pin wire[2];
 	struct cm_rail bb = { 0 };
 	uint8_t v[PB_REGS] = { 0 };
-	int streams[2] = { 0, 0 }, bad = 0;
+	int streams[2] = { 0, 0 }, blind[2] = { 0, 0 }, bad = 0;
 
 	pb.bank = cm_cmgp;
 	if (cm_bus_take(&pb, wire)) {
@@ -1009,20 +1015,31 @@ cm_run(void)
 	}
 	cm_wait(2);
 	cm_log("cam: S21CAM1 camera supply on (was %s)", bb.touched ? "off" : "on");
-	/* s21cam=3: the sensors by themselves first, then the ones that streamed again with the receiver */
-	for (cm_rx_turn = 0; cm_rx_turn <= (cm_level >= 3) && !bad; cm_rx_turn++) {
-		if (cm_rx_turn && !streams[0] && !streams[1]) {
+	/*
+	 * s21cam=3: the sensors by themselves first, then the ones that streamed again with the receiver. Which telephoto is on
+	 * which receiver is a deduction, so one whose receiver saw nothing at all gets the other receiver once.
+	 */
+	for (cm_rx_turn = 0; cm_rx_turn <= (cm_level >= 3 ? 2 : 0) && !bad; cm_rx_turn++) {
+		if (cm_rx_turn == 1 && !streams[0] && !streams[1]) {
 			cm_log("cam: S21CAM3 no sensor streamed, the receiver is not tried");
 			break;
 		}
 		for (int i = 0; i < 2 && !bad; i++) {
-			if (cm_rx_turn && !streams[i]) {
+			struct cm_cam c = cm_cams[i];
+
+			if ((cm_rx_turn && !streams[i]) || (cm_rx_turn == 2 && !blind[i])) {
 				continue;
 			}
-			if (cm_probe(&cm_cams[i], &streams[i]) == -2) {
+			if (cm_rx_turn == 2) {
+				c.rx ^= 1;
+				cm_log("cam: S21CAM3 %s: now with the other receiver, CSIS%d", c.name, 3 + c.rx);
+			}
+			cm_rx_blind = 0;
+			if (cm_probe(&c, &streams[i]) == -2) {
 				cm_log("cam: S21CAM1 stopping: something was not put back");
 				bad = 1;
 			}
+			blind[i] = cm_rx_blind;
 			cm_wait(20);
 		}
 	}

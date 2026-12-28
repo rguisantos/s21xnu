@@ -1,8 +1,8 @@
 # Câmeras do S21 Ultra: mapa do hardware e plano
 
 Estado em 2026-12-28: etapas 1 a 3 escritas (`0270` e `0272`, `s21cam=1`, `2` e `3`). O primeiro teste no aparelho (log 134,
-kernel 622a4eb) leu o S2MPB02 e parou aí, porque a alimentação das câmeras estava desligada. Nenhum sensor foi ligado ainda. O que está nas
-tabelas foi lido no código, não medido.
+kernel 622a4eb) leu o S2MPB02 e parou aí, porque a alimentação das câmeras estava desligada. O que está nas
+tabelas foi lido no código, não medido. Desde o log 148: as duas teleobjetivas geram quadros; falta o receptor.
 
 ## O que há no aparelho
 
@@ -73,6 +73,16 @@ sensor, então uma etapa serve para as duas. A principal (108 MP) e a frontal (4
   boa), e a conferência exigia o valor exato. O driver desfez tudo e parou; nenhum sensor foi ligado. Máxima de 86 °C, sem queda.
 - Corrigido: nos bucks os bits 1:0 não entram na conferência. Para não perder outro teste por excesso de cuidado, o driver também aceita pinos em
   0xF (entrada de interrupção), usa o resistor interno se o I2C do sensor não subir sozinho, e aceita qualquer receptor versão 5.
+
+## O que o log 148 mostrou (2026-12-28, `camera-3.zip`)
+- As duas teles respondem: `model 30a1 rev a2 = S5K3J1`. Energia, relógio, reset e I2C estão certos.
+- As duas geram quadros, com a partida da Samsung (`start 0`): 17 ou 18 em 600 ms, quatro medidas, nenhuma leitura perdida. São 30 por segundo.
+- O CSIS abriu pelo EL3, o relógio mudou e a versão do receptor foi lida, sem queda: nada disso estava provado antes.
+- `PHY supply 50 is at c6`: o LDO13 já vem ligado, em 0,80 V (0,725 V + 6 x 12,5 mV). O driver só aceitava de 0,825 a 0,875 V, pelo nome
+  `vdd_0p85` da Samsung, e não ligou o receptor. A árvore da Samsung permite de 0,725 a 1,3 V e não fixa valor.
+- Corrigido (`claude/camera-4`): LDO13 de 0,775 a 0,875 V e LDO19 de 1,7 a 1,9 V, sem nunca escrever tensão; os dois valores vão para o log.
+- Novo: se um receptor ligar e não vir nenhum quadro, o driver repete aquela tele com o outro (CSIS3 e CSIS4), porque a ligação é dedução.
+- Temperatura: 86 °C no instante do teste, 88 °C no máximo do trecho guardado. O teste terminou e o iOS seguiu até o desligamento normal.
 
 ## O app Câmera não aparece no iOS
 O app está na raiz (a lista `S21APPS117` traz "Camera"). O iOS o esconde quando o aparelho não declara câmera: o MobileGestalt procura
@@ -158,8 +168,7 @@ Rodou em 2026-12-28: log 137, acima.
 ## Kit de teste 3
 `camera-3.zip`, entregue ao dono e não publicado: `s21cam=3` e a volta para o kit 126. Kernel do run 52221354103 (cba3826), SHA-256
 `3d4f3b875f8f0272990f4fe7f569436768eb71617c86843eb98079382f098ff8`; BOOT `39865de9d337b4a364fa761fda583c2841e9dc82d2167808633c788cd0804e9b`; zip
-`f1acbd641fec971c3ba803be74f42b015c77a596d636d64ae54cc60c1ebfa890`. Relido com o `Kit.java` do app. Ainda não rodou no aparelho.
-Este é o primeiro kit que deve chegar aos sensores e, se eles gerarem quadros, ao receptor: o risco de reinício é maior que no 2.
+`f1acbd641fec971c3ba803be74f42b015c77a596d636d64ae54cc60c1ebfa890`. Relido com o `Kit.java` do app. Rodou em 2026-12-28: log 148, acima.
 
 Montagem: `tools/camera/make_kit.py` tira a BOOT do kit 126 do pacote anterior, põe o kernel e o argumento, escreve o guia e relê tudo.
 `tools/test_camera_kit.py CAMERA-N.zip` confere o montador com um kernel inventado. O fluxo `camera-kernel` (run 52224358416) separa só o kernel em um
