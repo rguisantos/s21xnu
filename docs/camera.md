@@ -1,0 +1,65 @@
+# Câmeras do S21 Ultra: mapa do hardware e plano
+
+Estado em 2026-12-28: primeira etapa escrita (`0270`, `s21cam=1`). **Nada disto rodou no aparelho.** O que está nas tabelas foi
+lido no código, não medido.
+
+## O que há no aparelho
+
+| Câmera | Sensor | I2C (endereço) | Reset | Relógio (26 MHz) | Receptor | Ligação |
+|---|---|---|---|---|---|---|
+| Principal | S5KHM3, 108 MP | hsi2c42, gpm4 (0x10) | gpm14-0 | CIS_CLK0, gpg1-0 | CSIS2 0x17050000 | C-PHY |
+| Frontal | S5KGH1, 40 MP | hsi2c40, gpm2 (0x10) | gpp13-0 | CIS_CLK1, gpg1-1 | CSIS0 0x17030000 | C-PHY |
+| Tele 3x | S5K3J1, 10 MP | hsi2c44, gpm6 (0x2D) | gpm19-0 | CIS_CLK0, gpg1-0 | CSIS3 0x17060000 | D-PHY |
+| Tele 10x | S5K3J1, 10 MP | hsi2c45, gpm7 (0x2D) | gpm20-0 | CIS_CLK2, gpg1-2 | CSIS4 0x17070000 | D-PHY |
+| Ultra-angular | IMX563, 12 MP | hsi2c43, gpm5 (0x10) | gpm21-0 | CIS_CLK3, gpg1-3 | CSIS1 0x17040000 | C-PHY |
+
+Qual 3J1 é a de 3x e qual é a de 10x é dedução: `setfile_3j1_tele1` usa a saída TELEX3_LDO_EN, e `tele2` a TELEX10_LDO_EN.
+
+Bancos de pinos: CMGP 0x14E30000 (gpmN em N x 0x20), PERIC1 0x10730000 (gpp11 +0x40, gpg1 +0xE0), PERIC0 0x10430000.
+
+### Energia: S2MPB02 (0x59, hsi2c38, gpm0)
+- LDOn = registrador 0x1D + n. Bit 7 liga; bits 6:0 = tensão a partir de 0,6 V, em passos de 12,5 mV (LDO1 a 5) ou 25 mV (6 a 18).
+- BUCK2: 0x0D (bits 7:6 ligam) e 0x0E (0x90 = 1,3 V). Buck-boost: 0x0F e 0x10. O mesmo chip tem o flash (0x12 a 0x1D): não mexer.
+- Teleobjetivas: BUCK2; analógica por um regulador externo (3x gpp11-2, 10x gpp11-0); E/S 1,8 V LDO6 (0x30); núcleo 1,05 V LDO4 (3x) ou
+  LDO5 (10x) (0x24). A ordem da Samsung liga também foco e estabilizador (LDO13, 14, 16, 18, 7, 10, gpp11-1 e o LDO21 do S2MPS23).
+  O driver os deixa desligados: para ler a identificação não deveriam fazer falta.
+
+### Relógio do sensor (CMU_TOP 0x1A330000, + 4 x n)
+Mux 0x1018 bit 0 (0 = oscilador de 26 MHz), divisor 0x1814 bits 4:0, porta 0x201C (bit 20 manual, bit 21 aberta), Q-channel 0x3004
+(bit 0 em 0, bit 1 em 1). Ocupado = bit 16 do mux e do divisor.
+
+### Receptor (só levantado, sem código)
+- Domínio CSIS: PMU 0x15861E80 bit 0 liga, 0x15861E84 bit 0 confirma. Depois vêm uma chamada ao EL3 (`SMC_CMD_PREAPRE_PD_ONOFF`, endereço
+  0x17010204) e a volta da S2MPU pelo hipervisor. Sem isso o DMA não deve funcionar.
+- PHY: isolamento no PMU 0x710, reset em 0x17020500 (bit 3 para CSIS3), CSIS3 em 0x170A2B00, CSIS4 em 0x170A3300. Alimentação: LDO13
+  (0,85 V) e LDO19 (1,8 V) do S2MPS23. `is-hw-csi-v5_4` (PABLO 9.1.0); o S20 usa a v5_3.
+- DMA: 0x17099000, 0x1709A000, 0x1709B000 e 0x1709C000 (cada um com quatro canais e um bloco comum em +0x400), entradas 0x17020420 a 0x1702042C.
+- Modo mais simples das duas 3J1: 1824x1368 a 30 qps, RAW10, 4 vias, 1807 Mbps por via.
+
+Fonte: kernel da Samsung para o SM-G998B (GPL-2.0), espelho Exy2100-LOS/android_kernel_samsung_p3s, commit
+1c0a146d413e72d25404993f698e1b0160a31963: `p3s_eur_openx_w01_r22.dts` (revisões 0x16 a 0x20), `exynos2100.dts`, `s2mpb02-regulator.h`,
+`cmucal-sfr.c`, `pinctrl-exynos-arm64.c`, `flexpmu_cal_local_exynos2100.h`. Só fatos; o código do driver é nosso.
+
+## Por que começar pelas teleobjetivas
+O Jesvi-iOS (S20, Exynos 990) já usa o 3J1, como câmera frontal, e lá ele responde modelo 30A1, revisão A2. As duas teles usam D-PHY e o mesmo
+sensor, então uma etapa serve para as duas. A principal (108 MP) e a frontal (40 MP) usam C-PHY e sensores sem driver em nenhum projeto lido.
+
+## Etapas
+1. **Identificação (`0270`, `S21CAM1`).** Liga uma tele por vez, lê o modelo e desfaz tudo. *Escrita, falta o aparelho.*
+2. Tabelas do 3J1 e contador de quadros do próprio sensor (registrador 0x0005), ainda sem receptor.
+3. Receptor: domínio CSIS, PHY e contador de quadros do CSIS (0x500). No S20 esta foi a parte que mais demorou.
+4. DMA e uma foto crua, conferida no computador.
+5. `/dev/redwood-camera` e a parte do iOS (mediaserverd, app Câmera), com cor e exposição na CPU.
+6. Foco e estabilizador; depois ultra-angular, principal e frontal, cada uma com driver próprio.
+
+## Testar a etapa 1
+Kernel com o `0270` e o argumento `s21cam=1` (`tools/swap_kernel.py ... --args "s21cam=1"`). Sem o argumento nada é tocado. Ligue, espere um
+minuto sem usar a lanterna e colete o log. Procure `cam:`:
+
+- `tele 3x: model 30a1 rev a2 = S5K3J1`: energia, relógio, reset e I2C certos. O mesmo para `tele 10x`.
+- `no answer at 2d`: falta energia ou relógio; as linhas `S2MPB02 00:` mostram o estado do chip antes de mexer.
+- `left alone`: algo já estava em uso ou com outra tensão, e o driver não mexeu.
+- `NOT restored`: um regulador não voltou ao que era. Reinicie e mande o log.
+
+O driver só escreve nos registradores 0x0D e 0x21 a 0x23 do S2MPB02, nos quatro registradores de cada relógio e nos pinos da tabela, e devolve
+os valores que leu. `tools/test_camera.py` confere isso com um PMIC e dois sensores simulados, inclusive com falhas.

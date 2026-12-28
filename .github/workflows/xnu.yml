@@ -60,6 +60,9 @@ jobs:
       - name: Kit 126 host tests (thermal steps, Bluetooth after the patch)
         run: python3 tools/test_kit126.py
 
+      - name: Camera host tests (identity probe of the telephotos)
+        run: python3 tools/test_camera.py
+
       - name: Poster Metal registry regression
         run: python3 tools/test_poster_0215.py
 
@@ -159,6 +162,12 @@ jobs:
           grep -q 'bt_wait_patched' dxb/xnu/bsd/dev/s21_bt.c
           LC_ALL=C grep -aqF 'S21HOT126' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
           LC_ALL=C grep -aqF 'S21BT126' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
+
+      - name: Verify the camera patches (0270-0271) applied
+        run: |
+          if [ ! -f xnu/patches/0270-s21-camera.sh ]; then exit 0; fi
+          grep -q '"cam:", 4' dxb/xnu/bsd/dev/sweet_mali.c
+          LC_ALL=C grep -aqF 'S21CAM1' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
 
       - name: Verify Kit 77 extended GPU pool
         if: github.ref_name == 'codex/ci-kit77' || github.ref_name == 'codex/ci-kit84' || github.ref_name == 'codex/ci-kit85'

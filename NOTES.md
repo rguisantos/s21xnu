@@ -1,5 +1,17 @@
 # iOS 16 on sweet (Redmi Note 10 Pro, SM7150) & Galaxy S21 Ultra (p3s, Exynos 2100) - working notes
 
+
+## Cameras (2026-12-28, branch claude/camera on top of claude/kit126 6ed9b4e, NOT run on the phone)
+- `0270` (`bsd/dev/sweet_camera.c`, `S21CAM1`), off by default, `s21cam=1` turns it on: 20 s after boot (`s21camwait=`) it dumps the camera PMIC
+  (S2MPB02, 0x59 on gpm0), powers the two S5K3J1 telephotos one at a time, reads model and revision (0x30A1 / A2 expected, from the S20 port) and puts
+  every rail, clock and pin back. No table, no stream, no receiver. It starts from a STARTUP hook, so it needs no line in another driver.
+  `0271` keeps the `cam:` lines in the log. Patch numbers 0270-0289 are this branch's.
+- Hardware map, sources, next steps and how to read the log: `docs/camera.md` (Portuguese). Host test: `tools/test_camera.py`.
+- Guesses until a log says otherwise: SCL is pin 0 of each bus (as on the haptics bus), the autofocus and stabiliser rails are not needed to answer,
+  and which 3J1 is the 3x one.
+- Next: the owner's boot with `s21cam=1`, then the sensor's tables and its own frame counter, then the CSIS receiver.
+- CI: see below.
+
 ## Kit 125 (2026-12-26, branch claude/kit125 on top of claude/kit124 95c53b4, NOT run on the phone)
 Two kernel pieces whose facts come from the Linux ports of the same SM-G998B. Only facts were taken from the GPL trees (registers, order,
 values); the code is ours. Patches 0248 and 0249 are left free for kit 124.

@@ -1,0 +1,8 @@
+diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
+index 0e86d8d..873ab1d 100644
+--- a/bsd/dev/sweet_mali.c
++++ b/bsd/dev/sweet_mali.c
+@@ -143,2 +143,3 @@ mali_log(const char *fmt, ...)
+ 	if (!strncmp(line, "S21POSTER:", 10) ||
++	    !strncmp(line, "cam:", 4) ||
+ 	    !strncmp(line, "bt:", 3) ||
