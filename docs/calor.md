@@ -118,3 +118,5 @@ primeiros 20 a 30 s, e as fases só começam aos 150 s: a medição se perderia.
 O `0280` já traz isso, e o `tools/pack_calor.py` faz a mesma troca, de igual tamanho, no kernel da run 52456454017, sem mudar código.
 
 Pacote `calor-1.zip`: SHA-256 `fc271dae34e84f03aa7f2ed0be70c03cb264f649a0a82026115e0cfffbbdb7cf`, com o kernel `e4788e35b3db15c5088c7a97cccb1aa397372d05ca0940dd6d5b511a00b4c938`.
+
+Kernel do kit 2 compilado em 29/12/2026 na run 52534031215 (4e4cdbb): SHA-256 `05373b9739677da941e508aff257814af83fc69767ecaa10725cc1cc5cf4ff0f`.

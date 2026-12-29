@@ -4,7 +4,7 @@
 Full write-up, in Portuguese: `docs/calor.md`. Owner: the phone gets very hot every time iOS runs.
 - **Log 154, kit 1 (observed).** before 5674 mW, fixed 5495, fixed again 5590: 0.1-0.2 W saved, no cooler (87-92 C). 533 MHz at step 5 still 5.4-5.8 W.
   Every one of the 27 power domains read is on (camera, NPU, vision, codec). Panel about 0.5 W (inferred, the phase was touched).
-- **Kit 2.** `s21pd=` powers unused blocks off (`bsd/dev/s21_cool_pd.c`, 1 NPU and vision, 2 camera, 4 codec and m2m), Samsung's order. An off block must never be
+- **Kit 2** (built: run 52534031215 on 4e4cdbb, kernel `05373b9739677da9…`). `s21pd=` powers unused blocks off (`bsd/dev/s21_cool_pd.c`, 1 NPU and vision, 2 camera, 4 codec and m2m), Samsung's order. An off block must never be
   touched again before a reset: camera and codec kits must leave their bit out. Phases: idle, idle, npu, camera, codec, dark, bright, memory.
 - **Observed, logs 131-152.** 372-399 % CPU takes 5.3-7.4 W out of the battery, 133-136 % still 5.2-5.6 W: about 4.5-5 W do not depend on the CPU's load.
   A55s idle while the big cores are full for the first 60-90 s. coreduetd spins (80 % of a core) from log 142 on, not before; cause unknown.
