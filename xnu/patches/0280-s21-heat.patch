@@ -19,15 +19,19 @@ S21 Ultra (p3s): heat (S21COOL1). What logs 133-152 showed, and what this does a
    Its system calls are counted too (number, error, command; unix_syscall()), and each phase says how many pictures went to the panel.
 7) s21c2=<mask of cores> (off by default): an idle core loses its power (PSCI CPU_SUSPEND, osfmk/arm64/s21_c2.c), as in Samsung's
    kernel; until now it only stopped its clock. The SoC's always-on timer wakes it. CPU 0 never goes.
-8) s21coolab=1: from 100 s on, unplugged and untouched, phases of 30 s with the mean battery power of each: as kit 3, the
-   ceiling, and with s21c2 the X1, the A78s and the A55s at rest. Off by default.
+8) s21panel=1 (off by default): S-Boot leaves the display controller's hardware trigger open, so the whole screen was read from the
+   memory and sent to the panel 120 times a second with nothing new on it. It now opens for a picture, closes 25 ms after the copy
+   and opens once a second anyway, as the panel keeps the last frame itself (SweetMali.cpp).
+9) s21int=<kHz> (0 = leave it alone): the interconnect takes this clock while the memory is at its least, the boot's otherwise.
+10) s21coolab=1: from 100 s on, unplugged and untouched, phases of 30 s with the mean battery power of each: as kit 4, the panel,
+   the bus, the memory at 421 MHz (that phase only), and with s21c2 the X1, the A78s and the A55s at rest. Off by default. The real
+   clocks of the bus and the display and the automatic gating of eleven clock units are read once and said.
 
 s21cool=0 turns 1 and 2 off, s21coolmon=0 turns the lines of 4 off. The thermal steps, the 90 and 95 C holds and the 105 C reset are
 unchanged. No voltage is touched and no clock is raised. Clocks, registers and their order are facts of Samsung's exynos2100
 device tree and kernel; no code was taken.
 
-Run on the phone: 1 to 5 (logs 154 to 156: idle 5.5 W down to 3.7 W, 90 C down to 69 C; in use 4.6 W, 80 to 84 C). In log 156 the
-memory never went under 1352 MHz, because one busy A55 asked for that; now only the big cores do. 6 and 7 are not run.
+Run on the phone: 1 to 6 (logs 154 to 157: idle 5.5 W down to 3.3 W, 90 C down to 62 C; in use 4.6 to 4.7 W, 80 to 86 C). 7 to 9 are not run.
 
 diff --git a/bsd/conf/files b/bsd/conf/files
 index 9628704..e515782 100644
@@ -130,10 +134,10 @@ index 55e0ec8..ab4ea67 100644
  iovar(bool set, const char *name, void *data, uint32_t len)
 diff --git a/bsd/dev/s21_cool_mon.c b/bsd/dev/s21_cool_mon.c
 new file mode 100644
-index 0000000..ee02c5f
+index 0000000..f15d26f
 --- /dev/null
 +++ b/bsd/dev/s21_cool_mon.c
-@@ -0,0 +1,771 @@
+@@ -0,0 +1,880 @@
 +/*
 + * 0280 (S21COOL1), the measuring half: a kernel thread that says every 10 s where the heat comes from, and that tells
 + * osfmk/kern/s21_cool.c which processes are background daemons. Boot-args:
@@ -144,6 +148,8 @@ index 0000000..ee02c5f
 + *   s21wifips=1    the Wi-Fi chip sleeps between beacons once a network is joined
 + *   s21pd=N        power unused blocks off: 1 NPU and vision, 2 camera, 4 codec (s21_cool_pd.c); 0 (default) = none
 + *   s21cap=N       coreduetd gets N % of one core at most (it computes without end since log 142)
++ *   s21panel=1     the display controller sends the panel a picture when there is one, not 120 a second (SweetMali.cpp)
++ *   s21int=kHz     the interconnect takes this clock while the memory is at its least (sweet_mali.c); 0 (default) = leave it
 + *   s21c2=MASK     these cores lose their power when idle (osfmk/arm64/s21_c2.c); bit 0 never does. Off by default
 + * The lines begin with "crash:cool" and "fb   cool:" on purpose: sweet_mali.c keeps lines for the end of the run by their
 + * first word, the room of "dvfs" is full of Wi-Fi lines 20 s after the start (logs 143, 147), and the other two have some.
@@ -213,6 +219,9 @@ index 0000000..ee02c5f
 +extern int s21_c2_lost(void);
 +extern void sweet_mali_keep_dump(void);
 +extern uint32_t s21_cool_frames(void);
++extern void s21_cool_least(uint32_t mif, uint32_t bus);
++extern void s21_panel_rest(int on);
++extern uint32_t s21_panel_sent(void);
 +extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
 +int s21_cool_mon_start(void);
 +void s21_cool_sc(unsigned code, int error, const uint64_t *arg);
@@ -648,6 +657,80 @@ index 0000000..ee02c5f
 +	}
 +}
 +
++/*
++ * What the bus and the display really run at, from the clock unit's own registers (CMU_TOP, read only), as the power
++ * controller only repeats what it was asked. A PLL's rate is 26 MHz * M / (P << S); each clock picks one of its sources and
++ * divides it. Offsets, fields and sources are facts of Samsung's cmucal-sfr.c and cmucal-node.c for the Exynos 2100.
++ */
++enum { P0, P1, P2, P3, P4, H0, H1, H2, H4 };        /* shared PLLs, and those cut in half */
++static const struct { const char *name; uint16_t mux, div; uint8_t from[8]; } cl_ck[] = {
++	{ "bus0", 0x107c, 0x1810, { P2, P4, H0, H1 } }, { "bus1", 0x1010, 0x180c, { P4, H0, H1, H2 } },
++	{ "hsi1", 0x1088, 0x1880, { H0, H1, H2, H4 } }, { "dpub", 0x10b4, 0x1938, { P3, P4, H0, H1 } },
++	{ "dpub2", 0x10ec, 0x193c, { P4, H0, H1, H2 } }, { "dpuf", 0x1060, 0x18e8, { P3, P4, H0, H1 } },
++};
++
++static vm_offset_t cl_top;
++
++static void
++cl_buses(void)
++{
++	uint32_t pll[5], core;
++	char ln[190];
++	int m;
++
++	if (cl_top == 0 && (cl_top = ml_io_map(0x1a330000U, 0x4000)) == 0) {
++		return;
++	}
++	for (unsigned i = 0; i < 5; i++) {
++		uint32_t v = *(volatile uint32_t *)(cl_top + 0x18cU + 0x40U * i), p = v >> 8 & 0x3f;
++
++		pll[i] = (v >> 31) != 0 && p != 0 ? 26 * (v >> 16 & 0x3ff) / (p << (v & 7)) : 0;
++	}
++	m = snprintf(ln, sizeof(ln), "crash:cool buses MHz:");
++	for (unsigned i = 0; i < sizeof(cl_ck) / sizeof(cl_ck[0]) && m < (int)sizeof(ln) - 16; i++) {
++		uint8_t from = cl_ck[i].from[*(volatile uint32_t *)(cl_top + cl_ck[i].mux) & 3];
++		uint32_t mhz = from < H0 ? pll[from] : pll[from == H4 ? 4 : from - H0] / 2;
++
++		m += snprintf(ln + m, sizeof(ln) - (size_t)m, " %s %u", cl_ck[i].name, mhz / ((*(volatile uint32_t *)(cl_top + cl_ck[i].div) & 15) + 1));
++	}
++	core = *(volatile uint32_t *)(cl_top + 0x1034);
++	if (m < (int)sizeof(ln) - 60) {
++		snprintf(ln + m, sizeof(ln) - (size_t)m, " core %x/%x | dpu from %x | plls %u %u %u %u %u", core & 7, *(volatile uint32_t *)(cl_top + 0x1830) & 15,
++		    *(volatile uint32_t *)(cl_top + 0x100c) & 1, pll[0], pll[1], pll[2], pll[3], pll[4]);
++	}
++	sweet_mali_log_str(ln);
++}
++
++/*
++ * Does the hardware stop the clocks of what is idle? Bit 28 (automatic clock gating) and bit 29 (power management) of each
++ * clock unit's CONTROLLER_OPTION, read once. Only units that are never without power are read.
++ */
++static const struct { const char *name; uint32_t pa; } cl_cmu[] = {
++	{ "top", 0x1a330000U }, { "core", 0x1a030000U }, { "bus0", 0x1a300000U }, { "bus1", 0x1a400000U }, { "bus2", 0x1a600000U },
++	{ "peric0", 0x10400000U }, { "peric1", 0x10700000U }, { "peric2", 0x11d00000U }, { "hsi1", 0x11000000U }, { "dpub", 0x19e00000U },
++	{ "dpuf0", 0x19c00000U },
++};
++
++static void
++cl_gating(void)
++{
++	char ln[190];
++	int m;
++
++	sweet_mali_log_str("crash:cool gating: reading 11 clock units");       /* the last line if one of them hangs */
++	m = snprintf(ln, sizeof(ln), "crash:cool gating (auto, power):");
++	for (unsigned i = 0; i < sizeof(cl_cmu) / sizeof(cl_cmu[0]) && m < (int)sizeof(ln) - 14; i++) {
++		vm_offset_t va = ml_io_map(cl_cmu[i].pa, 0x4000);
++
++		if (va != 0) {
++			uint32_t v = *(volatile uint32_t *)(va + 0x800);
++
++			m += snprintf(ln + m, sizeof(ln) - (size_t)m, " %s %u%u", cl_cmu[i].name, v >> 28 & 1, v >> 29 & 1);
++		}
++	}
++	sweet_mali_log_str(ln);
++}
++
 +/* with cores that lose their power: one that does not come back ends the run in the recovery, with the log */
 +static uint32_t cl_deep;
 +
@@ -678,11 +761,12 @@ index 0000000..ee02c5f
 +{
 +	int64_t mw = 0, core = 0;
 +	int n = 0, low = 0, high = 0, touched = 0, plugged = 0, most = -100;
-+	uint32_t frames;
++	uint32_t frames, sent;
 +	char ln[190];
 +
 +	cm_wait(8000);
 +	frames = s21_cool_frames();
++	sent = s21_panel_sent();
 +	for (int i = 0; i < 22; i++) {
 +		struct sweet_batt_info b;
 +		int mv = 0, ma = 0, c[4] = { 0 }, away = s21_cool_untouched();
@@ -705,18 +789,28 @@ index 0000000..ee02c5f
 +		cl_watch(1);
 +		cm_wait(1000);
 +	}
-+	snprintf(ln, sizeof(ln), "crash:cool phase %s: %lld mW (%d..%d, %d readings) big %lld C, most %d, %u pictures%s%s", what,
-+	    n ? (long long)(mw / n) : 0LL, low, high, n, (long long)(core / 22), most, s21_cool_frames() - frames, touched ? " TOUCHED" : "", plugged ? " PLUGGED" : "");
++	snprintf(ln, sizeof(ln), "crash:cool phase %s: %lld mW (%d..%d, %d readings) big %lld C, most %d, %u pictures, %u sent%s%s", what,
++	    n ? (long long)(mw / n) : 0LL, low, high, n, (long long)(core / 22), most, s21_cool_frames() - frames, s21_panel_sent() - sent, touched ? " TOUCHED" : "", plugged ? " PLUGGED" : "");
 +	sweet_mali_log_str(ln);
 +}
 +
 +/*
 + * s21pd=<bits>: the blocks that nothing here uses go off (s21_cool_pd.c), 20 s after the start. Log 155: 19 off, none refused.
 + * s21wifips=1: the Wi-Fi chip sleeps between beacons once joined.
-+ * s21coolab=1: from 100 s on, untouched and unplugged, phases of 30 s that each add one thing and leave it on: kit 3 as it was
-+ * (3.7 W in log 156), coreduetd with a ceiling, and with s21c2 the cores that lose their power: the X1, the A78s, the A55s.
++ * s21coolab=1: from 100 s on, untouched and unplugged, phases of 30 s that each add one thing and leave it on: kit 4 as it was
++ * (3.0 W in log 157), the panel sent only what changes, the interconnect at s21int, the memory at 421 MHz (Android's least;
++ * only in its phase), and with s21c2 the cores that lose their power: the X1, the A78s, the A55s.
 + */
-+static uint32_t cl_wifi, cl_wifi_go;
++static uint32_t cl_wifi, cl_wifi_go, cl_panel, cl_int, cl_mif;
++
++/* all that the phases tried and that stays */
++static void
++cl_all_on(void)
++{
++	cl_cap_go = 1;
++	s21_panel_rest(cl_panel != 0);
++	s21_cool_least(cl_mif, cl_int);
++}
 +
 +/* the clocks that the cores really have, counted on each; the memory's and the GPU's from the power controller */
 +static void
@@ -787,6 +881,8 @@ index 0000000..ee02c5f
 +		}
 +	}
 +	cl_domains();
++	cl_gating();
++	cl_buses();
 +	if (!lab) {
 +		return;
 +	}
@@ -802,20 +898,31 @@ index 0000000..ee02c5f
 +		}
 +		if (up >= 240ULL * NSEC_PER_SEC) {
 +			sweet_mali_log_str("crash:cool no phases: touched or plugged");
-+			cl_cap_go = 1;
++			cl_all_on();
 +			return;
 +		}
 +		cm_wait(2000);
 +	}
-+	sweet_mali_log_str("crash:cool phases start, 30 s each: kit 3, ceiling, deep rest");
-+	cl_phase("as kit 3");
++	sweet_mali_log_str("crash:cool phases start, 30 s each: kit 4, panel, bus, memory, deep rest");
++	cl_phase("as kit 4");
 +	cl_real();
-+	if (cl_cap != 0) {
-+		cl_cap_go = 1;                  /* cm_thread puts it on within 2 to 10 s */
-+		cm_wait(10000);
-+		cl_phase("coreduetd capped");
++	cl_buses();
++	if (cl_panel != 0) {
++		s21_panel_rest(1);
++		cl_phase("panel rests");
++	}
++	if (cl_int != 0) {
++		s21_cool_least(cl_mif, cl_int);
++		cl_phase("slow bus");
++		cl_real();
++		cl_buses();
++	}
++	if (cl_panel != 0 && cl_mif > 421000) {
++		s21_cool_least(421000, cl_int);
++		cl_phase("memory 421");
 +		cl_real();
 +	}
++	cl_all_on();
 +	if (deep != 0) {
 +		cl_rest_deep(deep);
 +	}
@@ -836,14 +943,20 @@ index 0000000..ee02c5f
 +	PE_parse_boot_argn("s21pd", &pd, sizeof(pd));
 +	PE_parse_boot_argn("s21wifips", &cl_wifi, sizeof(cl_wifi));
 +	PE_parse_boot_argn("s21cap", &cl_cap, sizeof(cl_cap));
++	PE_parse_boot_argn("s21panel", &cl_panel, sizeof(cl_panel));
++	PE_parse_boot_argn("s21int", &cl_int, sizeof(cl_int));
++	PE_parse_boot_argn("s21mif", &cl_mif, sizeof(cl_mif));
 +	cl_wifi_go = 1;
-+	cl_cap_go = lab != 1;
++	cl_cap_go = 1;                          /* measured in log 157: from the start now */
 +	bits = on == 0 ? 0 : on == 1 ? 3 : on & 3;
 +	/* not before the UI is on its way and every CPU is up; until then all is as before */
 +	cm_wait(12000);
 +	s21_cool_set_bits(bits);
 +	if (mon) {
 +		cl_domains();
++	}
++	if (lab != 1) {
++		cl_all_on();
 +	}
 +	if ((lab == 1 || pd != 0) && kernel_thread_start(cl_thread, (void *)(uintptr_t)(lab == 1), &th) == KERN_SUCCESS) {
 +		thread_deallocate(th);
@@ -1123,7 +1236,7 @@ index 0000000..4b4a417
 +}
 +#endif /* ARM64_BOARD_CONFIG_SWEET */
 diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
-index 4b1cf8f..a1e476d 100644
+index 4b1cf8f..3a214ad 100644
 --- a/bsd/dev/sweet_mali.c
 +++ b/bsd/dev/sweet_mali.c
 @@ -1074,6 +1074,29 @@ sweet_hard_reset_at(uint32_t secs)
@@ -1177,7 +1290,7 @@ index 4b1cf8f..a1e476d 100644
  	{ "g3d", 5, 0, 0, { 130000, 312000, 494000, 676000, 858000 }, 50, 75, 2, 1, -1, 0, 0, 0 },
  };
  #define G2_N (sizeof(g2) / sizeof(g2[0]))
-@@ -1121,6 +1144,186 @@ static uint32_t g2_ticks[8][2];
+@@ -1121,6 +1144,206 @@ static uint32_t g2_ticks[8][2];
   * reopen hitch (run212 gap samples) is SpringBoard's main thread computing ~130 ms after the finger lifts. */
  static int g2_turbo;
  static unsigned g2_cool_said;
@@ -1198,6 +1311,15 @@ index 4b1cf8f..a1e476d 100644
 +static volatile uint32_t g2_mif_low, g2_dsu_on;     /* what s21_cool_phase() may change */
 +static uint32_t g2_mif, g2_dsu;                     /* kHz asked last; 0 = never. With no answer: the lower of the two */
 +static uint32_t g2_mif_boot;                        /* what the memory stands at when s21mif leaves it alone */
++/*
++ * The interconnect (ACPM domain 1, INT) stood at the bootloader's level for good. Samsung asks for 200 MHz while the screen is
++ * on, 400 at 1440 x 3200 and 120 Hz (dpu30/bts.c), and its bandwidth rule wants 108 for one 32-bit layer. s21int=<kHz> (0 =
++ * leave it alone): this clock while the memory is at its least, the bootloader's when anything asks for more.
++ */
++#define G2_INT 6                                    /* index in D[] */
++static volatile uint32_t g2_int_low;
++static uint32_t g2_int, g2_int_boot;
++static uint64_t g2_int_ok;
 +static uint32_t g2_unsure;                          /* bit per domain: no answer came, ask again */
 +static uint32_t g2_silent;                          /* times in a row; after 50 it is taken as done, as it was before */
 +static uint64_t g2_dsu_ok, g2_mif_ok;               /* not down before this: 500 ms after the last need */
@@ -1307,7 +1429,7 @@ index 4b1cf8f..a1e476d 100644
 +{
 +	int64_t r = acd_xfer(D[di].id, khz, 0, 20);
 +
-+	if (g2_heard(r, di ? "cache" : "memory", khz)) {
++	if (g2_heard(r, di == G2_INT ? "bus" : di ? "cache" : "memory", khz)) {
 +		*is = khz;
 +		return 0;
 +	}
@@ -1322,6 +1444,7 @@ index 4b1cf8f..a1e476d 100644
 +	uint32_t v = g2_need(g2_dsu_big, big);
 +	uint64_t ms500 = 0;
 +	int waits = 0, bad = 0;
++	uint32_t bus;
 +
 +	nanoseconds_to_absolutetime(500ULL * NSEC_PER_MSEC, &ms500);
 +	dsu = !g2_dsu_on ? G2_DSU_TOP : v > dsu ? v : dsu;
@@ -1329,12 +1452,19 @@ index 4b1cf8f..a1e476d 100644
 +	mif = v > mif ? v : mif;
 +	v = touch ? 2028000 : busy ? 1352000 : 0;
 +	mif = v > mif ? v : mif;
++	bus = g2_int_low && mif <= g2_mif_low ? g2_int_low : g2_int_boot;
 +	mif = !g2_mif_low ? g2_mif_boot : mif > g2_mif_low ? mif : g2_mif_low;
 +	if (dsu >= g2_dsu) {
 +		g2_dsu_ok = now + ms500;
 +	}
 +	if (mif >= g2_mif) {
 +		g2_mif_ok = now + ms500;
++	}
++	if (bus >= g2_int) {
++		g2_int_ok = now + ms500;
++	}
++	if (bus > g2_int) {
++		bad |= g2_ask(G2_INT, bus, &g2_int);
 +	}
 +	if (mif > g2_mif) {
 +		bad |= g2_ask(0, mif, &g2_mif);
@@ -1345,7 +1475,10 @@ index 4b1cf8f..a1e476d 100644
 +	if (!up && mif < g2_mif && now >= g2_mif_ok) {
 +		bad |= g2_ask(0, mif, &g2_mif);
 +	}
-+	waits = dsu < g2_dsu || mif < g2_mif;
++	if (!up && bus < g2_int && now >= g2_int_ok) {
++		bad |= g2_ask(G2_INT, bus, &g2_int);
++	}
++	waits = dsu < g2_dsu || mif < g2_mif || bus < g2_int;
 +	return up && bad ? -1 : waits || bad;
 +}
 +
@@ -1353,18 +1486,18 @@ index 4b1cf8f..a1e476d 100644
 +static void
 +g2_real(void)
 +{
-+	long long r[6];
++	long long r[7];
 +
-+	for (unsigned i = 0; i < 6; i++) {
++	for (unsigned i = 0; i < 7; i++) {
 +		r[i] = (long long)acd_xfer(D[i].id, 0, 1, 20) / 1000;
 +	}
-+	mali_log("crash:cool real MHz: mif %lld cache %lld cl0 %lld cl1 %lld cl2 %lld gpu %lld | asked %u %u %u %u %u %u", r[0], r[1],
-+	    r[2], r[3], r[4], r[5], g2_mif / 1000, g2_dsu / 1000, g2[0].khz / 1000, g2[1].khz / 1000, g2[2].khz / 1000, g2[3].khz / 1000);
++	mali_log("crash:cool real MHz: mif %lld cache %lld cl0 %lld cl1 %lld cl2 %lld gpu %lld bus %lld | asked %u %u %u %u %u %u bus %u", r[0], r[1],
++	    r[2], r[3], r[4], r[5], r[6], g2_mif / 1000, g2_dsu / 1000, g2[0].khz / 1000, g2[1].khz / 1000, g2[2].khz / 1000, g2[3].khz / 1000, g2_int / 1000);
 +}
  static uint64_t g2_busy_last, g2_tick_last, g2_touch_abs, g2_changes;
  
  void sweet_gov_touch(void);
-@@ -1190,6 +1393,11 @@ gov2_run(void)
+@@ -1190,6 +1413,11 @@ gov2_run(void)
  	int touching_head = g2_touch_abs && now - g2_touch_abs < head;
  	int touching_tail = g2_touch_abs && now - g2_touch_abs < tail;
  	int maxbusy = 0, busy[G2_N], changed = 0;
@@ -1376,7 +1509,7 @@ index 4b1cf8f..a1e476d 100644
  	for (unsigned i = 0; i < G2_N; i++) {
  		busy[i] = g2_busy(&g2[i], tick);
  		if (busy[i] > maxbusy && g2[i].ncpu) {
-@@ -1204,7 +1412,8 @@ gov2_run(void)
+@@ -1204,7 +1432,8 @@ gov2_run(void)
  		int nload = turbo_rung >= 0 ? n - 1 : n;   /* rungs the load path may use */
  		int cur = d->cur < 0 ? nload - 1 : d->cur;
  		if (sweet_thermal_cap || idle) {
@@ -1386,16 +1519,14 @@ index 4b1cf8f..a1e476d 100644
  		} else if (busy[i] >= (int)d->jump) {
  			want = touching_head && turbo_rung >= 0 ? turbo_rung : nload - 1;
  		} else {
-@@ -1235,15 +1444,48 @@ gov2_run(void)
+@@ -1235,15 +1464,50 @@ gov2_run(void)
  			if (want > top) {
  				want = top;
  			}
 +			while (quiet && g2_quiet_khz[i] && want > 0 && d->rung[want] > g2_quiet_khz[i]) {
 +				want--;
 +			}
- 		}
--		uint32_t khz = sweet_tstep_cpu >= 5 && d->cool ? d->cool : d->rung[want];
--		if (want != d->cur || khz != d->khz) {
++		}
 +		to[i] = sweet_tstep_cpu >= 5 && d->cool ? d->cool : d->rung[want];
 +		rungs[i] = want;
 +		after[i] = to[i] > d->khz ? to[i] : d->khz;
@@ -1409,6 +1540,8 @@ index 4b1cf8f..a1e476d 100644
 +		if (g2_dsu == 0) {
 +			g2_dsu = dvfs_hi[1] ? dvfs_hi[1] : G2_DSU_TOP;
 +			g2_mif = g2_mif_boot = dvfs_hi[0] ? dvfs_hi[0] : G2_MIF_TOP;
++			int64_t is = acd_xfer(D[G2_INT].id, 0, 1, 20);
++			g2_int = g2_int_boot = dvfs_hi[G2_INT] ? dvfs_hi[G2_INT] : is >= 200000 && is <= 800000 ? (uint32_t)is : 400000;
 +		}
 +		hold = g2_follow(1, after, finger, bigbusy >= 85, now) < 0;
 +	}
@@ -1419,7 +1552,9 @@ index 4b1cf8f..a1e476d 100644
 +		if (hold && khz > d->khz) {
 +			waits = 1;
 +			continue;               /* the cache or the memory did not answer: up at the next tick */
-+		}
+ 		}
+-		uint32_t khz = sweet_tstep_cpu >= 5 && d->cool ? d->cool : d->rung[want];
+-		if (want != d->cur || khz != d->khz) {
 +		if (want != d->cur || khz != d->khz || (g2_unsure & (1U << i)) != 0) {
  			if (want > cur || d->cur < 0) {
  				d->down_ok = now + ms300;
@@ -1438,7 +1573,7 @@ index 4b1cf8f..a1e476d 100644
  			if (d->cool && khz == d->cool && g2_cool_said++ < 6) {
  				mali_log("dvfs: S21HOT126 %s asked %u MHz, now %lld MHz", d->name, khz / 1000,
  				    (long long)acd_xfer(D[d->di].id, 0, 1, 20) / 1000);
-@@ -1253,6 +1495,13 @@ gov2_run(void)
+@@ -1253,6 +1517,13 @@ gov2_run(void)
  			changed = 1;
  		}
  	}
@@ -1452,7 +1587,7 @@ index 4b1cf8f..a1e476d 100644
  	if (changed && (++g2_changes <= 40 || (g2_changes % 500) == 0)) {
  		char steps[24] = "";
  		if (sweet_tstep_cpu || sweet_tstep_gpu) {
-@@ -1262,13 +1511,41 @@ gov2_run(void)
+@@ -1262,13 +1533,53 @@ gov2_run(void)
  		    g2[1].khz / 1000, g2[2].khz / 1000, g2[3].khz / 1000, busy[0], busy[1], busy[2], busy[3],
  		    touching_head ? " touch" : "", idle ? " idle" : "", sweet_thermal_cap ? " CAP" : "", steps, g2_changes);
  	}
@@ -1476,6 +1611,18 @@ index 4b1cf8f..a1e476d 100644
 +	return (int)(ns / NSEC_PER_SEC);
 +}
 +
++/* the least clocks of the memory and of the interconnect, for the heat phases; 0 = as the bootloader left it */
++void s21_cool_least(uint32_t mif, uint32_t bus);
++void
++s21_cool_least(uint32_t mif, uint32_t bus)
++{
++	g2_mif_low = mif >= 421000 && mif <= G2_MIF_TOP ? mif : 0;
++	g2_int_low = bus >= 200000 && bus <= 800000 ? bus : 0;
++	if (gov_on == 2 && gov_tc) {
++		thread_call_enter_delayed(gov_tc, mach_absolute_time());
++	}
++}
++
 +/* the heat phases (s21_cool_mon.c): does the cache follow, how low may the memory go; dsu < 0: only say the real clocks */
 +void
 +s21_cool_phase(int dsu, uint32_t mif)
@@ -1495,7 +1642,7 @@ index 4b1cf8f..a1e476d 100644
  static void
  gov_run(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
  {
-@@ -1364,6 +1641,9 @@ gov_start(void)
+@@ -1364,6 +1675,9 @@ gov_start(void)
  			g2[1].rung[4] = 2808000;
  			g2[2].rung[4] = 2912000;
  		}
@@ -1505,7 +1652,7 @@ index 4b1cf8f..a1e476d 100644
  	}
  	PE_parse_boot_argn("sweetgov_gpu_ms", &gov_gpu_ms, sizeof(gov_gpu_ms));
  	PE_parse_boot_argn("sweetgov_cpu_ms", &gov_cpu_ms, sizeof(gov_cpu_ms));
-@@ -1471,9 +1751,11 @@ sweet_mali_boot(void)
+@@ -1471,9 +1785,11 @@ sweet_mali_boot(void)
  	{
  		extern int sweet_tmu_start(void);   /* 0140 */
  		extern int sweet_cputop_start(void);   /* 0141 */
@@ -1585,15 +1732,18 @@ index cbbcc0f..9b7b1c7 100644
  					gstep = gs;
  				}
 diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
-index d5f864e..6bfd084 100644
+index d5f864e..7d7ed25 100644
 --- a/iokit/Kernel/arm/SweetFramebuffer.cpp
 +++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
-@@ -46,6 +46,13 @@ static int sweet_fb_gpu = -1;           /* boot-arg sweetgpucomp=1 */
+@@ -46,6 +46,16 @@ static int sweet_fb_gpu = -1;           /* boot-arg sweetgpucomp=1 */
  extern "C" void sweet_mali_log_str(const char *s);   /* bsd/dev/sweet_mali.c: line into the pmsg log */
  extern "C" void sweet_aks_display_off(void);         /* 0223: passcode lock at display off (SweetKeyStore.cpp) */
  static uint64_t sweet_fb_presents;
 +/* 0280: pictures sent to the panel so far: an idle screen should send next to none */
 +extern "C" uint32_t s21_cool_frames(void);
++extern "C" void s21_panel_wake(void);      /* 0280 (SweetMali.cpp): the panel is sent a picture only when there is one */
++extern "C" void s21_panel_shown(void);
++extern "C" void s21_panel_tick(uint64_t now);
 +extern "C" uint32_t
 +s21_cool_frames(void)
 +{
@@ -1602,7 +1752,7 @@ index d5f864e..6bfd084 100644
  /*
   * 0186: tracker GPU issue 17, a black band over the status-bar clock that shows in apps after quick opens and
   * closes. After each present the panel buffer is sampled where the iOS status bar is (logical rows 50/66/82, the
-@@ -363,6 +370,7 @@ extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+@@ -363,6 +373,7 @@ extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
  static int sweet_bl_on = -1;
  static volatile uint32_t *sweet_dsim;
  static uint32_t sweet_bl_said, sweet_bl_sent, sweet_bl_fail, sweet_bl_dbv_last = ~0u;
@@ -1610,7 +1760,7 @@ index d5f864e..6bfd084 100644
  
  static void
  sweet_bl_say(const char *what, const char *key, uint64_t value)
-@@ -715,9 +723,11 @@ AppleCLCD::blFired(OSObject *owner, IOTimerEventSource *sender)
+@@ -715,9 +726,11 @@ AppleCLCD::blFired(OSObject *owner, IOTimerEventSource *sender)
  		return;
  	}
  	fb->fBLTarget = 0;
@@ -1622,7 +1772,7 @@ index d5f864e..6bfd084 100644
  	if (dbv == sweet_bl_dbv_last) {
  		return;
  	}
-@@ -737,6 +747,25 @@ AppleCLCD::blFired(OSObject *owner, IOTimerEventSource *sender)
+@@ -737,6 +750,25 @@ AppleCLCD::blFired(OSObject *owner, IOTimerEventSource *sender)
  }
  static AppleCLCD *sweet_fb_main;   /* patch 0137: the kick target */
  
@@ -1648,6 +1798,142 @@ index d5f864e..6bfd084 100644
  extern "C" void
  sweet_fb_gpu_kick(void)
  {
+@@ -924,6 +956,7 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
+ 	};
+ 	sweet_fb_n_vsync++;
+ 	sweet_fb_last_vsync_abs = now;
++	s21_panel_tick(now);
+ 
+ 	IOLockLock(fb->fLock);
+ 	for (unsigned int i = 0; i < fb->fClients->getCount(); i++) {
+@@ -940,6 +973,7 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
+ 		IOLockUnlock(fb->fLock);
+ 		if (step == 0) {
+ 			bool done = false;
++			s21_panel_wake();
+ 			if (sweet_fb_gpu == 1) {
+ 				if (sweet_fb_zero == NULL) {
+ 					sweet_fb_zero = IOBufferMemoryDescriptor::inTaskWithOptions(kernel_task, kIODirectionInOut, 16384, 4096);
+@@ -956,6 +990,7 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
+ 					bzero((void *)(fb->fPixels + (uint64_t)y * fb->fRowBytes), (size_t)fb->fWidth * 4);
+ 				}
+ 			}
++			s21_panel_shown();
+ 		}
+ 		fb->rearm(sender, now);
+ 		return;
+@@ -965,7 +1000,9 @@ AppleCLCD::vsyncFired(OSObject *owner, IOTimerEventSource *sender)
+ 	/* arm the next tick before the copy: the copy's time no longer stretches the period */
+ 	fb->rearm(sender, now);
+ 	if (rec != NULL) {
++		s21_panel_wake();        /* 0280 */
+ 		fb->present(rec);
++		s21_panel_shown();
+ 		IOFreeData(rec, SWEET_FB_SWAP_REC_SIZE);
+ 	}
+ }
+@@ -1063,7 +1100,9 @@ AppleCLCD::kickFired(OSObject *owner, __unused IOTimerEventSource *sender)
+ 	uint8_t *rec = fb->takeFrame(false, 0);
+ 	IOLockUnlock(fb->fLock);
+ 	if (rec != NULL) {
++		s21_panel_wake();        /* 0280 */
+ 		fb->present(rec);
++		s21_panel_shown();
+ 		IOFreeData(rec, SWEET_FB_SWAP_REC_SIZE);
+ 	}
+ }
+diff --git a/iokit/Kernel/arm/SweetMali.cpp b/iokit/Kernel/arm/SweetMali.cpp
+index 1394c29..42f8a17 100644
+--- a/iokit/Kernel/arm/SweetMali.cpp
++++ b/iokit/Kernel/arm/SweetMali.cpp
+@@ -555,6 +555,87 @@ smb_te_unmask(void)
+ 	__asm__ volatile ("dsb sy" ::: "memory");
+ }
+ 
++/*
++ * 0280, s21panel=1: nothing changed on the screen, nothing is sent. The hardware trigger above stands unmasked since S-Boot,
++ * so the DECON read 1440 x 3200 pixels from the memory and sent them to the panel on every TE, 120 times a second, also when
++ * iOS drew nothing for minutes (log 157: 0 pictures, 120.5 TEs a second; the 20 samples of GLOBAL_CON found a transfer under
++ * way 15 times). The panel has a memory of its own (command mode) and shows the last frame from it. Samsung's driver masks the
++ * trigger after every frame (decon_reg_set_trigger). Here: unmasked before a picture is copied, masked again on the vsync tick
++ * once 25 ms have passed since the copy, three TEs, so that the last picture went out whole. Once a second one is let through
++ * anyway: what was missed shows within a second. All of it runs on the framebuffer's work loop, so there is no lock.
++ */
++extern "C" void s21_panel_rest(int on);
++extern "C" void s21_panel_wake(void);
++extern "C" void s21_panel_shown(void);
++extern "C" void s21_panel_tick(uint64_t now);
++extern "C" uint32_t s21_panel_sent(void);
++#define SMB_DECON_FRAMES      (0x04 / 4)
++static volatile int smb_rest_want;
++static bool smb_rests;
++static uint64_t smb_rest_shown, smb_rest_since;
++
++extern "C" void
++s21_panel_rest(int on)
++{
++	smb_rest_want = on;
++}
++
++static void
++smb_rest_set(bool on)
++{
++	uint32_t v = smb_decon[SMB_DECON_TRIG_CON];
++
++	smb_decon[SMB_DECON_TRIG_CON] = on ? v | SMB_TRIG_MASK_DECON : v & ~SMB_TRIG_MASK_DECON;
++	__asm__ volatile ("dsb sy" ::: "memory");
++	smb_rests = on;
++}
++
++/* a picture is about to be copied */
++extern "C" void
++s21_panel_wake(void)
++{
++	if (smb_rests) {
++		smb_rest_set(false);
++	}
++}
++
++/* it was */
++extern "C" void
++s21_panel_shown(void)
++{
++	smb_rest_shown = mach_absolute_time();
++}
++
++extern "C" void
++s21_panel_tick(uint64_t now)
++{
++	static uint64_t ms25, second;
++
++	if (smb_te != 1 || (!smb_rest_want && !smb_rests)) {
++		return;
++	}
++	if (ms25 == 0) {
++		nanoseconds_to_absolutetime(25ULL * 1000000ULL, &ms25);
++		nanoseconds_to_absolutetime(1000ULL * 1000000ULL, &second);
++	}
++	if (smb_rests) {
++		if (!smb_rest_want || now - smb_rest_since >= second) {
++			smb_rest_set(false);
++			smb_rest_shown = now;
++		}
++	} else if (now > smb_rest_shown && now - smb_rest_shown >= ms25) {
++		smb_rest_set(true);
++		smb_rest_since = now;
++	}
++}
++
++/* frames that the DECON sent since the start */
++extern "C" uint32_t
++s21_panel_sent(void)
++{
++	return smb_te == 1 ? smb_decon[SMB_DECON_FRAMES] : 0;
++}
++
+ /*
+  * 0201: a second framebuffer and page flips. Boot-arg sweetfbflip=<phys> (0 = off, the default) names a second buffer
+  * the size of S-Boot's (0xfa000000); the panel copy then writes the buffer the DPU is not reading and points the DPU's
 diff --git a/osfmk/arm/arm_init.c b/osfmk/arm/arm_init.c
 index 42362c5..4778fa6 100644
 --- a/osfmk/arm/arm_init.c

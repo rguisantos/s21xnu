@@ -1,7 +1,13 @@
 # iOS 16 on sweet (Redmi Note 10 Pro, SM7150) & Galaxy S21 Ultra (p3s, Exynos 2100) - working notes
 
-## Heat (2026-12-29, branch claude/calor-1 on top of claude/audio-mudo; kits 1 to 3 run, logs 154 to 156; kit 4 NOT run)
+## Heat (2026-12-29, branch claude/calor-1 on top of claude/audio-mudo; kits 1 to 4 run, logs 154 to 157; kit 4's deep rest and kit 5 NOT run)
 Full write-up, in Portuguese: `docs/calor.md`. Owner: the phone gets very hot every time iOS runs.
+- **Log 157, kit 4 without deep rest (observed).** No hang, no stutter (owner). Lock screen, 0 pictures: 3273 mW, 61 C; with coreduetd capped 2954 and 3059 mW before
+  a touch; idle Home Screen 3262 mW, 62 C, ~12 pictures/s; in use 4745 mW, 81 C, 86 at most (as kit 3). Memory at 676 MHz, big cores counted at 532 MHz.
+- **Kit 5** (not run). Found in code and logs: S-Boot leaves DECON0's hardware trigger unmasked, so 1440x3200 goes from memory to the panel on every TE (120.5/s) with
+  nothing new to show; GLOBAL_CON was mid-transfer in 15 of 20 samples. Samsung masks it after each frame. `s21panel=1` (SweetMali.cpp `s21_panel_*`): open before a
+  copy, masked 25 ms after it, open once a second anyway. `s21int=200000`: ACPM domain 1 (INT) was never set; now slow while the memory is at its floor. Phase
+  `memory 421` for 30 s only. `pictures, N sent` reads DECON FRAME_COUNT (0x4); `buses MHz` and `gating` read CMU_TOP and the CMUs' CONTROLLER_OPTION. The size of the saving is a guess.
 - **Log 156, kit 3 (observed).** No hang, no flicker, Wi-Fi held (owner). as kit 2 4114 mW, cache follows 3703, memory low 3677, wifi rests 3657; idle after
   3.7 W at 69 C; in use 4.6 W, 80-84 C, 89 C at most; first minute 4.9 W, 82 C at most. The memory never went under 1352: coreduetd keeps one A55 over 85 %.
   The ACPM `get` answers the boot's value for dsu/cl0/cl1/cl2 (2075 MHz counted while it said 1040): only mif and g3d can be read back.
@@ -37,7 +43,7 @@ Full write-up, in Portuguese: `docs/calor.md`. Owner: the phone gets very hot ev
 - Built: run 52456454017 on e3ed11a (macos-15-intel), SUCCESS, kernel `77e3e3b81853adaf…`, artifact `kernel-52456454017` 18117744176.
 - That build's lines began with `dvfs cool:`; the kept room for `dvfs` is full of Wi-Fi lines ~20 s after the start (logs 143, 147), long before the
   phases. `tools/pack_calor.py` changes the words in the binary (same length, text only); `0280` has the new words for the next build.
-- `tools/pack_calor.py` makes `calor-4.zip` from kit 128's BOOT (`calor-1.zip`: at 45dce5c, `calor-2.zip`: 7162f3b, `calor-3.zip`: b16fe47).
+- `tools/pack_calor.py` makes `calor-5.zip` from kit 128's BOOT (`calor-4.zip`: at a8c73fb, `calor-1.zip`: at 45dce5c, `calor-2.zip`: 7162f3b, `calor-3.zip`: b16fe47).
 
 ## Silent audio output for iOS (2026-12-28, branch claude/audio-mudo on top of claude/kit128-duet; WORKS on the phone, log 142)
 Full write-up, in Portuguese: `docs/audio-mudo.md`. YouTube in Safari stands at its first picture (owner, boot of log 139): no audio device, no clock.

@@ -2,6 +2,41 @@
 
 Estado em 29/12/2026: o kit 1 (log 154) quase não esfriou; o kit 2 (log 155) baixou de 5,5 para **4,1 W** e de 90 para 77 °C, parado; o kit 3 (log 156) chegou a **3,7 W** e **69 °C** parado, e a 4,6 W e 80 a 84 °C em uso. O kit 4 está montado (kernel `1b496f7495b031d7…`, run 52591797295) e ainda não rodou. Ramo `claude/calor-1`, sobre `claude/audio-mudo` (217db2f), patch `0280`.
 
+## Log 157: o kit 4 no aparelho (29/12/2026, "Calor 4", sem repouso profundo)
+
+Observado. Não travou nem engasgou (dito por Romário).
+
+| Trecho | Potência média | Processador |
+|---|---|---|
+| `as kit 3` (tela bloqueada, 0 imagens) | 3273 mW | 61 °C |
+| `coreduetd capped` (tocada no meio, não vale) | 3783 mW; as leituras de antes do toque, 2954 e 3059 | 62 °C |
+| Tela de Início parada, 200 a 335 s | 3262 mW | 62 °C |
+| Em uso, 350 a 522 s | 4745 mW | 81 °C, pico 86 |
+
+- Em uso, igual ao kit 3 (4633 mW, 82 °C). A memória agora chega a 676 MHz, e os núcleos grandes contam 532 MHz de verdade.
+- O `coreduetd` repete a mesma consulta sobre dados que não mudam: umas 15 voltas por segundo sem limite, 2,4 com ele. Quem pede não se sabe.
+- Na Tela de Início saem umas 12 imagens por segundo sem ninguém tocar. Que seja o ícone do Relógio, como no Pixel 5, é dedução.
+- Com os oito núcleos quase parados ainda saem 3 W, e o processador fica a 60 °C.
+
+## Kit 5: a tela só é enviada quando muda
+
+**Achado no código e nos logs.** O bootloader deixa o controlador de tela (DECON) com o disparo por hardware aberto. A cada sinal do painel, 120 por segundo, ele
+lê 1440 x 3200 pontos da memória e envia tudo de novo, mesmo sem imagem nova. O log 157 tem 0 imagens na tela bloqueada e 120,5 sinais por segundo. Nos 20
+registros de `GLOBAL_CON` dos logs, havia envio em andamento em 15. O painel tem memória própria e não precisa disso: o driver da Samsung fecha o disparo depois
+de cada quadro (`decon_reg_set_trigger`). Quanto isso gasta ainda não foi medido.
+
+| Mudança | Argumento | Como |
+|---|---|---|
+| A tela descansa | `s21panel=1` | O disparo abre antes de copiar uma imagem e fecha 25 ms depois (três sinais). Uma vez por segundo abre de qualquer jeito |
+| Barramento segue a memória | `s21int=200000` | Nunca era ajustado. 200 MHz quando a memória está no mínimo, a velocidade do bootloader quando algo pede mais. A Samsung pede 200 com a tela ligada, 400 a 1440 x 3200 e 120 Hz; a conta de banda dela dá 108 para uma camada |
+| Memória a 421 MHz | só na fase | O mínimo do Android. Medida por 30 s e desfeita |
+
+Fases a partir de 100 s: `as kit 4`, `panel rests`, `slow bus`, `memory 421` e, com `s21c2`, as do repouso profundo. Cada linha traz as imagens desenhadas e os
+quadros que o DECON enviou (`pictures, sent`), pelo contador dele. `buses MHz` lê as velocidades nos registros do relógio, e `gating` diz se os blocos param o
+próprio relógio quando parados (só leitura).
+
+Riscos: tela parada numa imagem antiga por até 1 s, tremulação, travar ao ler um bloco de relógio ou ao baixar o barramento. Nada fica gravado.
+
 ## Log 156: o kit 3 no aparelho (29/12/2026)
 
 Observado, sem travar. Relato de uso: a tela não piscou, a rolagem não travou e o Wi-Fi não caiu.
@@ -187,6 +222,8 @@ Nenhuma tensão é escrita e nenhuma velocidade sobe. Os passos de temperatura, 
 | `s21pd=<bits>` | Blocos desligados (kit 2). Desligado por padrão |
 | `s21wifips=1` | O Wi-Fi descansa. Desligado por padrão |
 | `s21cap=<%>` | Limite do `coreduetd`. Desligado por padrão |
+| `s21panel=1` | A tela só é enviada quando muda. Desligado por padrão |
+| `s21int=<kHz>` | Barramento, 200000 a 800000, com a memória no mínimo. Desligado por padrão |
 | `s21c2=<máscara>` | Núcleos que perdem a energia parados. Desligado por padrão |
 
 ### Fases do kit 1
@@ -205,7 +242,7 @@ Começam 150 s depois do início, sem cabo e sem toque há 20 s. Cada uma dura 3
 
 ## Testar
 
-`python3 tools/pack_calor.py kit128.zip kernel-RUN.zip calor-4.zip` monta o pacote do app: "Calor 4", "Calor 4, repouso profundo" e "Kit 128
+`python3 tools/pack_calor.py kit128.zip kernel-RUN.zip calor-5.zip` monta o pacote do app: "Calor 5", "Calor 5, repouso profundo" e "Kit 128
 (voltar)". Os passos estão no LEIA-ME do pacote. Nada fica gravado no iOS.
 
 Riscos: travar ou reiniciar quando um bloco é desligado, ou na troca de velocidade da memória.

@@ -231,7 +231,7 @@ def cut(text, start, end='\n}\n'):
     return text[i:text.index(end, i) + len(end)]
 
 
-setup = cut(gov, 'static int g2_quiet;', 'g2_dsu_on ? "follows" : "stays");\n}\n') + cut(gov, 'static int\ng2_heard(', '\twaits = dsu < g2_dsu || mif < g2_mif;\n\treturn up && bad ? -1 : waits || bad;\n}\n')
+setup = cut(gov, 'static int g2_quiet;', 'g2_dsu_on ? "follows" : "stays");\n}\n') + cut(gov, 'static int\ng2_heard(', '\twaits = dsu < g2_dsu || mif < g2_mif || bus < g2_int;\n\treturn up && bad ? -1 : waits || bad;\n}\n')
 dom = cut(gov, '#define G2_RUNGS 6', '\n};\n')
 i = gov.index('\tfor (unsigned i = 0; i < G2_N; i++) {\n\t\tstruct g2dom *d = &g2[i];\n\t\tint want = rungs[i]')
 APPLY = gov[i:gov.index('\tif (follow) {\n\t\twaits |=', i)]       # the clusters and the GPU are asked here
@@ -245,10 +245,10 @@ GOV = r"""
 #include <string.h>
 #define NSEC_PER_MSEC 1000000ULL
 static uint32_t arg_mif = 676000; static long mif = 3172000, dsu = 1586000; static int asked;
-static struct { int id; } D[6] = { { 0 }, { 6 }, { 2 }, { 3 }, { 4 }, { 5 } };
+static struct { int id; } D[7] = { { 0 }, { 6 }, { 2 }, { 3 }, { 4 }, { 5 }, { 1 } }; static long bus = 400000; static int busat;
 static int PE_parse_boot_argn(const char *n, void *v, int s) { if (!strcmp(n, "s21mif")) *(uint32_t *)v = arg_mif; return 1; }
 static int dead; static uint32_t first;
-static int64_t acd_xfer(uint32_t id, uint32_t w, uint32_t type, uint32_t ms) { assert(type == 0 && (id == 0 || id == 6)); if (!asked++) first = id; if (dead) return -1; if (id) dsu = w; else mif = w; return w; }
+static int64_t acd_xfer(uint32_t id, uint32_t w, uint32_t type, uint32_t ms) { assert(type == 0 && (id == 0 || id == 6 || id == 1)); if (id == 1) { busat = ++asked; if (dead) return -1; bus = w; return w; } if (!asked++) first = id; if (dead) return -1; if (id) dsu = w; else mif = w; return w; }
 static void mali_log(const char *f, ...) { }
 static uint32_t cpu_measure_mhz(void) { return 533; }
 static void nanoseconds_to_absolutetime(uint64_t n, uint64_t *a) { *a = n; }
@@ -332,6 +332,19 @@ int main(void) {
 	/* s21mif=0: the memory goes back to the boot's clock once and is never asked again */
 	g2_mif = 676000; g2_mif_boot = 3172000; mif = 7; g2_mif_low = 0; g2_follow(1, high, 1, 1, 20000 * ms); assert(mif == 3172000);
 	mif = 7; g2_follow(0, low, 0, 0, 30000 * ms); assert(mif == 7 && dsu == 650000);
+	/* the interconnect: never asked while s21int is 0; slow only with the memory at its least, up before the memory, down after it */
+	assert(busat == 0);
+	g2_mif_low = 676000; g2_mif_boot = 3172000; g2_int_low = 200000; g2_int = g2_int_boot = 400000; g2_mif = 676000; g2_dsu = 650000;
+	g2_follow(1, mid, 0, 1, 40000 * ms); assert(g2_follow(0, low, 0, 0, 40400 * ms) == 1 && bus == 400000);    /* 500 ms after the last need */
+	assert(g2_follow(0, low, 0, 0, 40600 * ms) == 0 && bus == 200000 && mif == 676000);
+	asked = busat = 0; g2_follow(1, mid, 0, 1, 41000 * ms); assert(bus == 400000 && busat == 1 && mif == 1352000);
+	assert(g2_follow(0, low, 0, 0, 41200 * ms) == 1 && bus == 400000);
+	asked = busat = 0; assert(g2_follow(0, low, 0, 0, 41600 * ms) == 0 && bus == 200000 && busat == asked && mif == 676000);
+	g2_follow(1, low, 1, 0, 42000 * ms); assert(bus == 400000 && mif == 2028000);   /* a finger */
+	g2_mif_low = 421000; g2_follow(0, low, 0, 0, 43000 * ms); assert(bus == 200000 && mif == 421000);
+	dead = 1; assert(g2_follow(1, low, 1, 0, 44000 * ms) == -1 && g2_int == 200000); dead = 0;
+	g2_int_low = 0; g2_follow(0, low, 0, 0, 45000 * ms); assert(bus == 400000);     /* turned off: as the boot left it, once */
+	busat = 0; g2_follow(1, high, 1, 1, 46000 * ms); g2_follow(0, low, 0, 0, 47000 * ms); assert(busat == 0);
 	printf("governor ok: idle 533 MHz, untouched at most 1456 MHz, thermal steps as before, cache and memory follow\n");
 	return 0;
 }
@@ -346,15 +359,76 @@ assert 's21_cool_step(cs);' in new_side('bsd/dev/sweet_tmu.c')
 # ---- 3. the phases: each adds one thing and leaves it on; the blocks go off before, in every mode ----
 mon = new_side('bsd/dev/s21_cool_mon.c')
 body = mon[mon.index('up < 20ULL * NSEC_PER_SEC'):mon.index('crash:cool phases over')]
-order = ['s21_cool_pd(group)', 'if (!lab) {', 'phases start', 'cl_phase("as kit 3")', 'cl_cap_go = 1;                  ', 'cl_phase("coreduetd capped")',
-         'cl_rest_deep(deep)']
+order = ['s21_cool_pd(group)', 'if (!lab) {', 'phases start', 'cl_phase("as kit 4")', 's21_panel_rest(1);', 'cl_phase("panel rests")',
+         's21_cool_least(cl_mif, cl_int);', 'cl_phase("slow bus")', 's21_cool_least(421000, cl_int);', 'cl_phase("memory 421")', 'cl_rest_deep(deep)']
 at = [body.index(o) for o in order]
 assert at == sorted(at), order
+assert body.index('cl_all_on();', body.index('memory 421')) < body.index('cl_rest_deep(deep)')      # 421 is for its phase only
 deep = mon[mon.index('cl_rest_deep(uint32_t want)\n{'):mon.index('cl_thread(void *arg')]
 order = ['s21_cool_run_on(0);', 's21_cool_guard(25);', 's21_c2_set(mask)', 'cl_phase(step[i].what)', 's21_cool_guard(0);', 'for (;;)', 'cl_watch(0)']
 at = [deep.index(o) for o in order]
 assert at == sorted(at), order
 assert "bigbusy >= 85, now);\n" in gov and 'maxbusy >= 85, now)' not in gov
+
+# the panel: the trigger is open while a picture is copied and for 25 ms after it, then masked; once a second it opens anyway
+gpu = new_side('iokit/Kernel/arm/SweetMali.cpp')
+PANEL = r'''
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#define SMB_DECON_TRIG_CON (0x30 / 4)
+#define SMB_TRIG_MASK_DECON (1U << 4)
+#define __asm__
+#define volatile(...)
+static uint32_t regs[64]; static uint32_t *smb_decon = regs; static int smb_te = 1; static uint64_t t;
+static uint64_t mach_absolute_time(void) { return t; }
+static void nanoseconds_to_absolutetime(uint64_t n, uint64_t *a) { *a = n; }
+''' + re.sub(r'\n__asm__[^\n]*', '', gpu[gpu.index('#define SMB_DECON_FRAMES'):gpu.index('/*\n * 0201: a second framebuffer', gpu.index('#define SMB_DECON_FRAMES'))]
+    if '/*\n * 0201: a second framebuffer' in gpu[gpu.index('#define SMB_DECON_FRAMES'):] else gpu[gpu.index('#define SMB_DECON_FRAMES'):]).replace('extern "C" ', '').replace('static volatile int', 'static int').replace('__asm__ volatile ("dsb sy" ::: "memory");', '') + r'''
+#define MASKED ((regs[0xc] >> 4) & 1)
+int main(void) {
+	uint64_t ms = 1000000, open = 0, n = 0;
+	regs[0xc] = 0x3061; t = 100 * ms;
+	for (; t < 2000 * ms; t += 8333333) { s21_panel_tick(t); assert(regs[0xc] == 0x3061); }      /* off: nothing is written */
+	s21_panel_rest(1); s21_panel_wake(); s21_panel_shown(); uint64_t shown = t;
+	for (int i = 0; i < 1200; i++) { t += 8333333; s21_panel_tick(t); if (t - shown < 25 * ms) assert(!MASKED); if (t - shown > 34 * ms && t - shown < 900 * ms) assert(MASKED); n++; open += !MASKED; }
+	assert(open * 100 / n <= 5 && open >= 20);                                                    /* ten seconds: the second's own */
+	for (int i = 0; i < 3 || !MASKED; i++) { t += 8333333; s21_panel_tick(t); }
+	s21_panel_wake(); assert(regs[0xc] == 0x3061); t += 9 * ms; s21_panel_shown(); s21_panel_tick(t + 1); assert(!MASKED);
+	open = n = 0;
+	for (int i = 0; i < 1200; i++) { t += 8333333; s21_panel_tick(t); n++; open += !MASKED; if (i % 10 == 0) { s21_panel_wake(); assert(!MASKED); s21_panel_shown(); } }
+	assert(open * 100 / n < 45);                                                                  /* 12 pictures a second */
+	open = n = 0;
+	for (int i = 0; i < 1200; i++) { t += 8333333; s21_panel_tick(t); n++; open += !MASKED; if (i % 2 == 0) { s21_panel_wake(); s21_panel_shown(); } }
+	assert(open >= n - 2);                                                                        /* 60 a second: never masked */
+	for (int i = 0; i < 9; i++) { t += 8333333; s21_panel_tick(t); }
+	assert(MASKED); s21_panel_rest(0); s21_panel_tick(t += ms); assert(regs[0xc] == 0x3061);      /* off again */
+	for (int i = 0; i < 300; i++) { t += 8333333; s21_panel_tick(t); assert(!MASKED); }
+	printf("panel ok: masked 25 ms after a picture, open for the next one, once a second in any case\n"); return 0; }
+'''
+run(PANEL, 'panel')
+fb = new_side('iokit/Kernel/arm/SweetFramebuffer.cpp')
+assert fb.count('s21_panel_wake();') == 3 and fb.count('s21_panel_shown();') == 3 and fb.count('s21_panel_tick(now);') == 1
+
+# the bus clocks: sources, dividers and PLLs as the registers say
+BUSES = r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+typedef uintptr_t vm_offset_t; static uint32_t top[0x1000]; static char last[256];
+static vm_offset_t ml_io_map(uint64_t p, size_t n) { assert(p % 0x4000 == 0 && n == 0x4000); return (vm_offset_t)top; }
+static void sweet_mali_log_str(const char *s) { snprintf(last, sizeof(last), "%s", s); }
+''' + cut(mon, 'enum { P0, P1', '\tsweet_mali_log_str(ln);\n}\n') + cut(mon, 'static const struct { const char *name; uint32_t pa; } cl_cmu[]', '\tsweet_mali_log_str(ln);\n}\n') + r'''
+int main(void) {
+	for (int i = 0; i < 5; i++) top[(0x18c + 0x40 * i) / 4] = 1u << 31 | (uint32_t)(100 + 10 * i) << 16 | 2 << 8 | (i == 1);
+	top[0x107c / 4] = 1; top[0x1810 / 4] = 1; top[0x1010 / 4] = 2; top[0x180c / 4] = 1; top[0x1088 / 4] = 3; top[0x800 / 4] = 1u << 28;
+	cl_buses(); assert(strstr(last, "bus0 910 bus1 178 hsi1 910 dpub 1690") && strstr(last, "plls 1300 715 1560 1690 1820") && strlen(last) < 189);
+	cl_gating(); assert(strstr(last, "top 10") && strstr(last, "dpuf0 10") && strlen(last) < 189);
+	printf("buses ok\n"); return 0; }
+'''
+run(BUSES, 'buses')
 
 # coreduetd's system calls: counted by number, error and command from many threads, the most asked first, names of failures
 CALLS = r"""
@@ -627,7 +701,7 @@ flow = flow[:flow.index('- name:', 10)]
 body = ''.join(l[1:] for l in PATCH.splitlines(True) if l[:1] in '+ ')
 texts = [s for loop in re.findall(r'for s in (.*?); do', flow) for s in re.findall(r"'([^']*)'", loop)]
 packer = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'pack_calor.py')).read()
-marks = ast.literal_eval(packer[packer.index('MARKS = ') + 8:packer.index('\nKIT3')])
+marks = ast.literal_eval(packer[packer.index('MARKS = ') + 8:packer.index('\nKIT5')])
 texts += [m.decode() for m in marks if b'S21AUD1' not in m and b'S21BT128' not in m and b'S21HOT126' not in m]
 # and the lines of source that the workflow greps for, each in its own file
 asked = re.findall(r"grep -q '([^']*)' dxb/xnu/(\S+)", flow)
