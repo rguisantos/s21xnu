@@ -62,6 +62,8 @@ A kit of its own on purpose: it may hang the phone. Kit 126 has been merged into
 - The kernel's keep log had only `asked of object` lines from SweetAudio (48 of 48, logs 142-149); they now go to the process's own log alone.
 - `tools/test_sound.py` also plays: a made-up HAL and DMA, with drift, late writes, faults, a dead DMA. `tools/pack_sound_ios.py` makes the kit from kit 128;
   its texts are in `docs/kit-alto-falante-ios`.
+- CI run 52422357458 on 35aea5b (macos-15-intel): SUCCESS; kernel SHA256 ef4a275ce50f57d53c32e02208d412b457be83311d51597a317d75b998205f47, SweetAudio
+  497a645ab3347f55..., artifact `kernel-52422357458` (6.7 MB).
 - Left: the top speaker and stereo, more volume with a protection model, merging with the other kits (0260/0261 are also the video kit's numbers).
 
 ## Silent audio output for iOS (2026-12-28, branch claude/audio-mudo on top of claude/kit128-duet; WORKS on the phone, log 142)
