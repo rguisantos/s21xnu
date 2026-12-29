@@ -31,8 +31,8 @@ cat > bsd/dev/sweet_camera.c <<'EOF_SWEET_SRC'
  * Boot-args: s21cam=1, 2 or 3 turns it on (default off: nothing is touched), s21camwait=N seconds after boot (default 20).
  *
  * s21cam=3 froze the phone in test 4 and left no line (log 150), so now: the receiver comes up in numbered steps, first with the
- * sensors off; each step is written to CM_FILE and flushed to the flash before it starts; a run number (s21camrun=N, default 1)
- * already in that file is not run again; and while a step touches the block, a second CPU waits for it and resets the phone into
+ * sensors off; each step is written to a file of the iOS root (CM_FILE) and read back from the flash before it starts; a run number
+ * (s21camrun=N, default 1) whose file exists, whatever is in it, is not run again; and while a step touches the block, a second CPU waits for it and resets the phone into
  * the recovery if it does not come back, which keeps the log. A panic during the run is logged and ends the same way.
  */
 #if defined(ARM64_BOARD_CONFIG_SWEET)
@@ -42,6 +42,7 @@ cat > bsd/dev/sweet_camera.c <<'EOF_SWEET_SRC'
 #include <sys/kauth.h>
 #include <sys/mount.h>
 #include <sys/proc.h>
+#include <sys/ubc.h>
 #include <sys/uio.h>
 #include <sys/vnode.h>
 #include <sys/vnode_if.h>
@@ -120,10 +121,10 @@ cm_smc(uint64_t on)
 }
 
 /* what the run needs from below: the file on the flash and the second CPU */
-#define CM_FILE     "/private/var/.s21cam"
+#define CM_FILE     "/private/var/.s21cam-%d"   /* one for each s21camrun */
 #define CM_LINE     128                 /* the file is one line of this length, always written whole */
 static int cm_file_read(char line[CM_LINE]);
-static int cm_file_write(const char line[CM_LINE]);
+static int cm_file_write(const char line[CM_LINE], int create);
 static int cm_watched(int (*fn)(void));
 
 /* HOST-TEST-BEGIN: tools/test_camera.py compiles from here to HOST-TEST-END against a made-up PMIC and sensors */
@@ -510,33 +511,27 @@ cm_note(const char *who, const char *what)
 
 	snprintf(line, sizeof(line), "run %d step %d %s: %s", cm_runid, ++cm_stepno, who, what);
 	cm_log("cam: S21CAM4 %s", line);
-	return cm_file_write(line);
+	return cm_file_write(line, cm_stepno == 1);
 }
 
-/* 0 = this run number is new and the file works; anything else = nothing may be touched */
+/* 0 = this run number is new and its file works; anything else = nothing may be touched. That the file exists is what counts */
 static int
 cm_once(void)
 {
-	char line[CM_LINE] = { 0 }, want[24];
+	char line[CM_LINE] = { 0 };
 	int e = cm_file_read(line);
 
 	if (e < 0) {
-		cm_log("cam: S21CAM4 %s is not readable: the receiver test does not run", CM_FILE);
+		cm_log("cam: S21CAM4 the file of run %d is not readable: the receiver test does not run", cm_runid);
 		return -1;
 	}
 	line[CM_LINE - 1] = 0;
-	snprintf(want, sizeof(want), "run %d ", cm_runid);
-	if (e == 0 && !strncmp(line, want, strlen(want))) {
-		cm_log("cam: S21CAM4 already done once, not again. It got to: %s", line);
+	if (e == 0) {
+		cm_log("cam: S21CAM4 already done once, not again. It got to: %s", line[0] ? line : "nothing readable");
 		return 1;
 	}
 	if (cm_note("all", "begin")) {
-		cm_log("cam: S21CAM4 %s did not take the first step: the receiver test does not run", CM_FILE);
-		return -1;
-	}
-	bzero(line, sizeof(line));
-	if (cm_file_read(line) || strncmp(line, want, strlen(want))) {
-		cm_log("cam: S21CAM4 %s does not read back: the receiver test does not run", CM_FILE);
+		cm_log("cam: S21CAM4 the file of run %d did not take the first step: the receiver test does not run", cm_runid);
 		return -1;
 	}
 	return 0;
@@ -1335,55 +1330,84 @@ out:
 }
 /* HOST-TEST-END */
 
-/* ---- the file: one line, overwritten in place, on the flash before the call returns ---- */
+/*
+ * ---- the file ----
+ * One line in the iOS root, which HFS+ (journaled) allocates like any file; sweet_ufs.c refuses every write outside the root's
+ * window at the end of userdata, past Android's f2fs. Written in place, one block. hfs_fsync() does not report a failed data
+ * write, so the page is dropped and the line is read again from the flash: only that counts as written.
+ */
 static int
-cm_file_io(char line[CM_LINE], int write)
+cm_file_rw(vnode_t vp, enum uio_rw rw, char *b, vfs_context_t ctx)
 {
-	vfs_context_t ctx = vfs_context_kernel();
-	int fl = write ? FREAD | FWRITE : FREAD, resid = 0, e;
-	vnode_t vp = NULLVP;
+	int resid = 0;
+	int e = vn_rdwr(rw, vp, (caddr_t)b, CM_LINE, 0, UIO_SYSSPACE, IO_NOAUTH | IO_UNIT, vfs_context_ucred(ctx), &resid,
+	    vfs_context_proc(ctx));
 
-	e = vnode_open(CM_FILE, fl | O_NOFOLLOW | (write ? O_CREAT : 0), 0600, 0, &vp, ctx);
-	if (e) {
-		return e;
-	}
-	e = vn_rdwr(write ? UIO_WRITE : UIO_READ, vp, (caddr_t)line, CM_LINE, 0, UIO_SYSSPACE, IO_NOAUTH | IO_UNIT,
-	    vfs_context_ucred(ctx), &resid, vfs_context_proc(ctx));
-	if (!e && write) {
-		e = resid ? EIO : VNOP_FSYNC(vp, MNT_WAIT, ctx);
-		if (!e) {
-			static int said;
-			int f = VNOP_IOCTL(vp, F_FULLFSYNC, (caddr_t)NULL, 0, ctx);
-
-			if (f && !said) {       /* it left the kernel all the same; a reset does not cut the flash's power */
-				said = 1;
-				cm_log("cam: S21CAM4 the flash did not confirm its cache (%d)", f);
-			}
-		}
-	}
-	(void)vnode_close(vp, fl, ctx);
-	return e;
+	return e ? e : resid ? EIO : 0;
 }
 
-/* 0 = read, 1 = there is no file yet, -1 = trouble */
+/* 0 = there is one, read as far as it goes; 1 = there is none; -1 = trouble */
 static int
 cm_file_read(char line[CM_LINE])
 {
-	int e = cm_file_io(line, 0);
+	vfs_context_t ctx = vfs_context_kernel();
+	vnode_t vp = NULLVP;
+	char path[40];
+	int e;
 
-	return e == 0 ? 0 : e == ENOENT ? 1 : -1;
+	snprintf(path, sizeof(path), CM_FILE, cm_runid);
+	e = vnode_open(path, FREAD | O_NOFOLLOW, 0, 0, &vp, ctx);
+	if (e) {
+		return e == ENOENT ? 1 : -1;
+	}
+	(void)cm_file_rw(vp, UIO_READ, line, ctx);
+	(void)vnode_close(vp, FREAD, ctx);
+	return 0;
 }
 
 static int
-cm_file_write(const char line[CM_LINE])
+cm_file_write(const char line[CM_LINE], int create)
 {
-	char b[CM_LINE];
-	int e;
+	vfs_context_t ctx = vfs_context_kernel();
+	vnode_t vp = NULLVP;
+	char path[40], b[CM_LINE];
+	int fl = FREAD | FWRITE, e, at = 1;
 
+	snprintf(path, sizeof(path), CM_FILE, cm_runid);
 	memcpy(b, line, sizeof(b));
-	e = cm_file_io(b, 1);
+	e = vnode_open(path, fl | O_NOFOLLOW | (create ? O_CREAT | O_EXCL : 0), 0600, 0, &vp, ctx);
+	if (!e) {
+		at = 2;
+		e = cm_file_rw(vp, UIO_WRITE, b, ctx);
+		if (!e) {
+			at = 3;
+			e = ubc_msync(vp, 0, CM_LINE, NULL, UBC_PUSHALL | UBC_SYNC);
+		}
+		if (!e) {
+			at = 4;
+			e = VNOP_FSYNC(vp, MNT_WAIT, ctx);
+		}
+		if (!e) {
+			at = 5;
+			e = VNOP_IOCTL(vp, F_FULLFSYNC, (caddr_t)NULL, 0, ctx);         /* the journal and the flash's cache */
+		}
+		if (!e) {
+			at = 6;
+			e = ubc_msync(vp, 0, CM_LINE, NULL, UBC_INVALIDATE);
+		}
+		if (!e) {
+			at = 7;
+			bzero(b, sizeof(b));
+			e = cm_file_rw(vp, UIO_READ, b, ctx);
+		}
+		if (!e && memcmp(b, line, sizeof(b))) {
+			at = 8;
+			e = EIO;
+		}
+		(void)vnode_close(vp, fl, ctx);
+	}
 	if (e) {
-		cm_log("cam: S21CAM4 %s: error %d", CM_FILE, e);
+		cm_log("cam: S21CAM4 the file did not take it: part %d, error %d", at, e);
 	}
 	return e ? -1 : 0;
 }

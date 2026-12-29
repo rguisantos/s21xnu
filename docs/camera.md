@@ -147,9 +147,17 @@ Os passos, na ordem do driver da Samsung:
 7. No fim desfaz na ordem inversa e desliga o domínio, se foi ele que ligou.
 
 As proteções:
-- **Uma vez só.** `s21camrun=N` é o número do teste. O driver guarda em `/private/var/.s21cam` uma linha de 128 bytes com o número e o passo que vai
-  começar, gravada até o flash (fsync e F_FULLFSYNC) antes do passo. Se o arquivo já tem esse número, nada é tocado e o log mostra
-  `already done once, not again. It got to: ...`, mesmo depois de um reinício forçado. Se o arquivo não puder ser gravado e relido, o teste não roda.
+- **Uma vez só.** `s21camrun=N` é o número do teste. Antes de tocar em qualquer coisa, o driver cria `/private/var/.s21cam-N`, uma linha de 128 bytes
+  com o passo que vai começar. Se esse arquivo já existe, com qualquer conteúdo, até vazio ou estragado, o teste não roda, e o log mostra
+  `already done once, not again. It got to: ...`. Vale também depois de um reinício forçado.
+- **Onde fica.** É um arquivo comum da raiz do iOS (HFS+ com journal), e não uma escrita direta em bloco. A raiz ocupa os blocos 50544640 a 54738943 (de
+  4 KiB) da `userdata` (sda34). O f2fs do Android foi encolhido e termina no bloco 50544634, medido em 2026-11-29
+  (`docs/references/aparelho-p3s-20261129-raiz-teste.json` do s21-baremetal). O driver do UFS recusa, no nível mais baixo, toda escrita fora de
+  `ufsmapw_lo=50544640` a `ufsmapw_hi=58933232` (`0152`). O bloco exato do arquivo é o HFS+ que escolhe, entre os livres.
+- **Se a gravação falhar.** Cada linha é gravada, descarregada (fsync e F_FULLFSYNC), tirada da memória e relida do flash. Qualquer diferença ou erro
+  aparece como `the file did not take it: part P, error E`. No primeiro passo, o teste não começa. No meio, o passo não é feito, o que já foi ligado é
+  desfeito, e o teste acaba. O arquivo continua lá, então o teste não se repete. Não dá para reler o journal: se ele falhar calado e o aparelho
+  reiniciar logo depois, o arquivo pode sumir, e o teste rodaria outra vez.
 - **Um segundo processador vigia.** Durante cada passo que toca o bloco, outro núcleo espera com as interrupções desligadas. Se o passo não
   voltar em 15 ms, ele escreve `step N did not come back` e reinicia o aparelho direto na Fox, pelo mesmo caminho do atalho de volume (PMU 0x3C00),
   que preserva o log. Não cobre as chamadas ao EL3 e ao PMIC, que já passaram no log 148.

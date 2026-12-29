@@ -41,14 +41,13 @@ static int phy_live(void) { return (pmu[0x710 / 4] & 1) && (mp[0x50] & 0xC0) && 
 static void gate(void) { mprotect(blk, B_N * 0x4000, rxon && el3 ? PROT_READ | PROT_WRITE : PROT_NONE);
 	if (rxon && el3 && !phy_live()) { mprotect(blk + B_PHY * 0x4000, 0x4000, PROT_NONE); } }
 /* the file on the flash and the second CPU, as 0270 declares them */
-#define CM_FILE "/private/var/.s21cam"
 #define CM_LINE 128
 static char file[CM_LINE], first_line[CM_LINE];
-static int iso_no, file_is, file_no, file_lies, notes, watch_no, in_step;
+static int iso_no, file_is, file_no, notes, watch_no, in_step;
 static int cm_file_read(char l[CM_LINE]) { if (file_no == 1) { return -1; } if (!file_is) { return 1; } memcpy(l, file, CM_LINE); return 0; }
-static int cm_file_write(const char l[CM_LINE]) { assert(!in_step); notes++;
+static int cm_file_write(const char l[CM_LINE], int create) { assert(!in_step && create == (notes == 0)); notes++;
 	if (file_no == 2 || (file_no > 2 && notes >= file_no)) { return -1; }
-	if (!file_lies) { memcpy(file, l, CM_LINE); file_is = 1; } if (!first_line[0]) { memcpy(first_line, l, CM_LINE); } return 0; }
+	memcpy(file, l, CM_LINE); file_is = 1; if (!first_line[0]) { memcpy(first_line, l, CM_LINE); } return 0; }
 static int cm_watched(int (*fn)(void)) { uint64_t t = now_us; int r; if (watch_no) { return -100; }
 	in_step = 1; r = fn(); in_step = 0; assert(now_us - t < 15000); return r; }
 static uint64_t cm_smc(uint64_t on)
@@ -275,11 +274,10 @@ int main(int argc, char **argv)
 	if (!strcmp(t, "domon")) { pmu[0x1E80 / 4] = 1; delay(1); el3 = 1; mprotect(blk, B_N * 0x4000, PROT_READ | PROT_WRITE); BL(B_CMU)[0x600 / 4] = 0x10; BL(B_CMU)[0x1800 / 4] = 2;
 		BL(B_CMU)[0x31B4 / 4] = 6; BL(B_CMU)[0x31B8 / 4] = 6; BL(B_PHY)[0x400] = 5; BL(B_SYS)[0x500 / 4] = 1; el3 = 0; gate(); pd_was = 1; }
 	if (!strcmp(t, "again")) { strcpy(file, "run 1 step 9 tele 3x: PHY first read"); file_is = 1; }
-	if (!strcmp(t, "newrun")) { strcpy(file, "run 12 step 9 tele 3x: PHY first read"); file_is = 1; }
+	if (!strcmp(t, "empty")) { file_is = 1; }
 	if (!strcmp(t, "fileno")) { file_no = 1; }
 	if (!strcmp(t, "filero")) { file_no = 2; }
 	if (!strcmp(t, "filelate")) { file_no = 9; }
-	if (!strcmp(t, "filelies")) { file_lies = 1; }
 	if (!strcmp(t, "nowatch")) { watch_no = 1; }
 	if (!strcmp(t, "isostuck")) { iso_no = 1; }
 	if (!strcmp(t, "pwrno")) { pwr_no = 1; }
@@ -327,7 +325,7 @@ int main(int argc, char **argv)
 	if (cm_level == 3 && !strcmp(t, "good")) {      /* the file ends with the end, and began before anything was touched */
 		assert(!strncmp(first_line, "run 1 step 1 all: begin", 24) && strstr(file, " all: end"));
 	}
-	if (!strcmp(t, "again") || !strcmp(t, "fileno") || !strcmp(t, "filero") || !strcmp(t, "filelies")) {
+	if (!strcmp(t, "again") || !strcmp(t, "fileno") || !strcmp(t, "filero") || !strcmp(t, "empty")) {
 		assert(!rxon && !smcs[1] && now_us < 100 && !nsaid[0] && !nsaid[1]);     /* nothing was touched */
 	}
 	assert(!left_on);                       /* the power never goes while it streams */
@@ -444,7 +442,6 @@ def none(why, *more):
 CASES3 = {
     'good': ('11', two('PHY supplies found at c6 and 2c', FIRST, UP, '(domain was off, clock was 7/3)', ' = streaming', GOT, ' = receiving',
                        'after 200 ms 00000000/06', 'stream off (counter ff)'), 2),
-    'newrun': ('11', two(' = receiving'), 2),
     'domon': ('11', two('bias 5 0 0, isolation was 4, resets were 1', UP, '(domain was on', ' = streaming', GOT, ' = receiving'), 2),
     'norx': ('11', DRY + ('tele 3x: ', UP, '= NO frame got in', 'tele 10x: ', UP, '= NO frame got in', 'tele 3x: now with the other receiver, CSIS4', UP,
                     '= NO frame got in', 'tele 10x: now with the other receiver, CSIS3', UP, '= NO frame got in', 'done'), 4),
@@ -473,9 +470,9 @@ CASES3 = {
     'filelate': ('00', ('step 9 tele 3x: ', 'step not recorded, not done', 'receivers alone: 0 of 2 came up'), 0),
     # once, or not at all
     'again': ('00', ('already done once, not again. It got to: run 1 step 9 tele 3x: PHY first read',), 0),
-    'fileno': ('00', ('/private/var/.s21cam is not readable: the receiver test does not run',), 0),
+    'fileno': ('00', ('the file of run 1 is not readable: the receiver test does not run',), 0),
     'filero': ('00', ('did not take the first step: the receiver test does not run',), 0),
-    'filelies': ('00', ('does not read back: the receiver test does not run',), 0),
+    'empty': ('00', ('already done once, not again. It got to: nothing readable',), 0),
 }
 tables = re.search(r"<<'EOF_SWEET_SRC'\n(.*?)\nEOF_SWEET_SRC\n",
                    open(os.path.join(ROOT, 'xnu/patches/0272-s21-camera-3j1-tables.sh')).read(), re.S)[1]

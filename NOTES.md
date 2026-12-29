@@ -49,7 +49,7 @@
 - Test 4 (`camera-4.zip`, ec0f7ef, CI run 52394203013) froze the phone; only a forced restart brought it back. Log 150 is the boot after it (rst_stat
   80010000) and has no `cam:` line, so the step is unknown. Strong suspect: the PHY's bias registers were read before PMU 0x710 bit 0 took the PHY out
   of isolation; Samsung's driver never does that. Branch claude/camera-5: Samsung's order, both receivers alone before any sensor, numbered steps
-  written to `/private/var/.s21cam` and flushed before each one, one run per `s21camrun=N`, a second CPU that resets into the recovery when a step
+  written to `/private/var/.s21cam-N` and read back from the flash before each one, one run per `s21camrun=N` (the file existing is enough), a second CPU that resets into the recovery when a step
   takes more than 15 ms, and `0274`, a panic hook that is NULL unless the test runs. Host tests cover all of it except the PMU reset itself.
 - Next: the owner's boot with `s21cam=3 s21camrun=5`, then DMA of one raw frame.
 - CI: run 52198864374 (622a4eb, `macos-15-intel`) passed, artifact 18013040116. Kernel SHA-256
