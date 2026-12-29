@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Camera test package for the S21 Kits app, from the previous package and a new kernel.
 
-  make_kit.py PREVIOUS.zip KERNEL[.gz] KERNEL_SHA256 OUT.zip --test 3 --run 52221354103 [--args "s21cam=3"]
+  make_kit.py PREVIOUS.zip KERNEL[.gz] KERNEL_SHA256 OUT.zip --test 3 --run 52221354103 [--args "s21cam=3 s21camrun=3"]
 
 PREVIOUS.zip is the last camera-N.zip: its kit 126 BOOT image is what the new kernel goes into (tools/swap_kernel.py) and stays in
 the new package as the way back. The guide comes from make_kit_LEIA-ME.txt next to this file. Nothing is installed or published.
@@ -22,7 +22,7 @@ import adt_bootargs  # noqa: E402
 import swap_kernel as sk  # noqa: E402
 
 KIT126 = '2e90c942d8df5993531b3f1d307aa43661e480cbd438119e4e6993b50cf550f2'
-MARKS = (b'S21CAM1', b'S21CAM2', b'S21CAM3', b'now with the other receiver', b'S21TURN', b'S21BT126', b'S21HOT126', b'sweet-boot-args')
+MARKS = (b'S21CAM1', b'S21CAM2', b'S21CAM3', b'S21CAM4 already done once', b'now with the other receiver', b'S21TURN', b'S21BT126', b'S21HOT126', b'sweet-boot-args')
 
 
 def sha(b):
@@ -55,9 +55,9 @@ def build(previous, kernel, want, args, test, run, marks=MARKS):
     name = 'camera%d-boot.img.gz' % test
     kit = {'kits': [
         {'nome': 'Câmera, teste %d (sem imagem)' % test, 'imagem': name, 'sha256': sha(boot),
-         'aviso': 'Aparelho frio e sem cabo USB. Não use a lanterna nem espere foto: o kernel liga as duas teleobjetivas por um '
-                  'instante e conta quadros. Espere 1 minuto no iOS, volte pela Fox e mande o log. Se o aparelho reiniciar '
-                  'sozinho, vá para a Fox e mande o log. Este kit ainda não rodou no aparelho.'},
+         'aviso': 'Aparelho frio e sem cabo USB. O teste roda uma vez só, uns 20 segundos depois de o iOS ligar. Ainda não há foto. '
+                  'Espere 1 minuto no iOS e volte pela Fox. Se o aparelho for sozinho para a Fox, é a proteção do teste: o log '
+                  'já está lá. Este kit ainda não rodou no aparelho.'},
         {'nome': 'Kit 126 (voltar)', 'imagem': 'kit126-boot.img.gz', 'sha256': KIT126,
          'aviso': 'O kit 126 sem o teste da câmera.'}]}
     with open(os.path.join(HERE, 'make_kit_LEIA-ME.txt'), encoding='utf-8') as f:
@@ -89,12 +89,12 @@ def main():
     ap.add_argument('out')
     ap.add_argument('--test', type=int, required=True)
     ap.add_argument('--run', required=True)
-    ap.add_argument('--args', default='s21cam=3')
+    ap.add_argument('--args', help='default: s21cam=3 s21camrun=TEST, so each test runs once on the phone')
     a = ap.parse_args()
     sk.need(not os.path.exists(a.out), a.out + ' exists already')
     with open(a.kernel, 'rb') as f:
         kernel = f.read()
-    files, info = build(a.previous, kernel, a.sha256, a.args, a.test, a.run)
+    files, info = build(a.previous, kernel, a.sha256, a.args or 's21cam=3 s21camrun=%d' % a.test, a.test, a.run)
     with zipfile.ZipFile(a.out, 'w', zipfile.ZIP_STORED) as z:
         for n in sorted(files):
             z.writestr('camera/' + n, files[n])

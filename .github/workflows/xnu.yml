@@ -182,7 +182,7 @@ jobs:
           LC_ALL=C grep -aqF 'S21HOT126' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
           LC_ALL=C grep -aqF 'S21BT126' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
 
-      - name: Verify the camera patches (0270-0273) applied
+      - name: Verify the camera patches (0270-0274) applied
         run: |
           if [ ! -f xnu/patches/0270-s21-camera.sh ]; then exit 0; fi
           grep -q '"cam:", 4' dxb/xnu/bsd/dev/sweet_mali.c
@@ -191,6 +191,8 @@ jobs:
           LC_ALL=C grep -aqF 'S21TURN' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
           LC_ALL=C grep -aqF 'S21CAM2' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
           LC_ALL=C grep -aqF 'now with the other receiver' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
+          grep -q 's21_panic_hook(panic_format_str, panic_args);' dxb/xnu/osfmk/kern/debug.c
+          LC_ALL=C grep -aqF 'S21CAM4 already done once' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
           LC_ALL=C grep -aqF 'S21CAM3' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
           LC_ALL=C grep -aqF 'S21CAM1' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
 

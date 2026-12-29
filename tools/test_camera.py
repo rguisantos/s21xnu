@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Camera host tests: patch 0270 (identity, the stream with the tables of 0272, and the receiver) against a made-up S2MPB02, two
 made-up S5K3J1 sensors that answer only with their rails, clock and reset right, and a made-up CSIS block that faults when it is
-touched without power or without EL3, and counts frames only when clock, PHY and receiver are set as Samsung sets them. Compiles the kernel's own source. Needs a C compiler."""
+touched without power or without EL3, or its PHY without its supplies or while isolated, and counts frames only when clock, PHY and
+receiver are set as Samsung sets them; the run-once file and the second CPU that watches each step have their own cases. Compiles the kernel's own source. Needs a C compiler."""
 import os
 import re
 import subprocess
@@ -21,7 +22,7 @@ C = r'''
 typedef uintptr_t vm_offset_t;
 static uint32_t cmgp[0x400], per1[0x400], top[0x1000];
 static vm_offset_t cm_cmgp = (vm_offset_t)cmgp, cm_peric1 = (vm_offset_t)per1, cm_top = (vm_offset_t)top;
-static char logs[8000];
+static char logs[40000];
 static void cm_log(const char *f, ...) { va_list a; size_t n = strlen(logs); va_start(a, f);
 	vsnprintf(logs + n, sizeof(logs) - n, f, a); va_end(a); assert(strlen(logs + n) < 199); strcat(logs, "\n"); }
 void delay(int us);
@@ -36,7 +37,20 @@ enum { B_CMU, B_SYS, B_CS3, B_CS4, B_PHY, B_N };
 static vm_offset_t cm_pmu = (vm_offset_t)pmu, cm_cmu, cm_sys, cm_csi[2], cm_phy;
 static int rxon, el3, el3_no, pwr_no, pd_was, smcs[2], pm_no;
 static uint8_t mp[256];
-static void gate(void) { mprotect(blk, B_N * 0x4000, rxon && el3 ? PROT_READ | PROT_WRITE : PROT_NONE); }
+static int phy_live(void) { return (pmu[0x710 / 4] & 1) && (mp[0x50] & 0xC0) && (mp[0x57] & 0xC0); }
+static void gate(void) { mprotect(blk, B_N * 0x4000, rxon && el3 ? PROT_READ | PROT_WRITE : PROT_NONE);
+	if (rxon && el3 && !phy_live()) { mprotect(blk + B_PHY * 0x4000, 0x4000, PROT_NONE); } }
+/* the file on the flash and the second CPU, as 0270 declares them */
+#define CM_FILE "/private/var/.s21cam"
+#define CM_LINE 128
+static char file[CM_LINE], first_line[CM_LINE];
+static int iso_no, file_is, file_no, file_lies, notes, watch_no, in_step;
+static int cm_file_read(char l[CM_LINE]) { if (file_no == 1) { return -1; } if (!file_is) { return 1; } memcpy(l, file, CM_LINE); return 0; }
+static int cm_file_write(const char l[CM_LINE]) { assert(!in_step); notes++;
+	if (file_no == 2 || (file_no > 2 && notes >= file_no)) { return -1; }
+	if (!file_lies) { memcpy(file, l, CM_LINE); file_is = 1; } if (!first_line[0]) { memcpy(first_line, l, CM_LINE); } return 0; }
+static int cm_watched(int (*fn)(void)) { uint64_t t = now_us; int r; if (watch_no) { return -100; }
+	in_step = 1; r = fn(); in_step = 0; assert(now_us - t < 15000); return r; }
 static uint64_t cm_smc(uint64_t on)
 {
 	assert(rxon && on < 2);
@@ -50,6 +64,7 @@ int s21_pmic_wr(unsigned sp, unsigned ty, unsigned r, uint8_t v)
 {
 	assert(!sp && ty == 1 && (r == 0x50 || r == 0x57) && (mp[r] & 0x3F) == (v & 0x3F));
 	if (pm_no != 2) { mp[r] = v; }
+	gate();
 	return 0;
 }
 #include "tables.h"
@@ -115,6 +130,7 @@ static uint64_t rx_since[2];
 static int phy_ok(int i)
 {
 	uint32_t *p = BL(B_PHY) + (0x2B00 + 0x800 * i) / 4, *b = BL(B_PHY) + 0x1000 / 4;
+	if (!phy_live()) { return 0; }
 	int ok = p[0] == 1 && p[1] == 0x1450 && p[2] == 1 && p[3] == 0xEA40 && p[4] == 2 && p[5] == 0x8600 && p[6] == 0x4000 && p[12] == 0x301 &&
 	    b[0] == 0x10 && b[1] == 0x110 && b[2] == 0x3223;
 	for (int l = 1; l <= 4; l++) {
@@ -143,6 +159,9 @@ static void rx_world(void)
 		rxon = el3 = 0; gate();
 	}
 	pmu[0x1E84 / 4] = (uint32_t)rxon;
+	if (iso_no) { pmu[0x710 / 4] &= ~1U; }
+	assert(!(pmu[0x710 / 4] & 1) || phy_live());    /* the isolation only goes with both supplies on */
+	gate();
 	if (!rxon || !el3) { return; }
 	if (rxbusy) { BL(B_CMU)[0x600 / 4] |= 0x10000; }
 	for (int i = 0; i < 2; i++) {
@@ -253,8 +272,16 @@ int main(int argc, char **argv)
 	mp[0x50] = 0xC6; mp[0x57] = 0x2C;       /* LDO13 as in log 148 */
 	 pmu[0x710 / 4] = 0x4; top[0x104C / 4] = 0x10000007; top[0x1848 / 4] = 0x10000003;
 	top[0x28C / 4] = 0xA0000000 | 102 << 16 | 2 << 8 | 1;
-	if (!strcmp(t, "domon")) { pmu[0x1E80 / 4] = 1; delay(1); el3 = 1; gate(); BL(B_CMU)[0x600 / 4] = 0x10; BL(B_CMU)[0x1800 / 4] = 2;
+	if (!strcmp(t, "domon")) { pmu[0x1E80 / 4] = 1; delay(1); el3 = 1; mprotect(blk, B_N * 0x4000, PROT_READ | PROT_WRITE); BL(B_CMU)[0x600 / 4] = 0x10; BL(B_CMU)[0x1800 / 4] = 2;
 		BL(B_CMU)[0x31B4 / 4] = 6; BL(B_CMU)[0x31B8 / 4] = 6; BL(B_PHY)[0x400] = 5; BL(B_SYS)[0x500 / 4] = 1; el3 = 0; gate(); pd_was = 1; }
+	if (!strcmp(t, "again")) { strcpy(file, "run 1 step 9 tele 3x: PHY first read"); file_is = 1; }
+	if (!strcmp(t, "newrun")) { strcpy(file, "run 12 step 9 tele 3x: PHY first read"); file_is = 1; }
+	if (!strcmp(t, "fileno")) { file_no = 1; }
+	if (!strcmp(t, "filero")) { file_no = 2; }
+	if (!strcmp(t, "filelate")) { file_no = 9; }
+	if (!strcmp(t, "filelies")) { file_lies = 1; }
+	if (!strcmp(t, "nowatch")) { watch_no = 1; }
+	if (!strcmp(t, "isostuck")) { iso_no = 1; }
 	if (!strcmp(t, "pwrno")) { pwr_no = 1; }
 	if (!strcmp(t, "el3no")) { el3_no = 2; }
 	if (!strcmp(t, "el3off")) { el3_no = 1; }
@@ -282,9 +309,10 @@ int main(int argc, char **argv)
 	delay(1);
 	same = !memcmp(p0, pm, 256) && !memcmp(t0, top, sizeof t0);
 	if (memcmp(m0, mp, 256) || (memcmp(u0, pmu, sizeof u0) && el3_no == 0)) { same = 0; }
-	if (cm_level < 3) { assert(!smcs[0] && !smcs[1] && !rxon); }
+	if (rxon) { mprotect(blk, B_N * 0x4000, PROT_READ | PROT_WRITE); }
+	if (cm_level < 3) { assert(!notes && !smcs[0] && !smcs[1] && !rxon); }
 	if (pd_was) {                           /* found on: left on, as it was */
-		assert(rxon && !smcs[0] && smcs[1] == 2 && BL(B_CMU)[0x600 / 4] == 0x10 && BL(B_CMU)[0x1800 / 4] == 2 && BL(B_CMU)[0x31B4 / 4] == 6 &&
+		assert(rxon && !smcs[0] && smcs[1] == 4 && BL(B_CMU)[0x600 / 4] == 0x10 && BL(B_CMU)[0x1800 / 4] == 2 && BL(B_CMU)[0x31B4 / 4] == 6 &&
 		    BL(B_CMU)[0x31B8 / 4] == 6 && BL(B_PHY)[0x400] == 5 && !BL(B_PHY)[0x401] && BL(B_SYS)[0x500 / 4] == 1 && !(BL(B_CS3)[1] & 1));
 	} else if (!el3_no) { assert(!rxon); }
 	for (int i = 0; i < 0x400; i++) {       /* pins: function and pull always, level only where it is driven */
@@ -293,11 +321,67 @@ int main(int argc, char **argv)
 	}
 	if ((per1[0x44 / 4] & 8) != 8) { same = 0; }
 	if (cm_level == 1) { assert(!nsaid[0] && !nsaid[1]); }
-	else if (cm_level == 3) { assert(strcmp(t, "good") || (runs[0] == 2 && runs[1] == 2)); }
+	else if (cm_level == 3) { assert(strcmp(t, "good") || (runs[0] == 1 && runs[1] == 1)); }
 	else if (!strcmp(t, "good")) { check_said(0, 1); check_said(1, 1); assert(runs[0] == 1 && runs[1] == 1); }
 	else if (!strcmp(t, "partner") || !strcmp(t, "nostream")) { check_said(0, 2); check_said(1, 2); }
+	if (cm_level == 3 && !strcmp(t, "good")) {      /* the file ends with the end, and began before anything was touched */
+		assert(!strncmp(first_line, "run 1 step 1 all: begin", 24) && strstr(file, " all: end"));
+	}
+	if (!strcmp(t, "again") || !strcmp(t, "fileno") || !strcmp(t, "filero") || !strcmp(t, "filelies")) {
+		assert(!rxon && !smcs[1] && now_us < 100 && !nsaid[0] && !nsaid[1]);     /* nothing was touched */
+	}
 	assert(!left_on);                       /* the power never goes while it streams */
 	printf("%d %d %d%d\n%s", same, order_ok, ons[0], ons[1], logs);
+	return 0;
+}
+'''
+
+# the second CPU, with real threads: a step that returns, one that never does, and nobody watching
+G = r'''
+#include <assert.h>
+#include <pthread.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+typedef int boolean_t, wait_result_t;
+#define FALSE 0
+#define CM_NOWATCH (-100)
+static int cm_stepno = 7;
+static __thread int off;                /* this thread's interrupts */
+static __thread uint64_t since;
+static volatile int fired, ran, gap;
+static uint64_t cm_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return (uint64_t)t.tv_sec * 1000000 + (uint64_t)t.tv_nsec / 1000; }
+static boolean_t ml_set_interrupts_enabled(boolean_t on)
+{
+	int was = !off;
+	if (on && off && cm_us() - since > 33000) { gap++; }     /* the kernel would panic here */
+	if (!on && !off) { since = cm_us(); }
+	off = !on;
+	return was;
+}
+static void cm_wait(unsigned ms) { assert(!off); usleep(ms * 1000); }
+#define cm_log(...) printf(__VA_ARGS__), printf("\n")
+static void cm_reset(void) { assert(off); fired = 1; fflush(stdout); pthread_exit(NULL); }
+#include "guard.c"
+static int quick(void) { assert(off && gd_state == GD_RUNNING); ran++; return ran; }
+static int slowish(void) { uint64_t t = cm_us(); ran++; while (cm_us() - t < 3000) { } return -1; }
+static int stuck(void) { assert(off); ran++; while (!fired) { } return 0; }
+static void *guard(void *a) { cm_guard(a, 0); return NULL; }
+int main(int argc, char **argv)
+{
+	pthread_t t;
+	const char *c = argc > 1 ? argv[1] : "";
+	if (!strcmp(c, "nobody")) { assert(cm_watched(quick) == CM_NOWATCH && !ran && !off); return 0; }
+	assert(!pthread_create(&t, NULL, guard, NULL));
+	if (!strcmp(c, "stuck")) { uint64_t a = cm_us(); (void)cm_watched(stuck); a = cm_us() - a; assert(fired && ran == 1 && a > 15000 && a < 500000); return 0; }
+	for (int i = 1; i <= 150; i++) { assert(cm_watched(quick) == i && !off); }
+	assert(cm_watched(slowish) == -1 && ran == 151);
+	__atomic_store_n(&gd_quit, 1, __ATOMIC_SEQ_CST);
+	pthread_join(t, NULL);
+	assert(!fired && !gd_want && gd_state == GD_IDLE);
 	return 0;
 }
 '''
@@ -337,38 +421,61 @@ CASES2 = {
     'nack': ('11', ('tele 3x: global table stopped at', '(0a7a)', OK[2], 'global table stopped at', 'done'), 0),
     'nackon': ('11', ('stream on was refused', 'stream off refused', OK[2], 'done'), 0),
 }
-def two(*w):
-    return ALONE + ('tele 3x: ',) + w + ('tele 10x: ',) + w + ('done',)
-
-
-ALONE = ('tele 3x: start 0, ', ' = streaming', 'tele 10x: start 0, ', ' = streaming')
 UP = 'receiver up at 331 MHz'
 GOT = "frames of the sensor's 1"
-# s21cam=3: both sensors alone first; then again with the receiver, whose failures must not change the sensor's own count
+FIRST = 'PHY answers, bias 0 0 0, isolation was 4, resets were 0'
+DRY = ('run 1 step 1 all: begin', 'step 2 tele 3x: domain on', 'tele 3x: EL3 opens the domain', 'tele 3x: clock', 'tele 3x: receiver version',
+       'tele 3x: PHY supplies', 'tele 3x: PHY isolation off', 'tele 3x: receiver reset', 'tele 3x: PHY held in reset', 'tele 3x: PHY first read',
+       'tele 3x: PHY answers', 'tele 3x: PHY settings', 'tele 3x: PHY out of reset', 'tele 3x: receiver settings', 'tele 3x: receiver on', UP,
+       'tele 3x: receiver off', 'tele 3x: PHY off', 'tele 3x: PHY isolated', 'tele 3x: PHY supply 57 off', 'tele 3x: clock back',
+       'tele 10x: domain on', UP, 'tele 10x: PHY isolated', 'receivers alone: 2 of 2 came up')
+
+
+def two(*w):
+    return DRY + ('tele 3x: sensor on',) + w + ('tele 10x: sensor on',) + w + ('all: end', 'done')
+
+
+def none(why, *more):
+    """neither receiver came up by itself: the sensors are never touched"""
+    return ('tele 3x: ' + why, 'tele 10x: ' + why, 'receivers alone: 0 of 2 came up', 'stopped before the sensors') + more
+
+
+# s21cam=3: the receivers alone, then each sensor with its own, then once with the other when it saw nothing
 CASES3 = {
-    'good': ('11', two('PHY supplies found at c6 and 2c', UP, '(domain was off, clock was 7/3)', ' = streaming', GOT, ' = receiving', 'after 200 ms 00000000/06', 'stream off (counter ff)'), 4),
-    'domon': ('11', two(UP, '(domain was on', ' = streaming', GOT, ' = receiving'), 4),
-    'norx': ('11', ALONE + ('tele 3x: ', UP, '= NO frame got in', 'tele 10x: ', UP, '= NO frame got in', 'tele 3x: now with the other receiver, CSIS4', UP,
-                    '= NO frame got in', 'tele 10x: now with the other receiver, CSIS3', UP, '= NO frame got in', 'done'), 6),
-    'crossed': ('11', ALONE + ('tele 3x: ', UP, '= NO frame got in', 'tele 10x: ', UP, '= NO frame got in', 'other receiver, CSIS4', UP, ' = receiving',
-                       'other receiver, CSIS3', UP, ' = receiving', 'done'), 6),
-    'ldooff': ('11', two('PHY supplies found at 0a and 2c', UP, ' = receiving'), 4),
-    'ldolow': ('11', two('PHY supply 50 is at c2', ' = streaming'), 4),
-    'rxerr': ('11', two(UP, ' = streaming', GOT, '= frames WITH errors', 'after 200 ms 00000010'), 4),
-    'pwrno': ('11', two('the CSIS domain did not power up', ' = streaming'), 4),
-    'el3no': ('11', two('EL3 did not open the CSIS domain (7)', ' = streaming'), 4),
-    'el3off': ('11', ALONE + (UP, ' = receiving', 'EL3 refused the power down (7)', 'stopping: something was not put back', 'done'), 3),
-    'ldov': ('11', two('PHY supply 57 is at 1c', ' = streaming'), 4),
-    'ldohigh': ('11', two('PHY supply 50 is at 14', ' = streaming'), 4),
-    'ldodrop': ('11', two('PHY supply 50 did not turn on (0a -> 0a)', ' = streaming'), 4),
-    'ldoread': ('11', two('PHY supply 50 not readable', ' = streaming'), 4),
-    'pll': ('11', two('PLL_SHARED4 is not ready', ' = streaming'), 4),
-    'busy': ('11', ALONE + ('clock stayed busy', 'clock NOT restored', ' = streaming', 'stopping'), 3),
-    'partner': ('11', ('start 1, ', ' = streaming', 'start 1, ', ' = streaming', UP, '0 frames of', UP, 'start 1, ', ' = receiving', UP, UP,
-                       ' = receiving', 'done'), 4),
-    'other': ('11', ('start 0, ', ' = streaming', 'NOT a 3J1', 'tele 3x: receiver up', ' = receiving', 'done'), 2),
-    'nostream': ('11', ('no sensor streamed, the receiver is not tried', 'done'), 0),
-    'nackon': ('11', ('stream on was refused', 'no sensor streamed', 'done'), 0),
+    'good': ('11', two('PHY supplies found at c6 and 2c', FIRST, UP, '(domain was off, clock was 7/3)', ' = streaming', GOT, ' = receiving',
+                       'after 200 ms 00000000/06', 'stream off (counter ff)'), 2),
+    'newrun': ('11', two(' = receiving'), 2),
+    'domon': ('11', two('bias 5 0 0, isolation was 4, resets were 1', UP, '(domain was on', ' = streaming', GOT, ' = receiving'), 2),
+    'norx': ('11', DRY + ('tele 3x: ', UP, '= NO frame got in', 'tele 10x: ', UP, '= NO frame got in', 'tele 3x: now with the other receiver, CSIS4', UP,
+                    '= NO frame got in', 'tele 10x: now with the other receiver, CSIS3', UP, '= NO frame got in', 'done'), 4),
+    'crossed': ('11', DRY + ('tele 3x: ', UP, '= NO frame got in', 'tele 10x: ', UP, '= NO frame got in', 'other receiver, CSIS4', UP, ' = receiving',
+                       'other receiver, CSIS3', UP, ' = receiving', 'done'), 4),
+    'ldooff': ('11', two('PHY supplies found at 0a and 2c', UP, ' = receiving'), 2),
+    'rxerr': ('11', two(UP, ' = streaming', GOT, '= frames WITH errors', 'after 200 ms 00000010'), 2),
+    'partner': ('11', DRY + ('0 frames in', 'start 1, ', ' = streaming', ' = receiving', '0 frames in', 'start 1, ', ' = streaming', ' = receiving',
+                             'done'), 2),
+    'other': ('11', DRY + ('tele 3x: receiver up', 'start 0, ', ' = streaming', ' = receiving', 'NOT a 3J1', 'done'), 1),
+    'nostream': ('11', DRY + ('NOT streaming', '0 frames of', 'done'), 0),
+    'nackon': ('11', DRY + ('stream on was refused', 'done'), 0),
+    # stopped before the sensors
+    'ldolow': ('00', none('PHY supply 50 is at c2'), 0),
+    'ldov': ('00', none('PHY supply 57 is at 1c'), 0),
+    'ldohigh': ('00', none('PHY supply 50 is at 14'), 0),
+    'ldodrop': ('00', none('PHY supply 50 did not turn on (0a -> 0a)'), 0),
+    'ldoread': ('00', none('PHY supply 50 not readable'), 0),
+    'pwrno': ('00', none('the CSIS domain did not power up'), 0),
+    'el3no': ('00', none('EL3 did not open the CSIS domain (7)'), 0),
+    'pll': ('00', none('PLL_SHARED4 is not ready'), 0),
+    'isostuck': ('00', none('the PHY stayed isolated (00000004)'), 0),
+    'nowatch': ('00', none('nobody to watch the step, not done'), 0),
+    'el3off': ('00', (UP, 'EL3 refused the power down (7)', 'receivers alone: 1 of 2 came up, something was not put back', 'stopped before'), 0),
+    'busy': ('00', ('clock stayed busy', 'clock NOT restored', 'receivers alone: 0 of 2 came up, something was not put back'), 0),
+    'filelate': ('00', ('step 9 tele 3x: ', 'step not recorded, not done', 'receivers alone: 0 of 2 came up'), 0),
+    # once, or not at all
+    'again': ('00', ('already done once, not again. It got to: run 1 step 9 tele 3x: PHY first read',), 0),
+    'fileno': ('00', ('/private/var/.s21cam is not readable: the receiver test does not run',), 0),
+    'filero': ('00', ('did not take the first step: the receiver test does not run',), 0),
+    'filelies': ('00', ('does not read back: the receiver test does not run',), 0),
 }
 tables = re.search(r"<<'EOF_SWEET_SRC'\n(.*?)\nEOF_SWEET_SRC\n",
                    open(os.path.join(ROOT, 'xnu/patches/0272-s21-camera-3j1-tables.sh')).read(), re.S)[1]
@@ -392,10 +499,22 @@ with tempfile.TemporaryDirectory() as d:
             assert w in out[pos:], (case, w, out)
             pos = out.index(w, pos)
         assert 'NOT restored' not in out or case == 'busy', (case, out)
-        assert ('other receiver' in out) == (case in ('norx', 'crossed')), (case, out)
-        assert ('done' in out) == ('done' in want or case == 'busy'), (case, out)
+        assert ('other receiver' in out) == (case in ('norx', 'crossed') and level == ['3']), (case, out)
+        assert ('S21CAM1 done' in out) == ('done' in want), (case, out)
         assert all(len(x) < 200 for x in out.split('\n')), (case, out)
         if level:
             fr = [int(x) for x in re.findall(r'start \d, (\d+) frames in 6\d\d ms.* = streaming', out)]
             assert len(fr) == (CASES2 if level == ['2'] else CASES3)[case][2] and all(15 <= x <= 19 for x in fr), (case, out)
+    guard = src.split('/* HOST-GUARD-BEGIN', 1)[1].split('*/\n', 1)[1].split('/* HOST-GUARD-END', 1)[0].replace('"dsb sy"', '""')
+    for name, body in (('guard.c', guard), ('g.c', G)):
+        with open(os.path.join(d, name), 'w') as f:
+            f.write(body)
+    exe = os.path.join(d, 'g')
+    p = subprocess.run([CC, '-std=gnu11', '-O1', '-Wall', '-Wextra', '-Werror', '-pthread', '-I', d, os.path.join(d, 'g.c'), '-o', exe],
+                       capture_output=True, text=True)
+    assert p.returncode == 0, p.stderr
+    for case in ('', 'nobody', 'stuck'):
+        p = subprocess.run([exe, case], capture_output=True, text=True, timeout=60)
+        assert p.returncode == 0, (case, p.stderr)
+        assert ('step 7 did not come back in 15 ms: reset into the recovery' in p.stdout) == (case == 'stuck'), (case, p.stdout)
 print('camera: ok')

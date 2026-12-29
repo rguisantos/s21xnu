@@ -24,7 +24,7 @@ good = ns['macho'](0x10, [0xc000] + [0x4000] * (count - 1), b' '.join(mk.MARKS))
 
 def refused(why, *a):
     try:
-        mk.build(prev, *a, 's21cam=3', 3, 1)
+        mk.build(prev, *a, 's21cam=3 s21camrun=3', 3, 1)
     except SystemExit as e:
         assert why in str(e), str(e)
         return
@@ -32,7 +32,7 @@ def refused(why, *a):
 
 
 for k in (good, gzip.compress(good)):
-    files, info = mk.build(prev, k, mk.sha(good), 's21cam=3', 3, 1)
+    files, info = mk.build(prev, k, mk.sha(good), 's21cam=3 s21camrun=3', 3, 1)
 with tempfile.TemporaryDirectory() as d:
     out = os.path.join(d, 'k.zip')
     with zipfile.ZipFile(out, 'w') as z:
