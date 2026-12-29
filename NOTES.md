@@ -51,8 +51,18 @@ A kit of its own on purpose: it may hang the phone. Kit 126 has been merged into
   `kernel-52379083400`.
 - **Test kit 4, `alto-falante-4.zip`** (SHA256 6a8152cbde622a517e902a5dc9907e502f28055c006cd64b60d16048c4adbcdd, in the project's files): made with
   `tools/pack_sound.py` from that kernel (hash checked). Host tests pass; `preparar.sh` 1, 4, 4 topo and volta pass with stand-ins. Not run on the phone.
-- Next: the owner's log of step 4 with kit 4.
-- Left for iOS sound: a kernel audio device with a high-pass filter, limiter and volume ceiling; `SweetAudio.driver` writing to it, and a rebuilt root.
+- **Step 4 of kit 4 on the phone (log 149, 2026-12-28 20:53): the owner HEARD the four tones.** DMA 48010 Hz on try 1 (so the route was what stopped it, and the
+  ring is read with the SysMMU off), amplifier status 00400000, no hang, CPU peak 87 C. Even the -40 dB tone was heard.
+- **Step 5, iOS's sound (branch claude/alto-falante-som = claude/audio-mudo + claude/alto-falante-3; NOT run on the phone).** `s21snd=5 s21audio=1`: steps 1-3, the
+  amplifier set up, muted and off, then `/dev/s21-sound` (0666). `SweetAudio.driver` looks for it every 2 s and writes each buffer behind a 24-byte head (magic,
+  frames, host time due, volume 0-65536); without the node it drops the sound as before. The kernel keeps 0.68 s on a timeline of 48 kHz frames since clock
+  zero; a pump every 10 ms runs a 300 Hz 4th order high-pass, volume, limiter and a -12 dBFS ceiling (`s21sndtop=6..40`) into the DMA's ring 50 ms ahead; heard
+  70 ms after due, which the plug-in gives as its latency. Bottom speaker only, both channels mixed. Amplifier on only while there is sound (+3 s); faults read
+  5 times a second, three end it. `0268`: amplifiers into reset before restart, power-off and the recovery reboot.
+- The kernel's keep log had only `asked of object` lines from SweetAudio (48 of 48, logs 142-149); they now go to the process's own log alone.
+- `tools/test_sound.py` also plays: a made-up HAL and DMA, with drift, late writes, faults, a dead DMA. `tools/pack_sound_ios.py` makes the kit from kit 128;
+  its texts are in `docs/kit-alto-falante-ios`.
+- Left: the top speaker and stereo, more volume with a protection model, merging with the other kits (0260/0261 are also the video kit's numbers).
 
 ## Silent audio output for iOS (2026-12-28, branch claude/audio-mudo on top of claude/kit128-duet; WORKS on the phone, log 142)
 Full write-up, in Portuguese: `docs/audio-mudo.md`. YouTube in Safari stands at its first picture (owner, boot of log 139): no audio device, no clock.

@@ -115,11 +115,52 @@ aparelho. O que o log deve dizer:
 - `3: DMA` perto de 48000 Hz e nenhum bipe: o DMA anda, mas pode estar lendo zeros (tradução de endereços) ou o amplificador não abriu.
 - `3: DMA` em 0 nas duas tentativas: a rota não era a única causa; as linhas do estado do caminho dizem onde parou.
 
-## O que falta para o som do iOS
+## Resultado no aparelho: bipes (log 149, 28/12/2026, 20:53, `alto-falante-4.zip`)
 
-1. Ouvir os bipes no aparelho.
-2. Um dispositivo de áudio no kernel, com filtro, limitador e teto de volume, para proteger os alto-falantes.
-3. O plug-in `SweetAudio.driver` mandar o som para ele. Hoje ele só conta e descarta. Isso pede refazer a raiz do iOS.
+**O Romário ouviu os quatro bipes.** Não travou, com máxima de 87 °C e o iOS em uso.
+
+    3: DMA 24016 frames in 500228 us = 48010 Hz (48000 wanted), status 8020000c uaif 01880015
+    4: tones done, amplifier status 00400000, DMA at 3320
+    END: step 4 of 4 good
+
+- **Provado:** o DMA andou na primeira tentativa e leu a nossa memória com a tradução de endereços desligada. Era a rota errada que o parava no kit 3.
+- O amplificador não acusou defeito. O primeiro bipe, 40 dB abaixo do máximo, já se ouve: o aparelho toca mais alto do que se esperava.
+
+## O som do iOS (etapa 5, ramo `claude/alto-falante-som`; ainda não rodou no aparelho)
+
+O caminho: app > `mediaserverd` > `SweetAudio.driver` > `/dev/s21-sound` > driver do kernel > alto-falante de baixo. Com `s21snd=5` o kernel faz as etapas
+1 a 3, prepara o amplificador, mudo e desligado, e cria `/dev/s21-sound`, uns 40 s depois de ligar.
+
+- **`SweetAudio.driver`** (a saída muda, `docs/audio-mudo.md`) procura esse dispositivo a cada 2 s. Quando ele aparece, cada pedaço de som vai para lá com
+  a hora em que deve tocar e o volume do iOS. Sem o dispositivo, ele conta o som e o descarta, como antes. `s21audio=1` põe a versão nova na raiz.
+- **No kernel**, uma tarefa acorda a cada 10 ms e enche a memória do DMA 50 ms à frente. O som sai 70 ms depois da hora, e o iOS é avisado disso para
+  a imagem esperar.
+- **Os relógios** do DMA e do processador vêm do mesmo cristal. Se mesmo assim se afastarem 5 ms, o driver acerta a posição e conta um `slip`.
+
+### Proteção do alto-falante
+
+- Filtro que corta os graves abaixo de 300 Hz (24 dB por oitava).
+- Teto de -12 dB, o nível do último bipe (`s21sndtop=6..40` muda), com limitador.
+- Ganho e corrente mais baixos do amplificador, como nos bipes.
+- As falhas que o amplificador avisa (curto, calor, reforço) são lidas 5 vezes por segundo; na terceira, o som acaba até o próximo boot.
+- Só fica ligado enquanto há som, mais 3 s. Antes de reiniciar ou desligar, os dois amplificadores voltam ao reset (`0268`).
+
+### O que o log deve dizer
+
+| Linha | Quer dizer |
+|---|---|
+| `snd: S21SND 5: /dev/s21-sound is there` | O kernel está pronto |
+| `sweetaudio: S21SPK1 the speaker is the kernel's` | O serviço de som achou o alto-falante |
+| `5: sound begins, amplifier on in N us` | O primeiro som chegou |
+| `5: sound ends after N ms: ... late, ... slips, peak ...` | Quanto tocou, quanto chegou tarde e o nível |
+| `5: amplifier fault`, `the DMA stopped` | Defeito; o som para |
+
+## O que falta depois
+
+1. Ouvir o som do iOS no aparelho, e acertar volume e atraso pelo log.
+2. O alto-falante de cima, e então o estéreo.
+3. Mais volume, com o ganho do amplificador e um modelo de proteção.
+4. Juntar com os outros kits. Os números `0260` e `0261` também são do kit de vídeo.
 
 ## Origem
 

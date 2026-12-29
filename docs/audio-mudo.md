@@ -63,7 +63,7 @@ Pacote `audio-mudo-1.zip`: SHA-256 `b5dc62762d08afc523feba163636ae022b450c2af78b
 
 - O `mediaserverd` pode cair em laço e deixar o iOS lento. O Android, a recovery e o modem não são tocados.
 - O `BTAudioHALPlugin.driver` continua afastado: som por Bluetooth é outra etapa.
-- O vídeo anda sem som. Quando o alto-falante funcionar, o `SweetAudio` passa a escrever no driver dele.
+- O vídeo anda sem som. No ramo `claude/alto-falante-som`, o `SweetAudio` passa a entregar o som ao alto-falante (`docs/alto-falante.md`).
 
 ## Testes no computador
 

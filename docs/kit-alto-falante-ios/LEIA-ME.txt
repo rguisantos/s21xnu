@@ -1,0 +1,44 @@
+Som do iOS no alto-falante do S21 Ultra, teste 1
+
+ESTE PACOTE AINDA NÃO RODOU NO APARELHO. O caminho até o alto-falante já rodou: são os
+quatro bipes do kit 4 (log 149). O que é novo é o som do iOS passar por ele.
+É a BOOT do kit 128 com outro kernel.
+
+ANTES
+  Bateria acima de 50%, aparelho frio e SEM cabo USB.
+  Envie os logs pendentes: cada boot do iOS escreve por cima.
+  No Termux, uma vez só: pkg install python openssl unzip
+
+TESTE (só no Termux, dentro da pasta deste kit)
+    bash preparar.sh
+    su -c 'sh /cache/s21xnu/s21-troca.sh teste'
+  O script pega o calliope_sram.bin do seu próprio aparelho e o põe na BOOT.
+  Não compartilhe a BOOT montada: ela leva firmware da Samsung.
+  1. Espere 2 minutos depois de o iOS aparecer.
+  2. Abra um vídeo no YouTube, pelo Safari, por 1 minuto.
+  3. No meio do vídeo, aperte Volume - e Volume + algumas vezes.
+  4. Volte pela Fox: Volume + e Volume - por 3 segundos. Depois envie o log.
+  Só toca o alto-falante de BAIXO, e baixo de propósito: o volume máximo é o do último
+  bipe. Se sair chiado, estalo forte ou cheiro de quente, desligue.
+
+O QUE ELE MUDA
+  O iOS ganha uma versão nova da saída de áudio que o audio-mudo-1.zip pôs lá. Ela fica
+  no iOS. Com os outros kits não há alto-falante, e ela continua muda, como hoje.
+
+PROTEÇÃO DO ALTO-FALANTE
+  Os graves abaixo de 300 Hz são cortados, nenhuma amostra passa de -12 dB, e o
+  amplificador fica no ganho mais baixo. Três avisos de defeito dele desligam o som até o
+  próximo boot. Sem som por 3 segundos, ele desliga sozinho.
+
+SE TRAVAR
+  Segure Volume para baixo e o botão de ligar até reiniciar.
+
+VOLTAR (na Fox)
+  mount /cache
+  sh /cache/s21xnu/s21-log.sh volta
+Depois, no Android, instale de novo o kit que você usa. O kit 128 está aqui, no app
+S21 Kits ou no Termux:
+  bash preparar.sh volta     e depois o mesmo "teste"
+
+NO LOG, procure "snd: S21SND 5:" e "S21SPK1". Explicação em docs/alto-falante.md.
+Kernel: github.com/rguisantos/s21xnu, run @RUN@.
