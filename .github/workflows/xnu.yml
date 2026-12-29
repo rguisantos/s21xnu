@@ -247,6 +247,7 @@ jobs:
           grep -q '^s21_wifi_rest(int on)' dxb/xnu/bsd/dev/redwood_bcm4375.c
           for s in 'crash:cool real MHz' 'S21COOL3 power save on' 'gave up resting'; do LC_ALL=C grep -aqF "$s" $K; done
           grep -q 's21_c2_idle(cpu_data_ptr)' dxb/xnu/osfmk/arm64/cpu.c
+          grep -q 's21_c2_irq(intid)' dxb/xnu/osfmk/arm64/sleh.c
           grep -q 's21_c2_woken(cpu_data_ptr);' dxb/xnu/osfmk/arm/arm_init.c
           xcrun nm $K | grep '_s21_c2_woken' > /dev/null
           for s in 'crash:cool S21C2 cores that may rest deep' 'crash:cool counted MHz' 'coreduetd capped' 'fb   cool: stream %s' 'fb   cool: disk %us'; do LC_ALL=C grep -aqF "$s" $K; done

@@ -37,6 +37,10 @@ mesmo quando o próximo prazo está a mais de 4 ms: arma o temporizador do SoC (
 hypervisor. A volta usa a entrada do `CPU_ON` e o caminho da própria Apple (`resume_idle_cpu`, `arm_init_idle_cpu`). O núcleo 0 nunca vai. Três recusas seguidas, e
 aquele núcleo fica com o WFI. Antes de tudo, o kernel confere o temporizador e a entrada; se algo não bate, nada dorme.
 
+Uma segunda leitura do código (29/12) achou, e foi corrigido antes de compilar: interrupções do temporizador não preparadas no GIC antes do teste dele, o bit 14
+partilhado pelos núcleos 6 e 7 (a tabela da Samsung, lida de novo, não limpa nada ali), três corridas de memória, e um giro sem fim se o firmware
+respondesse sem dormir. Fica para depois: `pe_init_fiq()` inteiro a cada volta é mais do que o preciso.
+
 Dedução, não medida: pelas contas da árvore de dispositivos, a fuga dos oito núcleos é de uns 0,6 W.
 
 Fases, a partir de 100 s: `as kit 3`, `coreduetd capped` e, no segundo item, `X1 rests deep`, `A78s too` e `A55s too`. Um núcleo que não volta em 3 s além do

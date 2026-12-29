@@ -320,7 +320,7 @@ assert "bigbusy >= 85, now);\n" in gov and 'maxbusy >= 85, now)' not in gov
 
 # the deep rest (osfmk/arm64/s21_c2.c, whole file) against a made-up chip: what is set before a core goes and after it is back
 c2 = re.sub(r'^#include .*\n', '', new_side('osfmk/arm64/s21_c2.c'), flags=re.M)
-i, j = c2.index('static int32_t __attribute__((noinline))\nc2_suspend(void)'), c2.index('/* from cpu_idle(), interrupts masked.')
+i, j = c2.index('static int32_t __attribute__((noinline))\nc2_suspend(void)'), c2.index('/*\n * From cpu_idle(), interrupts masked.')
 asm = c2[i:j]
 assert '0xC4000001ULL' in asm and 'C2_STATE' in asm and 'C2_ENTRY' in asm and 'hvc #0' in asm
 c2 = c2[:i] + 'static int32_t c2_suspend(void);\n' + c2[j:]
@@ -335,14 +335,16 @@ DEEP = r"""
 typedef uintptr_t vm_offset_t; typedef size_t vm_size_t;
 typedef struct { unsigned cpu_number; uint64_t rtcPop; } cpu_data_t;
 #define DSB_SY 0
+#define DSB_ISH 0
 #define ISB_SY 0
+#define os_atomic_load(p, o) __atomic_load_n(p, __ATOMIC_SEQ_CST)
 #define __builtin_arm_dsb(x) ((void)0)
 #define __builtin_arm_isb(x) ((void)0)
 #define __builtin_arm_wfe() ((void)0)
 #define os_atomic_xchg(p, v, o) __atomic_exchange_n(p, v, __ATOMIC_SEQ_CST)
 #define os_atomic_store(p, v, o) __atomic_store_n(p, v, __ATOMIC_SEQ_CST)
 #define os_atomic_andnot(p, v, o) __atomic_fetch_and(p, ~(v), __ATOMIC_SEQ_CST)
-static uint64_t now = 1000, sys[3] = { 11, 22, 33 };
+static uint64_t now = 1000, sys[3] = { 11, 22, 0 };
 static uint64_t *sysreg(const char *n) { return &sys[n[0] == 'T' ? 0 : n[0] == 'C' ? 1 : 2]; }
 #define __builtin_arm_rsr64(n) (*sysreg(n))
 #define __builtin_arm_wsr64(n, v) (*sysreg(n) = (v))
@@ -363,23 +365,24 @@ void sweet_mali_log_str(const char *s) { assert(strlen(s) < 190); strcpy(last, s
 void pe_init_fiq(void) { gic_ups++; }
 """ + c2.replace('__asm__ volatile ("sev");', '') + r"""
 static jmp_buf reset; static int answer, went; static unsigned who;     /* answer 1: the power goes; else what the call returns */
+static uint32_t rested_bits(void) { return pig[0x200 / 4]; }
 static int32_t c2_suspend(void) {
 	uint32_t *l = &mct[(0x300 + 0x100 * who) / 4];
-	assert(l[0x20 / 4] == 3 && l[0x34 / 4] == 1 && (l[2] >> 31) && (pig[0x200 / 4] >> who & 1) && c2[who].asleep && !c2_lock);
+	assert((rested_bits() & ~(1u << who)) == 0 && l[0x20 / 4] == 3 && l[0x34 / 4] == 1 && (l[2] >> 31) && (pig[0x200 / 4] >> who & 1) && c2[who].until > now && !c2_lock);
 	went++;
 	if (answer != 1) return answer;
-	now += 5000000; sys[0] = sys[1] = sys[2] = 0xdead;
+	now += 5000000; sys[1] = 0xdead; sys[2] = 0xa001;
 	longjmp(reset, 1);
 }
 static bool idle(unsigned cpu, uint64_t in) {
 	cpu_data_t d = { cpu, now + in };
-	who = cpu;
-	if (setjmp(reset)) { s21_c2_woken(&d); return true; }
+	who = cpu; pig[0x108 / 4] = 0xffff; pig[0x208 / 4] = 0; pig[0x10c / 4] = 0;       /* everything pending: only its own may be cleared */
+	if (setjmp(reset)) { s21_c2_woken(&d); assert(pig[0x10c / 4] == (who < 6 ? 0x101u << who : 1u << who)); return true; }
 	return s21_c2_idle(&d);
 }
 static void still(unsigned cpu) {      /* nothing of a rest is left */
 	uint32_t *l = &mct[(0x300 + 0x100 * cpu) / 4];
-	assert((l[0x20 / 4] & 7) == 0 && !(pig[0x200 / 4] >> cpu & 1) && !c2[cpu].asleep && !c2_lock && sys[0] == 11 && sys[1] == 22 && sys[2] == 33);
+	assert((l[0x20 / 4] & 7) == 0 && l[0x34 / 4] == 0 && !(pig[0x200 / 4] >> cpu & 1) && !c2[cpu].until && !c2_lock && sys[1] == 22 && sys[2] == 0);
 }
 int main(int argc, char **argv) {
 #ifdef DEAD_TIMER
@@ -401,7 +404,10 @@ int main(int argc, char **argv) {
 		uint32_t id = 32 + 0x3b3 + i;
 		assert(((uint64_t *)gicd)[(0x6000 + 8 * id) / 8] == (uint64_t)i << 8 && ((uint8_t *)gicd)[0x400 + id] == 0xa0);
 	}
-	assert(gicd[(0x100 + 0x3d0 / 32 * 4) / 4] != 0);
+	assert(gicd[(0x100 + 0x3d0 / 32 * 4) / 4] != 0 && gicd[(0x180 + 0x3d0 / 32 * 4) / 4] != 0);
+	mct[(0x300 + 0x500 + 0x20) / 4] = 3; mct[(0x300 + 0x500 + 0x34) / 4] = 1;                /* its interrupt taken after all: the cause ends */
+	assert(s21_c2_irq(979 + 5) && (mct[(0x300 + 0x500 + 0x20) / 4] & 7) == 0 && mct[(0x300 + 0x500 + 0x34) / 4] == 0);
+	assert(!s21_c2_irq(979) && !s21_c2_irq(987) && !s21_c2_irq(500));
 	answer = 1;
 	assert(!idle(0, 9000000) && !idle(4, 9000000) && !idle(7, 3000000) && went == 0);      /* CPU 0, one not asked for, too short */
 	assert(idle(7, 9000000) && went == 1 && gic_ups == 1 && c2[7].back == 1 && c2[7].rested >= 5000000); still(7);
@@ -413,7 +419,7 @@ int main(int argc, char **argv) {
 	for (int i = 0; i < 3; i++) { assert(idle(5, 9000000)); still(5); }
 	assert(!idle(5, 9000000) && c2_mask == 0xde);                    /* three refusals: this core stays with WFI */
 	s21_c2_say(); assert(strstr(last, " 7:2/3 1 0") && strstr(last, " 5:0/3 3 -3"));
-	assert(s21_c2_lost() == 0); c2[6].asleep = 1; c2[6].until = now; now += 4000000000ULL; assert(s21_c2_lost() == 6); c2[6].asleep = 0;
+	assert(s21_c2_lost() == 0); c2[6].until = now; now += 4000000000ULL; assert(s21_c2_lost() == 6); c2[6].until = 0; assert(s21_c2_lost() == 0);
 	low[2] ^= 4; assert(!idle(7, 9000000));                         /* somebody wrote over the entry */
 	printf("deep rest ok\n");
 	return 0;
