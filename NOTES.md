@@ -1,7 +1,12 @@
 # iOS 16 on sweet (Redmi Note 10 Pro, SM7150) & Galaxy S21 Ultra (p3s, Exynos 2100) - working notes
 
-## Heat (2026-12-29, branch claude/calor-1 on top of claude/audio-mudo; kit 1 run, log 154; kit 2 NOT run)
+## Heat (2026-12-29, branch claude/calor-1 on top of claude/audio-mudo; kits 1 and 2 run, logs 154 and 155; kit 3 NOT run)
 Full write-up, in Portuguese: `docs/calor.md`. Owner: the phone gets very hot every time iOS runs.
+- **Log 155, kit 2 (observed).** No hang, 19 blocks off, none refused. Idle 4706 mW, npu off 4719, camera off 4604, codec off 4523, dark 4369, bright 4600,
+  memory at 1352 MHz 4099; then 3.9-4.3 W at 76-78 C. First minute still 85-87 C at 6.4-7.3 W. `cl1 asked 533 MHz, now 1040 MHz` (read right after asking).
+- **Kit 3** (`S21COOL3`, not run). Blocks off at 20 s; the DSU follows the clusters by the DT dm-tables (`s21dsu`), never over 1586 MHz; `s21mif=676000` is now a
+  floor, the memory follows clusters, GPU and touch; `s21wifips=1` sets `WLC_SET_PM 2` once joined and gives up if the network is lost (0160 had forced 0).
+  Up before the clusters, down 500 ms after. Phases from 100 s: as kit 2, cache follows, memory low, wifi rests. `real MHz` reads the clocks back, to settle 533/1040.
 - **Log 154, kit 1 (observed).** before 5674 mW, fixed 5495, fixed again 5590: 0.1-0.2 W saved, no cooler (87-92 C). 533 MHz at step 5 still 5.4-5.8 W.
   Every one of the 27 power domains read is on (camera, NPU, vision, codec). Panel about 0.5 W (inferred, the phase was touched).
 - **Kit 2** (built: run 52534031215 on 4e4cdbb, kernel `05373b9739677da9…`). `s21pd=` powers unused blocks off (`bsd/dev/s21_cool_pd.c`, 1 NPU and vision, 2 camera, 4 codec and m2m), Samsung's order. An off block must never be
@@ -18,7 +23,7 @@ Full write-up, in Portuguese: `docs/calor.md`. Owner: the phone gets very hot ev
 - Built: run 52456454017 on e3ed11a (macos-15-intel), SUCCESS, kernel `77e3e3b81853adaf…`, artifact `kernel-52456454017` 18117744176.
 - That build's lines began with `dvfs cool:`; the kept room for `dvfs` is full of Wi-Fi lines ~20 s after the start (logs 143, 147), long before the
   phases. `tools/pack_calor.py` changes the words in the binary (same length, text only); `0280` has the new words for the next build.
-- `tools/pack_calor.py` makes `calor-2.zip` from kit 128's BOOT (`calor-1.zip`: at 45dce5c).
+- `tools/pack_calor.py` makes `calor-3.zip` from kit 128's BOOT (`calor-1.zip`: at 45dce5c, `calor-2.zip`: at 7162f3b).
 
 ## Silent audio output for iOS (2026-12-28, branch claude/audio-mudo on top of claude/kit128-duet; WORKS on the phone, log 142)
 Full write-up, in Portuguese: `docs/audio-mudo.md`. YouTube in Safari stands at its first picture (owner, boot of log 139): no audio device, no clock.

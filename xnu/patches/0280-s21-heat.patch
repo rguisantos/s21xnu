@@ -6,22 +6,23 @@ S21 Ultra (p3s): heat (S21COOL1). What logs 133-152 showed, and what this does a
    return to the big cores as soon as their priority is raised (osfmk/kern/s21_cool.c). The X1 rests from step 2 (82 C) on.
 2) The A78 and X1 clusters never went under 1040 MHz; Samsung's least is 533, which kit 126 already used at step 5. It is
    now their idle clock. With no touch for 3 s, load alone takes them no further than 1456 MHz.
-3) The memory stays at 3172 MHz from the bootloader on, where Samsung goes down to 421. s21mif=1352000 asks for a lower
-   clock once, 45 s after the start. Off by default: never tried on this phone.
+3) s21mif=<kHz> (0 = leave it alone): the memory stood at the bootloader's 3172 MHz; it now takes this clock when nothing asks for
+   more, and rises with the clusters, the GPU and a finger. The shared cache (DSU) stood at 1586 MHz; it follows the clusters by
+   the device tree's own table (s21dsu=0 leaves it). s21wifips=1: the Wi-Fi chip sleeps between beacons once joined.
 4) "crash:cool" lines (that log room is the one still free late in a run) every 10 s (power, load of each core, clocks, temperatures), where a busy process is, and which
    blocks of the chip have power (read only).
 5) s21pd=<bits> (off by default): log 154 read every power domain as on. The blocks that nothing here uses go off, children first,
    in the order of Samsung's kernel (bsd/dev/s21_cool_pd.c): 1 NPU and vision, 2 camera, 4 codec and memory-to-memory. A timer on
    another core resets into the recovery if a step hangs. Kits that use the camera or the codec must leave their bit out.
-6) s21coolab=1: from 150 s on, unplugged and untouched, phases of 30 s with the mean battery power of each: idle twice, each
-   group off, the panel at its least level and back, and with s21mif the memory at its lower clock, last. Off by default.
+6) s21coolab=1: from 100 s on, unplugged and untouched, four phases of 30 s with the mean battery power of each: as kit 2, the
+   cache following, the memory low, the Wi-Fi at rest. Off by default.
 
 s21cool=0 turns 1 and 2 off, s21coolmon=0 turns the lines of 4 off. The thermal steps, the 90 and 95 C holds and the 105 C reset are
 unchanged. No voltage is touched and no clock is raised. Clocks, registers and their order are facts of Samsung's exynos2100
 device tree and kernel; no code was taken.
 
-Run on the phone (log 154, 2026-12-29): 1 to 4 saved 0.1-0.2 W of 5.6. 5 and the listed daemons' limit at priority 37 are new since,
-and not run.
+Run on the phone: 1, 2 and 4 (log 154), 5 and one step of the memory to 1352 MHz (log 155: 5.5 W down to 4.1 W, 90 C down to 77 C).
+The clocks that follow the load and the Wi-Fi's sleep are new since, and not run.
 
 diff --git a/bsd/conf/files b/bsd/conf/files
 index 9628704..e515782 100644
@@ -36,19 +37,81 @@ index 9628704..e515782 100644
  bsd/dev/sweet_wifi.c		standard
  bsd/dev/redwood_bcm4375.c		standard
  bsd/dev/redwood_sta.c		standard
+diff --git a/bsd/dev/redwood_bcm4375.c b/bsd/dev/redwood_bcm4375.c
+index 55e0ec8..017cda6 100644
+--- a/bsd/dev/redwood_bcm4375.c
++++ b/bsd/dev/redwood_bcm4375.c
+@@ -375,6 +375,7 @@ static unsigned rxq_n;
+ static volatile uint32_t ev_ssid_status, ev_psk_status, ev_down_reason;
+ static volatile bool ev_ssid, ev_link_up, ev_link_down, ev_psk;
+ static uint8_t ev_link_addr[6];        /* 0166: the address the link-up event names (the access point) */
++static volatile unsigned lost_count;    /* 0280: networks lost since the start */
+ static volatile int lost_pending;       /* the network joined is gone: the errno, for poll() to pass on */
+ 
+ static bool link_attached;
+@@ -1687,6 +1688,7 @@ bcm_poll(void)
+ 		sta_state.last_error = lost;
+ 		lck_spin_unlock(&state_lock);
+ 		flow_up = false;
++		lost_count++;
+ 		blog("the network is lost (reason %u)", ev_down_reason);
+ 		redwood_net_link_state(false);
+ 		redwood_sta_lost(lost);
+@@ -1841,6 +1843,40 @@ ioctl(uint32_t cmd, void *buf, uint32_t len, uint32_t in_len)
+ 	return status;
+ }
+ 
++/*
++ * 0280 (S21COOL3): the chip may sleep between beacons (PM_FAST, what Android uses) once a network is joined. 0160 turned
++ * that off because kit 24 lost its network in it, before the receive path was right. So it is tried once; a network lost
++ * while it sleeps turns it off for good. on = 0 wakes it. 1: it sleeps now, 0: it does not, -1: given up. One caller, a thread.
++ */
++int s21_wifi_rest(int on);
++int
++s21_wifi_rest(int on)
++{
++	static int resting, gave_up;
++	static unsigned lost_at;
++	uint32_t pm = 0;
++	int err;
++
++	if (gave_up) {
++		return -1;
++	}
++	if (resting && (!on || lost_count != lost_at)) {
++		err = ioctl(WLC_SET_PM, &pm, sizeof(pm), sizeof(pm));
++		gave_up = lost_count != lost_at;
++		resting = 0;
++		blog("S21COOL3 power save off: %d%s", err, gave_up ? " (the network was lost in it: not again)" : "");
++		return gave_up ? -1 : 0;
++	}
++	if (on && !resting && sta_state.phase == REDWOOD_STA_JOINED && flow_up && ioctl_owner == THREAD_NULL) {
++		pm = 2;
++		lost_at = lost_count;
++		err = ioctl(WLC_SET_PM, &pm, sizeof(pm), sizeof(pm));
++		resting = err == 0;
++		blog("S21COOL3 power save on: %d", err);
++	}
++	return resting;
++}
++
+ /* an iovar: "name\0" then the data [fwil.c brcmf_fil_iovar_data_get/set] */
+ static int
+ iovar(bool set, const char *name, void *data, uint32_t len)
 diff --git a/bsd/dev/s21_cool_mon.c b/bsd/dev/s21_cool_mon.c
 new file mode 100644
-index 0000000..888d6c9
+index 0000000..c2b1ce6
 --- /dev/null
 +++ b/bsd/dev/s21_cool_mon.c
-@@ -0,0 +1,439 @@
+@@ -0,0 +1,450 @@
 +/*
 + * 0280 (S21COOL1), the measuring half: a kernel thread that says every 10 s where the heat comes from, and that tells
 + * osfmk/kern/s21_cool.c which processes are background daemons. Boot-args:
 + *   s21cool=0      none of the changes of 0280 (the lines below stay, to compare)
 + *   s21cool=N      bit 0 background threads on the A55s, bit 1 the X1 rests from thermal step 2 on; 1 (default) = both
 + *   s21coolmon=0   no lines, no samples
-+ *   s21coolab=1    from 150 s on, unplugged and untouched, phases of 30 s that size each part (cl_thread below)
++ *   s21coolab=1    from 100 s on, unplugged and untouched, phases of 30 s that size each part (cl_thread below)
++ *   s21wifips=1    the Wi-Fi chip sleeps between beacons once a network is joined
 + *   s21pd=N        power unused blocks off: 1 NPU and vision, 2 camera, 4 codec (s21_cool_pd.c); 0 (default) = none
 + * The lines begin with "crash:cool" and "fb   cool:" on purpose: sweet_mali.c keeps lines for the end of the run by their
 + * first word, the room of "dvfs" is full of Wi-Fi lines 20 s after the start (logs 143, 147), and the other two have some.
@@ -88,7 +151,7 @@ index 0000000..888d6c9
 +
 +extern void sweet_max77705_get(struct sweet_batt_info *o);
 +extern void sweet_mali_log_str(const char *s);
-+extern void s21_cool_clocks(uint32_t mhz[5]);
++extern void s21_cool_clocks(uint32_t mhz[6]);
 +extern void s21_cool_temps(int c[4]);
 +extern void s21_cool_set_bits(uint32_t bits);
 +extern void s21_cool_set_task(unsigned slot, task_t task);
@@ -100,12 +163,9 @@ index 0000000..888d6c9
 +extern kern_return_t processor_info(processor_t, processor_flavor_t, host_t *, processor_info_t, mach_msg_type_number_t *);
 +extern int s21_cool_gauge(int *mv, int *ma);
 +extern int s21_cool_untouched(void);
-+extern int s21_cool_phase(int lab, int mif);
-+extern int s21_cool_dark(int on);
++extern void s21_cool_phase(int dsu, uint32_t mif);
++extern int s21_wifi_rest(int on);
 +extern int s21_cool_pd(unsigned group);
-+extern void s21_cool_guard(uint32_t secs);
-+extern void s21_cool_on_cpu(int cpu);
-+extern void sweet_mali_keep_dump(void);
 +extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
 +int s21_cool_mon_start(void);
 +
@@ -244,7 +304,7 @@ index 0000000..888d6c9
 +	static uint32_t ticks[8][2];
 +	static uint32_t moved, back;
 +	struct sweet_batt_info b;
-+	uint32_t mhz[5] = { 0 };
++	uint32_t mhz[6] = { 0 };
 +	int c[4] = { -1, -1, -1, -1 };
 +	char ln[190];
 +	int busy[8];
@@ -273,9 +333,9 @@ index 0000000..888d6c9
 +	}
 +	uint32_t m = 0, k = 0;
 +	s21_cool_counts(&m, &k);
-+	snprintf(ln, sizeof(ln), "crash:cool %us %d mW %d mA%s | A55 %d %d %d %d A78 %d %d %d X1 %d | %u %u %u %u mif %u | %d %d %d %d C | "
++	snprintf(ln, sizeof(ln), "crash:cool %us %d mW %d mA%s | A55 %d %d %d %d A78 %d %d %d X1 %d | %u %u %u %u mif %u dsu %u | %d %d %d %d C | "
 +	    "on %x to %u back %u", secs, (int)((int64_t)b.mv * b.ma / 1000), b.ma, b.valid ? "" : "?", busy[0], busy[1], busy[2], busy[3],
-+	    busy[4], busy[5], busy[6], busy[7], mhz[0], mhz[1], mhz[2], mhz[3], mhz[4], c[0], c[1], c[2], c[3], bits, m - moved, k - back);
++	    busy[4], busy[5], busy[6], busy[7], mhz[0], mhz[1], mhz[2], mhz[3], mhz[4], mhz[5], c[0], c[1], c[2], c[3], bits, m - moved, k - back);
 +	moved = m;
 +	back = k;
 +	sweet_mali_log_str(ln);
@@ -351,68 +411,76 @@ index 0000000..888d6c9
 +}
 +
 +/*
-+ * s21pd=<bits>: the blocks that nothing here uses go off (s21_cool_pd.c), 60 s after the start.
-+ * s21coolab=1: they go off one group at a time and each step is measured, 30 s a phase. Log 154: background work on the A55s
-+ * and the lower clocks saved 0.1-0.2 W of 5.6; the panel about 0.5; every power domain was on. "idle" comes twice first, to
-+ * tell a drift from a saving: what goes off stays off. The memory clock comes last, after the kept lines were written out.
++ * s21pd=<bits>: the blocks that nothing here uses go off (s21_cool_pd.c), 20 s after the start. Log 155: 19 off, none refused.
++ * s21wifips=1: the Wi-Fi chip sleeps between beacons once joined.
++ * s21coolab=1: from 100 s on, untouched and unplugged, four phases of 30 s that each add one thing and leave it on: what kit 2
++ * ended with (memory 1352 MHz: 4.1 W in log 155), the cache following the cores, the memory down to s21mif, the Wi-Fi at rest.
 + */
++static uint32_t cl_wifi, cl_wifi_go;
++
++/* the governor's next tick says the real clocks: give it that tick before the next change */
++static void
++cl_real(void)
++{
++	s21_cool_phase(-1, 0);
++	cm_wait(400);
++}
++
 +static void
 +cl_thread(void *arg, __unused wait_result_t wr)
 +{
-+	static const struct { uint32_t bit; const char *what; } step[] = {
-+		{ 1, "npu off" }, { 2, "camera off" }, { 4, "codec off" },
-+	};
-+	uint32_t lab = (uint32_t)(uintptr_t)arg, pd = 0;
-+	uint64_t from = lab ? 150 : 60;
++	uint32_t lab = (uint32_t)(uintptr_t)arg, pd = 0, mif = 0, dsu = 1;
++	uint64_t up = 0;
 +
 +	PE_parse_boot_argn("s21pd", &pd, sizeof(pd));
-+	for (;;) {              /* for the phases: 20 s without a finger, no cable */
-+		struct sweet_batt_info b;
-+		uint64_t up = 0;
-+		int away = s21_cool_untouched();
-+
++	PE_parse_boot_argn("s21mif", &mif, sizeof(mif));
++	PE_parse_boot_argn("s21dsu", &dsu, sizeof(dsu));
++	do {
++		cm_wait(1000);
 +		absolutetime_to_nanoseconds(mach_absolute_time(), &up);
-+		bzero(&b, sizeof(b));
-+		sweet_max77705_get(&b);
-+		if (up >= from * NSEC_PER_SEC && (!lab || ((away < 0 || away >= 20) && !b.chgin))) {
-+			break;
-+		}
-+		cm_wait(2000);
-+	}
-+	if (lab) {
-+		sweet_mali_log_str("crash:cool phases start, 30 s each: idle, idle, npu, camera, codec, dark, bright, memory");
-+		cl_phase("idle 1");
-+		cl_phase("idle 2");
-+	}
-+	for (unsigned i = 0; i < sizeof(step) / sizeof(step[0]); i++) {
-+		if ((pd & step[i].bit) != 0) {
-+			(void)s21_cool_pd(step[i].bit);
-+			if (lab) {
-+				cl_phase(step[i].what);
-+			}
++	} while (up < 20ULL * NSEC_PER_SEC);
++	for (unsigned group = 1; group <= 4; group <<= 1) {
++		if ((pd & group) != 0) {
++			(void)s21_cool_pd(group);
 +		}
 +	}
 +	cl_domains();
 +	if (!lab) {
 +		return;
 +	}
-+	if (s21_cool_dark(1) == 0) {
-+		cl_phase("dark");
-+		(void)s21_cool_dark(0);
++	for (;;) {              /* 20 s without a finger, no cable; after 4 minutes it is given up, the phone is in use */
++		struct sweet_batt_info b;
++		int away = s21_cool_untouched();
++
++		absolutetime_to_nanoseconds(mach_absolute_time(), &up);
++		bzero(&b, sizeof(b));
++		sweet_max77705_get(&b);
++		if (up >= 100ULL * NSEC_PER_SEC && (away < 0 || away >= 20) && !b.chgin) {
++			break;
++		}
++		if (up >= 240ULL * NSEC_PER_SEC) {
++			sweet_mali_log_str("crash:cool no phases: touched or plugged");
++			cl_wifi_go = 1;
++			return;
++		}
++		cm_wait(2000);
 +	}
-+	cl_phase("bright");
-+	/* a hang in the memory's step must not take the figures with it: write them out, then a reset into the recovery stands by */
-+	sweet_mali_keep_dump();
-+	s21_cool_on_cpu(1);
-+	s21_cool_guard(20);
-+	s21_cool_on_cpu(-1);
-+	if (s21_cool_phase(2, 1)) {
-+		cm_wait(8000);
-+		s21_cool_guard(0);
-+		cl_phase("memory");             /* and it stays there */
++	sweet_mali_log_str("crash:cool phases start, 30 s each: kit 2, cache, memory, wifi");
++	s21_cool_phase(0, mif > 1352000 || mif == 0 ? mif : 1352000);
++	cl_phase("as kit 2");
++	cl_real();
++	s21_cool_phase((int)dsu, mif > 1352000 || mif == 0 ? mif : 1352000);
++	cl_phase("cache follows");
++	cl_real();
++	s21_cool_phase((int)dsu, mif);
++	cl_phase("memory low");
++	cl_real();
++	if (cl_wifi) {
++		cl_wifi_go = 1;                 /* cm_thread asks for it within 10 s */
++		cm_wait(10000);
++		cl_phase("wifi rests");
++		cl_real();
 +	}
-+	s21_cool_guard(0);
-+	(void)s21_cool_phase(0, 1);
 +	sweet_mali_log_str("crash:cool phases over");
 +}
 +
@@ -427,6 +495,8 @@ index 0000000..888d6c9
 +	PE_parse_boot_argn("s21coolmon", &mon, sizeof(mon));
 +	PE_parse_boot_argn("s21coolab", &lab, sizeof(lab));
 +	PE_parse_boot_argn("s21pd", &pd, sizeof(pd));
++	PE_parse_boot_argn("s21wifips", &cl_wifi, sizeof(cl_wifi));
++	cl_wifi_go = lab != 1;
 +	bits = on == 0 ? 0 : on == 1 ? 3 : on & 3;
 +	/* not before the UI is on its way and every CPU is up; until then all is as before */
 +	cm_wait(12000);
@@ -449,10 +519,13 @@ index 0000000..888d6c9
 +		for (unsigned i = cm_slot; i < CM_TASKS; i++) {
 +			s21_cool_set_task(i, TASK_NULL);
 +		}
++		if (cl_wifi && cl_wifi_go && secs >= 60) {
++			(void)s21_wifi_rest(1);         /* and off again if the network was lost in it */
++		}
 +		if (mon && (turn == 0 || secs >= 120 || turn % 5 == 0)) {
 +			cm_gen++;
 +			proc_iterate(PROC_ALLPROCLIST, cm_visit, NULL, NULL, NULL);
-+			if (lines++ < 60) {
++			if (lines++ < 50) {
 +				cm_line(secs, bits);
 +			}
 +			if (cm_gen > 1 && win > 0) {
@@ -699,7 +772,7 @@ index 0000000..4b4a417
 +}
 +#endif /* ARM64_BOARD_CONFIG_SWEET */
 diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
-index 4b1cf8f..b0e1a4b 100644
+index 4b1cf8f..83d6c82 100644
 --- a/bsd/dev/sweet_mali.c
 +++ b/bsd/dev/sweet_mali.c
 @@ -1074,6 +1074,29 @@ sweet_hard_reset_at(uint32_t secs)
@@ -753,7 +826,7 @@ index 4b1cf8f..b0e1a4b 100644
  	{ "g3d", 5, 0, 0, { 130000, 312000, 494000, 676000, 858000 }, 50, 75, 2, 1, -1, 0, 0, 0 },
  };
  #define G2_N (sizeof(g2) / sizeof(g2[0]))
-@@ -1121,6 +1144,82 @@ static uint32_t g2_ticks[8][2];
+@@ -1121,6 +1144,139 @@ static uint32_t g2_ticks[8][2];
   * reopen hitch (run212 gap samples) is SpringBoard's main thread computing ~130 ms after the finger lifts. */
  static int g2_turbo;
  static unsigned g2_cool_said;
@@ -761,40 +834,69 @@ index 4b1cf8f..b0e1a4b 100644
 + * 0280 (S21COOL1). Samsung lets the A78 and X1 clusters fall to 533 MHz (exynos-acme min-freq) and the memory to 421;
 + * here 1040 was the least for the cores and the memory stayed at the boot's 3172 MHz. With s21cool: 533 MHz is one more
 + * rung at the bottom of both big clusters, and while nobody has touched the screen for 3 s load alone does not take a
-+ * cluster past g2_quiet_khz (what thermal step 3 already gave). The hot steps give the same clocks as before. Boot-arg
-+ * s21mif=<kHz> (0 = leave the memory alone): one lower memory clock, asked once, 45 s after the start.
++ * cluster past g2_quiet_khz (what thermal step 3 already gave). The hot steps give the same clocks as before.
++ *
++ * Kit 3: two more clocks follow the load, as in Samsung's kernel, where they never moved here. The shared cache (DSU) stood
++ * at 1586 MHz from the start on; it now takes the least that the exynos2100 device tree's dm-tables ask for the clusters'
++ * clocks, and never more than those 1586. The memory (boot-arg s21mif=<kHz>, 676000-3172000; 0 = leave it alone) takes that
++ * clock when nothing asks for more, and up to the boot's 3172 MHz with the clusters, the GPU and a finger. Both go up before
++ * a cluster does and come down 500 ms after the last need. s21dsu=0 leaves the cache alone.
 + */
 +static int g2_quiet;
-+static volatile int g2_lab;       /* s21coolab=1: 1 = the clocks as before 0280, 2 = the new ones; the memory waits */
-+static volatile int g2_mif_go;    /* the phases are over: ask for the memory clock now */
 +static const uint32_t g2_quiet_khz[] = { 1378000, 1456000, 1456000, 0 };
-+static uint32_t g2_mif_ask;
-+static int64_t g2_mif_now;
++static volatile uint32_t g2_mif_low, g2_dsu_on;     /* what s21_cool_phase() may change */
++static uint32_t g2_mif, g2_dsu;                     /* kHz asked last; 0 = never */
++static uint64_t g2_dsu_ok, g2_mif_ok;               /* not down before this: 500 ms after the last need */
++static volatile int g2_say;                         /* read the real clocks back once */
++#define G2_DSU_TOP 1586000
++#define G2_MIF_TOP 3172000
 +
-+void s21_cool_clocks(uint32_t mhz[5]);
++struct g2_need { uint32_t khz, need; };
++/* cluster clock (from, the least the cache needs): dm-table@0000 for the A55s, @0001 for the A78s and the X1 */
++static const struct g2_need g2_dsu_a55[] = {
++	{ 1794000, 1170000 }, { 1378000, 962000 }, { 1066000, 650000 }, { 0, 400000 },
++};
++static const struct g2_need g2_dsu_big[] = {
++	{ 2288000, 1586000 }, { 2080000, 1378000 }, { 1872000, 1274000 }, { 1768000, 1170000 }, { 1456000, 962000 }, { 1040000, 650000 }, { 0, 267000 },
++};
++/* the memory: dm-table@0004/5 for the big clusters; the GPU's are ours */
++static const struct g2_need g2_mif_big[] = { { 2704000, 3172000 }, { 2288000, 2535000 }, { 2080000, 2288000 }, { 0, 0 } };
++static const struct g2_need g2_mif_gpu[] = { { 858000, 3172000 }, { 676000, 2288000 }, { 494000, 2028000 }, { 312000, 1352000 }, { 0, 0 } };
++
++static uint32_t
++g2_need(const struct g2_need *t, uint32_t khz)
++{
++	while (khz < t->khz) {
++		t++;
++	}
++	return t->need;
++}
++
++void s21_cool_clocks(uint32_t mhz[6]);
++int s21_cool_untouched(void);           /* seconds since the last touch; -1: none yet */
++void s21_cool_phase(int dsu, uint32_t mif);
 +void
-+s21_cool_clocks(uint32_t mhz[5])
++s21_cool_clocks(uint32_t mhz[6])
 +{
 +	for (unsigned i = 0; i < 4; i++) {
 +		mhz[i] = g2[i].khz / 1000;
 +	}
-+	mhz[4] = g2_mif_now > 0 ? (uint32_t)(g2_mif_now / 1000) : 0;
++	mhz[4] = g2_mif / 1000;
++	mhz[5] = g2_dsu / 1000;
 +}
 +
 +static void
 +g2_cool_setup(void)
 +{
-+	uint32_t on = 1, lab = 0;
++	uint32_t on = 1, dsu = 1, low = 0;
 +
 +	PE_parse_boot_argn("s21cool", &on, sizeof(on));
-+	PE_parse_boot_argn("s21mif", &g2_mif_ask, sizeof(g2_mif_ask));
-+	PE_parse_boot_argn("s21coolab", &lab, sizeof(lab));
-+	g2_lab = lab == 1 ? 2 : 0;
-+	if (g2_mif_ask && (g2_mif_ask < 1352000 || g2_mif_ask > 3172000)) {
-+		mali_log("crash:cool S21COOL1 s21mif=%u refused", g2_mif_ask);
-+		g2_mif_ask = 0;
++	PE_parse_boot_argn("s21mif", &low, sizeof(low));
++	PE_parse_boot_argn("s21dsu", &dsu, sizeof(dsu));
++	if (low && (low < 676000 || low > G2_MIF_TOP)) {
++		mali_log("crash:cool S21COOL3 s21mif=%u refused", low);
++		low = 0;
 +	}
-+	g2_mif_now = acd_xfer(D[0].id, 0, 1, 20);
 +	if (on) {
 +		g2_quiet = 1;
 +		for (unsigned i = 1; i <= 2; i++) {     /* the touch floors keep their clocks: one rung up each */
@@ -806,48 +908,77 @@ index 4b1cf8f..b0e1a4b 100644
 +			g2[i].tail++;
 +		}
 +	}
-+	mali_log("crash:cool S21COOL1 clocks %s, memory %lld MHz, asked %u", on ? "on" : "off", (long long)g2_mif_now / 1000,
-+	    g2_mif_ask / 1000);
++	g2_mif_low = low;
++	g2_dsu_on = on && dsu;
++	mali_log("crash:cool S21COOL3 clocks %s, memory from %u MHz, cache %s", on ? "on" : "off", low / 1000,
++	    g2_dsu_on ? "follows" : "stays");
 +}
 +
-+/* seconds since the last touch; -1: none yet */
-+int s21_cool_untouched(void);
-+int s21_cool_phase(int lab, int mif);
-+extern void s21_cool_step(int step);
-+
-+/* the one thread call that talks to the ACPM's clock channel runs this too */
-+static void
-+g2_mif_once(uint64_t now)
++/*
++ * The clocks that follow. up: before the clusters move, with khz[] as they are about to be; else after they moved. What is
++ * asked is the greatest need of all; it goes up at once and down after 500 ms. Says if a way down still waits.
++ */
++static int
++g2_follow(int up, const uint32_t khz[4], int touch, int busy, uint64_t now)
 +{
-+	uint64_t ns = 0;
++	uint32_t big = khz[1] > khz[2] ? khz[1] : khz[2], dsu = g2_need(g2_dsu_a55, khz[0]), mif = g2_need(g2_mif_big, big);
++	uint32_t v = g2_need(g2_dsu_big, big);
++	uint64_t ms500 = 0;
++	int waits = 0;
 +
-+	absolutetime_to_nanoseconds(now, &ns);
-+	if (!g2_mif_ask || ns < 45ULL * NSEC_PER_SEC || (g2_lab && !g2_mif_go)) {
-+		return;
++	nanoseconds_to_absolutetime(500ULL * NSEC_PER_MSEC, &ms500);
++	dsu = !g2_dsu_on ? G2_DSU_TOP : v > dsu ? v : dsu;
++	v = g2_need(g2_mif_gpu, khz[3]);
++	mif = v > mif ? v : mif;
++	v = touch ? 2028000 : busy ? 1352000 : 0;
++	mif = v > mif ? v : mif;
++	mif = mif > g2_mif_low ? mif : g2_mif_low;
++	if (dsu >= g2_dsu) {
++		g2_dsu_ok = now + ms500;
 +	}
-+	uint32_t khz = g2_mif_ask;
-+	g2_mif_ask = 0;
-+	mali_log("crash:cool S21COOL1 memory %lld -> %u MHz", (long long)g2_mif_now / 1000, khz / 1000);
-+	int64_t r = acd_xfer(D[0].id, khz, 0, 20);
-+	us(1000);
-+	g2_mif_now = acd_xfer(D[0].id, 0, 1, 20);
-+	mali_log("crash:cool S21COOL1 memory now %lld MHz (reply %lld)", (long long)g2_mif_now / 1000, (long long)r);
++	if (mif >= g2_mif) {
++		g2_mif_ok = now + ms500;
++	}
++	if (dsu > g2_dsu || (!up && dsu < g2_dsu && now >= g2_dsu_ok)) {
++		(void)acd_xfer(D[1].id, dsu, 0, 20);
++		g2_dsu = dsu;
++	}
++	if (g2_mif_low && (mif > g2_mif || (!up && mif < g2_mif && now >= g2_mif_ok))) {
++		(void)acd_xfer(D[0].id, mif, 0, 20);
++		g2_mif = mif;
++	}
++	waits = dsu < g2_dsu || (g2_mif_low && mif < g2_mif);
++	return waits;
++}
++
++/* what the power controller says the clocks are, not what was asked */
++static void
++g2_real(void)
++{
++	long long r[6];
++
++	for (unsigned i = 0; i < 6; i++) {
++		r[i] = (long long)acd_xfer(D[i].id, 0, 1, 20) / 1000;
++	}
++	mali_log("crash:cool real MHz: mif %lld cache %lld cl0 %lld cl1 %lld cl2 %lld gpu %lld | asked %u %u %u %u %u %u", r[0], r[1],
++	    r[2], r[3], r[4], r[5], g2_mif / 1000, g2_dsu / 1000, g2[0].khz / 1000, g2[1].khz / 1000, g2[2].khz / 1000, g2[3].khz / 1000);
 +}
  static uint64_t g2_busy_last, g2_tick_last, g2_touch_abs, g2_changes;
  
  void sweet_gov_touch(void);
-@@ -1190,6 +1289,10 @@ gov2_run(void)
+@@ -1190,6 +1346,11 @@ gov2_run(void)
  	int touching_head = g2_touch_abs && now - g2_touch_abs < head;
  	int touching_tail = g2_touch_abs && now - g2_touch_abs < tail;
  	int maxbusy = 0, busy[G2_N], changed = 0;
 +	uint64_t s3 = 0;
 +	nanoseconds_to_absolutetime(3ULL * NSEC_PER_SEC, &s3);
-+	int quiet = g2_quiet && g2_lab != 1 && !(g2_touch_abs && now - g2_touch_abs < s3);     /* 0280 */
-+	g2_mif_once(now);
++	int quiet = g2_quiet && !(g2_touch_abs && now - g2_touch_abs < s3);     /* 0280 */
++	uint32_t to[G2_N], after[G2_N];
++	int rungs[G2_N], follow, waits = 0;
  	for (unsigned i = 0; i < G2_N; i++) {
  		busy[i] = g2_busy(&g2[i], tick);
  		if (busy[i] > maxbusy && g2[i].ncpu) {
-@@ -1204,7 +1307,8 @@ gov2_run(void)
+@@ -1204,7 +1365,8 @@ gov2_run(void)
  		int nload = turbo_rung >= 0 ? n - 1 : n;   /* rungs the load path may use */
  		int cur = d->cur < 0 ? nload - 1 : d->cur;
  		if (sweet_thermal_cap || idle) {
@@ -857,20 +988,59 @@ index 4b1cf8f..b0e1a4b 100644
  		} else if (busy[i] >= (int)d->jump) {
  			want = touching_head && turbo_rung >= 0 ? turbo_rung : nload - 1;
  		} else {
-@@ -1235,6 +1339,12 @@ gov2_run(void)
+@@ -1235,8 +1397,28 @@ gov2_run(void)
  			if (want > top) {
  				want = top;
  			}
-+			if (g2_quiet && g2_lab == 1 && d->cool && want < 1) {
-+				want = 1;       /* the old least clock, 1040 MHz */
-+			}
 +			while (quiet && g2_quiet_khz[i] && want > 0 && d->rung[want] > g2_quiet_khz[i]) {
 +				want--;
 +			}
  		}
- 		uint32_t khz = sweet_tstep_cpu >= 5 && d->cool ? d->cool : d->rung[want];
+-		uint32_t khz = sweet_tstep_cpu >= 5 && d->cool ? d->cool : d->rung[want];
++		to[i] = sweet_tstep_cpu >= 5 && d->cool ? d->cool : d->rung[want];
++		rungs[i] = want;
++		after[i] = to[i] > d->khz ? to[i] : d->khz;
++	}
++	/* 0280: the cache and the memory first where a cluster goes up, last where it comes down */
++	follow = g2_quiet && (g2_dsu_on || g2_mif_low || g2_dsu);
++	int finger = g2_touch_abs && now - g2_touch_abs < 2 * tail;
++	if (follow) {
++		if (g2_dsu == 0) {
++			g2_dsu = dvfs_hi[1] ? dvfs_hi[1] : G2_DSU_TOP;
++			g2_mif = G2_MIF_TOP;
++		}
++		(void)g2_follow(1, after, finger, maxbusy >= 85, now);
++	}
++	for (unsigned i = 0; i < G2_N; i++) {
++		struct g2dom *d = &g2[i];
++		int want = rungs[i], cur = d->cur < 0 ? 0 : d->cur;
++		uint32_t khz = to[i];
  		if (want != d->cur || khz != d->khz) {
-@@ -1269,6 +1379,33 @@ gov2_run(void)
+ 			if (want > cur || d->cur < 0) {
+ 				d->down_ok = now + ms300;
+@@ -1253,6 +1435,13 @@ gov2_run(void)
+ 			changed = 1;
+ 		}
+ 	}
++	if (follow) {
++		waits = g2_follow(0, to, finger, maxbusy >= 85, now);
++	}
++	if (g2_say) {
++		g2_say = 0;
++		g2_real();
++	}
+ 	if (changed && (++g2_changes <= 40 || (g2_changes % 500) == 0)) {
+ 		char steps[24] = "";
+ 		if (sweet_tstep_cpu || sweet_tstep_gpu) {
+@@ -1262,13 +1451,41 @@ gov2_run(void)
+ 		    g2[1].khz / 1000, g2[2].khz / 1000, g2[3].khz / 1000, busy[0], busy[1], busy[2], busy[3],
+ 		    touching_head ? " touch" : "", idle ? " idle" : "", sweet_thermal_cap ? " CAP" : "", steps, g2_changes);
+ 	}
+-	if (!idle || sweet_thermal_cap) {
++	if (!idle || sweet_thermal_cap || waits) {
+ 		thread_call_enter_delayed(gov_tc, mach_absolute_time() + ms100);
+ 	} else {
+ 		g2_tick_last = 0;   /* parked: the next job or touch wakes it */
  	}
  }
  
@@ -886,25 +1056,26 @@ index 4b1cf8f..b0e1a4b 100644
 +	return (int)(ns / NSEC_PER_SEC);
 +}
 +
-+/* the heat phases (s21_cool_mon.c): which clocks, and whether the memory may go down; says if a memory clock waits */
-+int
-+s21_cool_phase(int lab, int mif)
++/* the heat phases (s21_cool_mon.c): does the cache follow, how low may the memory go; dsu < 0: only say the real clocks */
++void
++s21_cool_phase(int dsu, uint32_t mif)
 +{
-+	int asked = g2_mif_ask != 0;
-+
-+	g2_lab = lab;
-+	g2_mif_go = mif;
-+	s21_cool_step(sweet_tstep_cpu);         /* the X1 rests or not, as the bits now say */
++	if (dsu >= 0) {
++		g2_dsu_on = (uint32_t)dsu;
++		g2_mif_low = mif;
++	}
++	if (dsu < 0) {
++		g2_say = 1;
++	}
 +	if (gov_on == 2 && gov_tc) {
 +		thread_call_enter_delayed(gov_tc, mach_absolute_time());
 +	}
-+	return asked;
 +}
 +
  static void
  gov_run(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
  {
-@@ -1364,6 +1501,9 @@ gov_start(void)
+@@ -1364,6 +1581,9 @@ gov_start(void)
  			g2[1].rung[4] = 2808000;
  			g2[2].rung[4] = 2912000;
  		}
@@ -914,7 +1085,7 @@ index 4b1cf8f..b0e1a4b 100644
  	}
  	PE_parse_boot_argn("sweetgov_gpu_ms", &gov_gpu_ms, sizeof(gov_gpu_ms));
  	PE_parse_boot_argn("sweetgov_cpu_ms", &gov_cpu_ms, sizeof(gov_cpu_ms));
-@@ -1471,9 +1611,11 @@ sweet_mali_boot(void)
+@@ -1471,9 +1691,11 @@ sweet_mali_boot(void)
  	{
  		extern int sweet_tmu_start(void);   /* 0140 */
  		extern int sweet_cputop_start(void);   /* 0141 */

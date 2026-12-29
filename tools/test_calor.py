@@ -220,25 +220,21 @@ def cut(text, start, end='\n}\n'):
     return text[i:text.index(end, i) + len(end)]
 
 
-setup = cut(gov, 'static int g2_quiet;', 'g2_mif_ask / 1000);\n}\n') + cut(gov, 'static void\ng2_mif_once(')
+setup = cut(gov, 'static int g2_quiet;', 'g2_dsu_on ? "follows" : "stays");\n}\n') + cut(gov, 'static int\ng2_follow(')
 dom = cut(gov, '#define G2_RUNGS 6', '\n};\n')
-GOV = r'''
+GOV = r"""
 #include <assert.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-#define NSEC_PER_SEC 1000000000ULL
-static uint32_t arg_cool = 1, arg_mif, arg_lab; static int64_t mif = 3172000; static int asked;
-static struct { int id; } D[1];
-static int PE_parse_boot_argn(const char *n, void *v, int s) {
-	if (!strcmp(n, "s21cool")) *(uint32_t *)v = arg_cool;
-	if (!strcmp(n, "s21mif") && arg_mif) *(uint32_t *)v = arg_mif;
-	if (!strcmp(n, "s21coolab")) *(uint32_t *)v = arg_lab;
-	return 1; }
-static int64_t acd_xfer(uint32_t id, uint32_t w, uint32_t type, uint32_t ms) { assert(id == 0); if (type == 0) { mif = w; asked++; } return mif; }
-static void us(int n) { } static void mali_log(const char *f, ...) { }
-static void absolutetime_to_nanoseconds(uint64_t a, uint64_t *n) { *n = a; }
-''' + dom + '\n' + setup + r'''
+#define NSEC_PER_MSEC 1000000ULL
+static uint32_t arg_mif = 676000; static long mif = 3172000, dsu = 1586000; static int asked;
+static struct { int id; } D[2] = { { 0 }, { 6 } };
+static int PE_parse_boot_argn(const char *n, void *v, int s) { if (!strcmp(n, "s21mif")) *(uint32_t *)v = arg_mif; return 1; }
+static int64_t acd_xfer(uint32_t id, uint32_t w, uint32_t type, uint32_t ms) { assert(type == 0 && (id == 0 || id == 6)); asked++; if (id) dsu = w; else mif = w; return w; }
+static void mali_log(const char *f, ...) { }
+static void nanoseconds_to_absolutetime(uint64_t n, uint64_t *a) { *a = n; }
+""" + dom + '\n' + setup + r"""
 static int pick(int i, int step, int busy_rung, int cap, int idle, int quiet) {
 	/* the last lines of gov2_run() for one domain, as patched */
 	struct g2dom *d = &g2[i]; int n = 0; while (n < G2_RUNGS && d->rung[n]) n++;
@@ -250,11 +246,12 @@ static int pick(int i, int step, int busy_rung, int cap, int idle, int quiet) {
 	return (step >= 5 && d->cool ? d->cool : d->rung[want]) / 1000;
 }
 int main(void) {
+	uint64_t ms = NSEC_PER_MSEC;
 	g2[1].rung[4] = 2808000; g2[2].rung[4] = 2912000;               /* sweetgovturbo=1, as the kits boot */
 	int before[4][7][2];
 	for (int i = 0; i < 4; i++) for (int s = 0; s < 6; s++) { before[i][s][0] = pick(i, s, 9, 0, 0, 0); before[i][s][1] = pick(i, s, 9, s >= 4, 0, 0); }
 	int head = g2[1].rung[g2[1].head], tail = g2[2].rung[g2[2].tail];
-	arg_mif = 1352000; g2_cool_setup();
+	g2_cool_setup();
 	for (int i = 0; i < 4; i++) for (int s = 0; s < 6; s++) {        /* a finger on the glass: the same clocks as before at every step */
 		assert(pick(i, s, 9, 0, 0, 0) == before[i][s][0]);
 		assert(pick(i, s, 9, s >= 4, 0, 0) == before[i][s][1]);
@@ -263,34 +260,68 @@ int main(void) {
 	assert((int)g2[1].rung[g2[1].head] == head && (int)g2[2].rung[g2[2].tail] == tail);
 	assert(pick(1, 0, 9, 0, 0, 1) == 1456 && pick(2, 0, 9, 0, 0, 1) == 1456 && pick(0, 0, 9, 0, 0, 1) == 1378 && pick(3, 0, 9, 0, 0, 1) == 858);
 	assert(pick(1, 0, 9, 0, 1, 1) == 533 && pick(2, 0, 9, 0, 1, 0) == 533 && pick(1, 4, 9, 1, 0, 1) == 1040);
-	/* the memory: once, after 45 s, never under 1352 MHz */
-	g2_mif_once(44 * NSEC_PER_SEC); assert(asked == 0);
-	g2_mif_once(46 * NSEC_PER_SEC); g2_mif_once(47 * NSEC_PER_SEC); assert(asked == 1 && mif == 1352000 && g2_mif_now == 1352000);
-	/* with s21coolab=1 it waits for the phases to say so, and takes the old least clock only in phase "before" */
-	assert(g2_lab == 0);
-	g2_lab = 2; g2_mif_ask = 1352000; mif = 3172000;
-	g2_mif_once(900 * NSEC_PER_SEC); assert(asked == 1);
-	g2_mif_go = 1; g2_mif_once(901 * NSEC_PER_SEC); assert(asked == 2 && mif == 1352000);
-	printf("governor ok: idle 533 MHz, untouched at most 1456 MHz, thermal steps as before, memory asked once\n");
+	/* the cache: at least what the device tree's tables ask, for every rung; never over the old 1586 */
+	static const uint32_t a55[][2] = { { 1066000, 650000 }, { 1378000, 962000 }, { 1794000, 1170000 } };
+	static const uint32_t big[][2] = { { 533000, 267000 }, { 1040000, 650000 }, { 1456000, 962000 }, { 1768000, 1170000 }, { 1872000, 1274000 },
+		{ 2080000, 1378000 }, { 2288000, 1586000 }, { 2808000, 1586000 }, { 2912000, 1586000 } };
+	for (int i = 0; i < 3; i++) assert(g2_need(g2_dsu_a55, a55[i][0]) == a55[i][1]);
+	for (int i = 0; i < 9; i++) { assert(g2_need(g2_dsu_big, big[i][0]) >= big[i][1]); assert(g2_need(g2_dsu_big, big[i][0]) <= 1586000); }
+	/* quiet: both come down, once, after 500 ms; busy: 1352; a finger: up at once, before the cluster */
+	uint32_t low[4] = { 1066000, 533000, 533000, 130000 }, high[4] = { 1794000, 2808000, 2912000, 676000 }, mid[4] = { 1378000, 1456000, 533000, 130000 };
+	g2_dsu = 1586000; g2_mif = 3172000; g2_dsu_ok = g2_mif_ok = 0;
+	assert(g2_follow(1, low, 0, 0, 1000 * ms) == 1 && asked == 0);   /* never down on the way up */
+	assert(g2_follow(0, low, 0, 0, 1000 * ms) == 0 && dsu == 650000 && mif == 676000 && asked == 2);
+	assert(g2_follow(0, low, 0, 0, 1100 * ms) == 0 && asked == 2);
+	g2_follow(1, mid, 0, 1, 1200 * ms); assert(dsu == 962000 && mif == 1352000);
+	g2_follow(1, high, 1, 1, 1300 * ms); assert(dsu == 1586000 && mif == 3172000);
+	assert(g2_follow(0, low, 0, 0, 1700 * ms) == 1 && dsu == 1586000 && mif == 3172000);
+	assert(g2_follow(0, low, 0, 0, 1801 * ms) == 0 && dsu == 650000 && mif == 676000);
+	g2_follow(1, low, 1, 0, 1900 * ms); assert(mif == 2028000);
+	g2_follow(1, low, 1, 0, 5000 * ms); assert(g2_follow(0, low, 0, 0, 5400 * ms) == 1 && mif == 2028000);   /* held from the last need */
+	/* phases: the cache at the old clock, the memory not under 1352 */
+	g2_dsu_on = 0; g2_mif_low = 1352000; g2_follow(0, low, 0, 0, 9000 * ms); assert(dsu == 1586000 && mif == 1352000);
+	/* s21mif=0: the memory is never asked */
+	mif = 7; g2_mif_low = 0; g2_dsu_on = 1; g2_follow(1, high, 1, 1, 20000 * ms); g2_follow(0, low, 0, 0, 30000 * ms); assert(mif == 7 && dsu == 650000);
+	printf("governor ok: idle 533 MHz, untouched at most 1456 MHz, thermal steps as before, cache and memory follow\n");
 	return 0;
 }
-'''
+"""
 run(GOV, 'governor')
 for want in ('want = sweet_thermal_cap && g2_quiet && d->cool ? 1 : 0;', 'while (quiet && g2_quiet_khz[i] && want > 0 && d->rung[want] > g2_quiet_khz[i])',
-             'int quiet = g2_quiet && g2_lab != 1 && ', 'if (g2_quiet && g2_lab == 1 && d->cool && want < 1)',
-             'g2_mif_once(now);', 'g2_cool_setup();'):
+             'g2_cool_setup();', 'if (!idle || sweet_thermal_cap || waits) {'):
     assert want in gov, want
+assert gov.index('(void)g2_follow(1, after,') < gov.index('uint32_t khz = to[i];') < gov.index('waits = g2_follow(0, to,')
 assert 's21_cool_step(cs);' in new_side('bsd/dev/sweet_tmu.c')
 
-# ---- 3. the phases: idle first, what goes off stays off, the memory last and with the kept lines already written ----
+# ---- 3. the phases: each adds one thing and leaves it on; the blocks go off before, in every mode ----
 mon = new_side('bsd/dev/s21_cool_mon.c')
-body = mon[mon.index('sweet_mali_log_str("crash:cool phases start'):mon.index('crash:cool phases over')]
-order = ['cl_phase("idle 1")', 'cl_phase("idle 2")', 's21_cool_pd(step[i].bit)', 'cl_phase(step[i].what)', 's21_cool_dark(1)', 'cl_phase("dark")',
-         's21_cool_dark(0)', 'cl_phase("bright")', 'sweet_mali_keep_dump()', 's21_cool_guard(20)', 's21_cool_phase(2, 1)', 's21_cool_guard(0)',
-         'cl_phase("memory")', 's21_cool_phase(0, 1)']
+body = mon[mon.index('up < 20ULL * NSEC_PER_SEC'):mon.index('crash:cool phases over')]
+order = ['s21_cool_pd(group)', 'if (!lab) {', 'phases start', 's21_cool_phase(0, ', 'cl_phase("as kit 2")', 's21_cool_phase((int)dsu, mif > 1352000',
+         'cl_phase("cache follows")', 's21_cool_phase((int)dsu, mif);', 'cl_phase("memory low")', 'cl_wifi_go = 1;                 ', 'cl_phase("wifi rests")']
 at = [body.index(o) for o in order]
 assert at == sorted(at), order
-assert '= sweet_bl_lab ? 1 : dbv;' in new_side('iokit/Kernel/arm/SweetFramebuffer.cpp')
+
+# the Wi-Fi's sleep: tried once a network is joined, off for good if one is lost in it
+wifi = cut(new_side('bsd/dev/redwood_bcm4375.c'), 'int s21_wifi_rest(int on);')
+run(r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#define WLC_SET_PM 86
+#define THREAD_NULL ((void *)0)
+enum { REDWOOD_STA_IDLE, REDWOOD_STA_JOINED };
+static struct { int phase; } sta_state; static bool flow_up; static void *ioctl_owner; static unsigned lost_count; static uint32_t pm_now = 9; static int calls, err_next;
+static int ioctl(uint32_t c, void *b, uint32_t l, uint32_t n) { assert(c == 86 && l == 4); calls++; if (err_next) return err_next; pm_now = *(uint32_t *)b; return 0; }
+#define blog(...) ((void)0)
+""" + wifi + r"""
+int main(void) {
+	assert(s21_wifi_rest(1) == 0 && calls == 0);
+	sta_state.phase = REDWOOD_STA_JOINED; flow_up = true; err_next = -5; assert(s21_wifi_rest(1) == 0); err_next = 0;
+	assert(s21_wifi_rest(1) == 1 && pm_now == 2); int c = calls; assert(s21_wifi_rest(1) == 1 && calls == c);
+	lost_count++; assert(s21_wifi_rest(1) == -1 && pm_now == 0); c = calls; assert(s21_wifi_rest(1) == -1 && calls == c);
+	printf("wifi rest ok\n"); return 0; }
+""", 'wifi')
 print('phases ok')
 
 # ---- 4. the power-off of unused blocks, against a made-up chip ----

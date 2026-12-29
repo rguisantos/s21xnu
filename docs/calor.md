@@ -1,6 +1,41 @@
 # Menos calor no iOS do S21 Ultra (`s21cool`)
 
-Estado em 29/12/2026: o kit 1 rodou (log 154) e **quase não esfriou**; o kit 2 ainda não rodou. Ramo `claude/calor-1`, sobre `claude/audio-mudo` (217db2f), patch `0280`.
+Estado em 29/12/2026: o kit 1 (log 154) quase não esfriou; o kit 2 (log 155) baixou de 5,5 para **4,1 W** e de 90 para **77 °C**, parado. O kit 3 ainda não rodou. Ramo `claude/calor-1`, sobre `claude/audio-mudo` (217db2f), patch `0280`.
+
+## Log 155: o kit 2 no aparelho (29/12/2026)
+
+Observado, com o aparelho parado, sem travar. Os 19 blocos desligaram e nenhum recusou:
+
+| Fase | Potência média |
+|---|---|
+| `idle 1` / `idle 2` | 4706 / 4707 mW |
+| `npu off` | 4719 mW |
+| `camera off` | 4604 mW |
+| `codec off` | 4523 mW |
+| `dark` / `bright` | 4369 / 4600 mW |
+| `memory` (1352 MHz) | 4099 mW |
+
+- Depois das fases, 3,9 a 4,3 W e 76 a 78 °C no processador.
+- A memória foi o maior ganho (uns 0,5 W); os blocos, uns 0,2 W juntos.
+- O ponto de partida já era 0,8 W menor que no log 154. O `coreduetd` foi para os A55 (limite de prioridade 37); que o ganho venha daí é dedução.
+- O primeiro minuto continuou a 85 a 87 °C, com 6,4 a 7,3 W.
+- `S21HOT126 cl1 asked 533 MHz, now 1040 MHz`: a leitura vem logo depois do pedido. Se os 533 MHz valem mesmo, ainda não se sabe.
+
+## Kit 3
+
+| Mudança | Argumento | Como |
+|---|---|---|
+| Blocos desligados 20 s depois do início | `s21pd=7` | Como no kit 2, sem esperar as fases |
+| Cache dos núcleos (DSU) segue o uso | `s21dsu=1` (padrão) | Estava fixo em 1586 MHz. Usa o mínimo das tabelas `dm-table@0000` a `0002`, nunca acima de 1586 |
+| Memória segue o uso | `s21mif=676000` | Piso de 676 MHz; 1352 com núcleo cheio, 2028 com toque, mais com GPU e núcleos altos (`dm-table@0004` e `0005`), até 3172 |
+| Wi-Fi descansa entre os sinais do roteador | `s21wifips=1` | `WLC_SET_PM 2`, só com a rede conectada. O `0160` tinha desligado isso porque o kit 24 perdia a rede. Se cair, desiste até reiniciar |
+
+Memória e cache sobem antes dos núcleos e descem 500 ms depois do último pedido. A GPU não tem tabela nossa da Samsung para a memória: os degraus dela são escolha nossa.
+
+Fases (`s21coolab=1`), a partir de 100 s, 30 s cada, cada uma soma uma mudança e deixa ligada: `as kit 2`, `cache follows`, `memory low`, `wifi rests`. Depois
+vem o uso normal, com a linha de 10 em 10 s. Entre as fases, `real MHz` traz as velocidades que o controlador diz ter, ao lado das pedidas.
+
+Riscos: travar, tela piscando por falta de memória, rede perdida.
 
 ## Log 154: o kit 1 no aparelho (29/12/2026, 09:33)
 
@@ -33,7 +68,7 @@ Observado, com o aparelho parado:
 - Um bloco desligado só volta no próximo reinício. **Kits de câmera e de vídeo pelo chip não podem ligar o bit deles.**
 - Enquanto um passo roda, um relógio em outro núcleo reinicia na recovery se ele travar por 15 a 20 s, e o log fica. Não foi provado no aparelho.
 - Ficam ligados: tela, USB, áudio, GPU, `ssp` (segurança) e `vts`.
-- Fases do `s21coolab=1` agora: `idle 1`, `idle 2`, `npu off`, `camera off`, `codec off`, `dark`, `bright` e `memory`. Cerca de 4 minutos, a partir dos 150 s.
+- Fases do `s21coolab=1` no kit 2: `idle 1`, `idle 2`, `npu off`, `camera off`, `codec off`, `dark`, `bright` e `memory`. Cerca de 4 minutos, a partir dos 150 s.
 - Os serviços da lista (mais o `amsengagementd`) vão para os núcleos pequenos até a prioridade 37.
 
 ## O que os logs 131 a 152 mostram
@@ -68,7 +103,7 @@ A temperatura da bateria nos logs é a última que o Android gravou e não muda 
 2. **533 MHz como piso dos núcleos grandes** (era 1040), e no máximo 1456 MHz sem toque há 3 s. Com toque, as velocidades são as de antes.
 3. **O X1 descansa** do passo 2 (82 °C) em diante.
 4. **Medição**: linhas `crash:cool` a cada 10 s, onde está um serviço que não para, e quais blocos do chip estão ligados (só leitura).
-5. **Memória mais lenta**, só com `s21mif=1352000`.
+5. **Memória e cache que seguem o uso**, blocos desligados e Wi-Fi em descanso: ver Kit 3.
 
 Nenhuma tensão é escrita e nenhuma velocidade sobe. Os passos de temperatura, os limites de 90 e 95 °C e o reinício em 105 °C não mudaram.
 
@@ -77,7 +112,10 @@ Nenhuma tensão é escrita e nenhuma velocidade sobe. Os passos de temperatura, 
 | `s21cool=1` | Tudo de 1 a 3 (padrão). `0` desliga; bit 0 = núcleos pequenos, bit 1 = descanso do X1 |
 | `s21coolmon=0` | Sem as linhas de medição |
 | `s21coolab=1` | As fases abaixo |
-| `s21mif=<kHz>` | Memória nessa velocidade, 1352000 a 3172000. Desligado por padrão |
+| `s21mif=<kHz>` | Piso da memória, 676000 a 3172000. Desligado por padrão |
+| `s21dsu=0` | O cache fica em 1586 MHz |
+| `s21pd=<bits>` | Blocos desligados (kit 2). Desligado por padrão |
+| `s21wifips=1` | O Wi-Fi descansa. Desligado por padrão |
 
 ### Fases do kit 1
 
@@ -95,7 +133,7 @@ Começam 150 s depois do início, sem cabo e sem toque há 20 s. Cada uma dura 3
 
 ## Testar
 
-`python3 tools/pack_calor.py kit128.zip kernel-RUN.zip calor-2.zip` monta o pacote do app: "Calor 2", "Calor 2, sem mexer na memória" e "Kit 128
+`python3 tools/pack_calor.py kit128.zip kernel-RUN.zip calor-3.zip` monta o pacote do app: "Calor 3", "Calor 3, mais cuidadoso" e "Kit 128
 (voltar)". Os passos estão no LEIA-ME do pacote. Nada fica gravado no iOS.
 
 Riscos: travar ou reiniciar quando um bloco é desligado, ou na troca de velocidade da memória.
@@ -104,7 +142,7 @@ Este kit não tem o som no alto-falante nem o vídeo pelo chip. Juntam-se depois
 
 ## Depois, conforme a medição
 
-Tela a 60 Hz, repouso profundo dos núcleos, GPU desligada quando parada, blocos sem uso desligados, economia de energia do Wi-Fi.
+Repouso profundo dos núcleos, tela a 60 Hz, GPU desligada quando parada, a causa do laço do `coreduetd`.
 
 ## Conferido só no computador
 

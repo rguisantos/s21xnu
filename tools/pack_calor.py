@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Make calor-2.zip for the S21 Kits app: kit 128's BOOT with the kernel of claude/calor-1 (patch 0280).
+"""Make calor-3.zip for the S21 Kits app: kit 128's BOOT with the kernel of claude/calor-1 (patch 0280).
 
   pack_calor.py KIT128.zip KERNEL OUT.zip [--sha KERNEL_SHA256]
 
@@ -20,48 +20,51 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import swap_kernel as sk  # noqa: E402
 from pack_audio import BACK, BOOT_SIZE, KIT128, extra  # noqa: E402
 
-DIR = 'calor-2/'
-MARKS = (b'S21COOL1 clocks', b'crash:cool phase %s', b'crash:cool blocks %s', b'fb   cool: busy %s', b'crash:cool S21COOL2 group', b'S21AUD1 installed', b'S21BT128', b'S21HOT126')
+DIR = 'calor-3/'
+MARKS = (b'S21COOL3 clocks', b'crash:cool phase %s', b'crash:cool blocks %s', b'fb   cool: busy %s', b'crash:cool S21COOL2 group', b'crash:cool real MHz',
+         b'S21COOL3 power save on', b'S21AUD1 installed', b'S21BT128', b'S21HOT126')
 TESTS = (       # image, arguments, name, warning
-    ('calor2-boot.img.gz', 's21cool=1 s21coolab=1 s21pd=7 s21mif=1352000', 'Calor 2',
-     'Desliga a câmera, o chip de IA e o decodificador de vídeo, mede quanto cada um poupa, e no fim baixa a velocidade da memória. '
-     'Aparelho frio e sem cabo. No iOS, deixe parado 8 minutos, sem tocar. Depois volte pela Fox e envie o log. Pode travar. Este kit '
-     'ainda não rodou no aparelho.'),
-    ('calor2-sem-memoria-boot.img.gz', 's21cool=1 s21coolab=1 s21pd=7', 'Calor 2, sem mexer na memória',
-     'Só se o "Calor 2" travar. É o mesmo teste, sem o último passo.'),
+    ('calor3-boot.img.gz', 's21cool=1 s21coolab=1 s21pd=7 s21mif=676000 s21wifips=1', 'Calor 3',
+     'Tudo o que funcionou no Calor 2 ligado desde o início, mais a memória e o cache seguindo o uso e o Wi-Fi descansando. Aparelho frio e '
+     'sem cabo. No iOS, 6 minutos parado, depois 5 minutos de uso normal. Volte pela Fox e envie o log. Pode travar, piscar a tela ou '
+     'perder o Wi-Fi. Este kit ainda não rodou no aparelho.'),
+    ('calor3-cuidadoso-boot.img.gz', 's21cool=1 s21pd=7 s21mif=1352000 s21dsu=0', 'Calor 3, mais cuidadoso',
+     'Só se o "Calor 3" travar, piscar a tela ou perder o Wi-Fi. Fica perto do que o Calor 2 já provou, sem o cache, sem a memória mais '
+     'baixa e sem o descanso do Wi-Fi.'),
 )
-README = '''Menos calor no iOS do S21 Ultra, kit 2
+README = '''Menos calor no iOS do S21 Ultra, kit 3
 
 ESTE PACOTE AINDA NÃO RODOU NO APARELHO. É a BOOT do kit 128 com outro kernel.
 
 POR QUE
-  O teste 1 poupou só 0,2 W de 5,6. O log mostrou todas as partes do chip ligadas, até a
-  câmera, o chip de IA e o decodificador de vídeo, que este kit não usa.
+  O Calor 2 baixou o aparelho parado de 5,5 para 4,1 W, e o processador de 90 para 77 C,
+  mas só no fim do teste. O primeiro minuto continuou quente.
 
 O QUE MUDA
-  1. Essas partes são desligadas, na ordem do Android da Samsung, uma família por vez.
-  2. O serviço coreduetd, que não para, passa para os núcleos pequenos.
-  3. No fim, a memória desce de 3172 para 1352 MHz, uma velocidade que a Samsung também usa.
-  O log mede a potência em cada passo. Tudo volta ao normal no próximo reinício.
-  Nenhuma tensão muda e nenhuma velocidade sobe. As proteções de temperatura continuam as
-  mesmas: passos de 78 a 95 C e reinício na recovery com 105 C.
+  1. Câmera, chip de IA e decodificador de vídeo são desligados 20 segundos depois do início.
+  2. A memória e o cache seguem o uso: baixam quando nada pede, sobem com o toque, com o
+     processador e com a GPU. Antes ficavam sempre no alto.
+  3. O chip de Wi-Fi descansa entre os sinais do roteador, como no Android. Se a rede cair
+     nesse descanso, o kernel desiste dele até o próximo reinício.
+  Nenhuma tensão muda e nenhuma velocidade passa da que já era usada. As proteções de
+  temperatura continuam as mesmas: passos de 78 a 95 C e reinício na recovery com 105 C.
 
 ANTES
   Aparelho frio, bateria acima de 50% e SEM cabo USB. Envie os logs pendentes: cada boot
   do iOS escreve por cima.
 
 TESTE
-  1. No app S21 Kits, escolha o zip e "Calor 2". Não precisa do Termux.
-  2. No iOS, confira o brilho no meio e o Bloqueio Automático em Nunca.
-  3. Deixe parado na tela inicial por 8 minutos, sem tocar. A tela escurece por meio
-     minuto e volta: é a medição da tela.
-  4. Volte pela Fox, sem desligar o iOS antes, e envie o log.
+  1. No app S21 Kits, escolha o zip e "Calor 3". Não precisa do Termux.
+  2. No iOS, desbloqueie logo, confira o Bloqueio Automático em Nunca e o Wi-Fi conectado.
+  3. Deixe parado na tela inicial por 6 minutos, sem tocar.
+  4. Use normalmente por 5 minutos: Safari, um vídeo, os Ajustes. Repare se a rolagem está
+     lisa, se a tela pisca e se o Wi-Fi segue funcionando.
+  5. Volte pela Fox, sem desligar o iOS antes, e envie o log.
 
 RISCO
-  O aparelho pode travar ou reiniciar quando uma parte é desligada ou quando a memória muda.
-  O kernel tenta voltar sozinho para a Fox em até 20 segundos, com o log salvo. Se em 2
-  minutos nada mudar, segure Volume para baixo e o botão de ligar até reiniciar.
-  Câmera e vídeo pelo chip não funcionam com este kit, só no teste.
+  O aparelho pode travar, reiniciar, piscar a tela ou perder o Wi-Fi. Se em 2 minutos nada
+  mudar, segure Volume para baixo e o botão de ligar até reiniciar.
+  Câmera e vídeo pelo chip não funcionam com este kit.
   O Android, a recovery, o modem e os arquivos do iOS não são tocados.
 
 VOLTAR
@@ -69,11 +72,11 @@ VOLTAR
   Kit 128: "Kit 128 (voltar)". Nada deste kit fica no iOS.
 
 NO LOG, procure "cool"
-  phase idle 1 / idle 2                    parado, antes de desligar nada
-  phase npu off / camera off / codec off   depois de cada família desligada
-  phase dark / bright / memory             tela no mínimo, tela de volta, memória mais lenta
-  off > nome                               a parte que está sendo desligada
-  blocks on / off                          partes do chip ligadas e desligadas
+  phase as kit 2       o ponto a que o kit 2 chegou
+  phase cache follows  mais o cache seguindo os núcleos
+  phase memory low     mais a memória até 676 MHz
+  phase wifi rests     mais o Wi-Fi descansando
+  real MHz             as velocidades que o chip diz ter, ao lado das pedidas
 
 Origem: github.com/rguisantos/s21xnu, ramo claude/calor-1. Explicação em docs/calor.md.
 Kernel SHA-256: KERNEL_HASH

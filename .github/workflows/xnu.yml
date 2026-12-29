@@ -239,10 +239,13 @@ jobs:
           grep -q 's21_cool_step(cs);' dxb/xnu/bsd/dev/sweet_tmu.c
           grep -q 'sweet_bl_lab ? 1 : dbv;' dxb/xnu/iokit/Kernel/arm/SweetFramebuffer.cpp
           grep -q 's21_cool_gauge(int' dxb/xnu/bsd/dev/sweet_max77705.c
-          for s in 'S21COOL1 clocks' 'crash:cool %us %d mW' 'crash:cool phase %s' 'crash:cool blocks %s'; do LC_ALL=C grep -aqF "$s" $K; done
+          for s in 'S21COOL3 clocks' 'crash:cool %us %d mW' 'crash:cool phase %s' 'crash:cool blocks %s'; do LC_ALL=C grep -aqF "$s" $K; done
           xcrun nm $K | grep '_s21_cool_setrun' > /dev/null
           grep -q 's21_cool_guard(uint32_t secs)' dxb/xnu/bsd/dev/sweet_mali.c
           for s in 'crash:cool S21COOL2 group' 'camera off' 'crash:cool off > %s'; do LC_ALL=C grep -aqF "$s" $K; done
+          grep -q 'waits = g2_follow(0, to, finger' dxb/xnu/bsd/dev/sweet_mali.c
+          grep -q '^s21_wifi_rest(int on)' dxb/xnu/bsd/dev/redwood_bcm4375.c
+          for s in 'crash:cool real MHz' 'S21COOL3 power save on' 'cache follows'; do LC_ALL=C grep -aqF "$s" $K; done
 
       - name: Verify Kit 77 extended GPU pool
         if: github.ref_name == 'codex/ci-kit77' || github.ref_name == 'codex/ci-kit84' || github.ref_name == 'codex/ci-kit85'
