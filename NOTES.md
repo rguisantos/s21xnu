@@ -4,7 +4,7 @@
 Full write-up, in Portuguese: `docs/calor.md`. Owner: the phone gets very hot every time iOS runs.
 - **Log 155, kit 2 (observed).** No hang, 19 blocks off, none refused. Idle 4706 mW, npu off 4719, camera off 4604, codec off 4523, dark 4369, bright 4600,
   memory at 1352 MHz 4099; then 3.9-4.3 W at 76-78 C. First minute still 85-87 C at 6.4-7.3 W. `cl1 asked 533 MHz, now 1040 MHz` (read right after asking).
-- **Kit 3** (`S21COOL3`, not run). Blocks off at 20 s; the DSU follows the clusters by the DT dm-tables (`s21dsu`), never over 1586 MHz; `s21mif=676000` is now a
+- **Kit 3** (`S21COOL3`, not run; built: run 52551319410 on 947b94f, kernel `b5357b5dc4c79002…`; 52544644873 built too, stopped by a stale check). Blocks off at 20 s; the DSU follows the clusters by the DT dm-tables (`s21dsu`), never over 1586 MHz; `s21mif=676000` is now a
   floor, the memory follows clusters, GPU and touch; `s21wifips=1` sets `WLC_SET_PM 2` once joined and gives up if the network is lost (0160 had forced 0).
   Up before the clusters, down 500 ms after. Phases from 100 s: as kit 2, cache follows, memory low, wifi rests. `real MHz` reads the clocks back, to settle 533/1040.
 - **Log 154, kit 1 (observed).** before 5674 mW, fixed 5495, fixed again 5590: 0.1-0.2 W saved, no cooler (87-92 C). 533 MHz at step 5 still 5.4-5.8 W.

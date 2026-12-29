@@ -160,3 +160,7 @@ Pacote `calor-1.zip`: SHA-256 `fc271dae34e84f03aa7f2ed0be70c03cb264f649a0a820261
 Kernel do kit 2 compilado em 29/12/2026 na run 52534031215 (4e4cdbb): SHA-256 `05373b9739677da941e508aff257814af83fc69767ecaa10725cc1cc5cf4ff0f`.
 
 Pacote `calor-2.zip`: SHA-256 `fa93b51f2e8ab55bbc265b8921acd4a72cd630b90c5cc2185cdceedc5307d215`.
+
+Kernel do kit 3 compilado em 29/12/2026 na run 52551319410 (947b94f): SHA-256 `b5357b5dc4c7900282fc861eaf491e7391a9da2e2b7b5bfd89e0cbbadc62f237`.
+
+Pacote `calor-3.zip`: SHA-256 `2a1f95b04e29e6ecfa767a476ae3ff8a1abcc2e4214f718edf6c4034571d8b56`.
