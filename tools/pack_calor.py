@@ -22,7 +22,7 @@ from pack_audio import BACK, BOOT_SIZE, KIT128, extra  # noqa: E402
 
 DIR = 'calor-3/'
 MARKS = (b'S21COOL3 clocks', b'crash:cool phase %s', b'crash:cool blocks %s', b'fb   cool: busy %s', b'crash:cool S21COOL2 group', b'crash:cool real MHz',
-         b'S21COOL3 power save on', b'S21AUD1 installed', b'S21BT128', b'S21HOT126')
+         b'S21COOL3 power save on', b'gave up resting', b'S21AUD1 installed', b'S21BT128', b'S21HOT126')
 TESTS = (       # image, arguments, name, warning
     ('calor3-boot.img.gz', 's21cool=1 s21coolab=1 s21pd=7 s21mif=676000 s21wifips=1', 'Calor 3',
      'Tudo o que funcionou no Calor 2 ligado desde o início, mais a memória e o cache seguindo o uso e o Wi-Fi descansando. Aparelho frio e '
@@ -75,7 +75,7 @@ NO LOG, procure "cool"
   phase as kit 2       o ponto a que o kit 2 chegou
   phase cache follows  mais o cache seguindo os núcleos
   phase memory low     mais a memória até 676 MHz
-  phase wifi rests     mais o Wi-Fi descansando
+  phase wifi rests     mais o Wi-Fi descansando ("wifi rests" diz se ele aceitou)
   real MHz             as velocidades que o chip diz ter, ao lado das pedidas
 
 Origem: github.com/rguisantos/s21xnu, ramo claude/calor-1. Explicação em docs/calor.md.

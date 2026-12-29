@@ -245,7 +245,7 @@ jobs:
           for s in 'crash:cool S21COOL2 group' 'camera off' 'crash:cool off > %s'; do LC_ALL=C grep -aqF "$s" $K; done
           grep -q 'waits = g2_follow(0, to, finger' dxb/xnu/bsd/dev/sweet_mali.c
           grep -q '^s21_wifi_rest(int on)' dxb/xnu/bsd/dev/redwood_bcm4375.c
-          for s in 'crash:cool real MHz' 'S21COOL3 power save on' 'cache follows'; do LC_ALL=C grep -aqF "$s" $K; done
+          for s in 'crash:cool real MHz' 'S21COOL3 power save on' 'gave up resting' 'cache follows'; do LC_ALL=C grep -aqF "$s" $K; done
 
       - name: Verify Kit 77 extended GPU pool
         if: github.ref_name == 'codex/ci-kit77' || github.ref_name == 'codex/ci-kit84' || github.ref_name == 'codex/ci-kit85'

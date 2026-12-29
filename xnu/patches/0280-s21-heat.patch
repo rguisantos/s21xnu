@@ -38,7 +38,7 @@ index 9628704..e515782 100644
  bsd/dev/redwood_bcm4375.c		standard
  bsd/dev/redwood_sta.c		standard
 diff --git a/bsd/dev/redwood_bcm4375.c b/bsd/dev/redwood_bcm4375.c
-index 55e0ec8..017cda6 100644
+index 55e0ec8..ab4ea67 100644
 --- a/bsd/dev/redwood_bcm4375.c
 +++ b/bsd/dev/redwood_bcm4375.c
 @@ -375,6 +375,7 @@ static unsigned rxq_n;
@@ -57,7 +57,7 @@ index 55e0ec8..017cda6 100644
  		blog("the network is lost (reason %u)", ev_down_reason);
  		redwood_net_link_state(false);
  		redwood_sta_lost(lost);
-@@ -1841,6 +1843,40 @@ ioctl(uint32_t cmd, void *buf, uint32_t len, uint32_t in_len)
+@@ -1841,6 +1843,41 @@ ioctl(uint32_t cmd, void *buf, uint32_t len, uint32_t in_len)
  	return status;
  }
  
@@ -70,7 +70,7 @@ index 55e0ec8..017cda6 100644
 +int
 +s21_wifi_rest(int on)
 +{
-+	static int resting, gave_up;
++	static int resting, gave_up, failed;
 +	static unsigned lost_at;
 +	uint32_t pm = 0;
 +	int err;
@@ -90,9 +90,10 @@ index 55e0ec8..017cda6 100644
 +		lost_at = lost_count;
 +		err = ioctl(WLC_SET_PM, &pm, sizeof(pm), sizeof(pm));
 +		resting = err == 0;
++		gave_up = err != 0 && ++failed >= 3;
 +		blog("S21COOL3 power save on: %d", err);
 +	}
-+	return resting;
++	return gave_up ? -1 : resting;
 +}
 +
  /* an iovar: "name\0" then the data [fwil.c brcmf_fil_iovar_data_get/set] */
@@ -100,10 +101,10 @@ index 55e0ec8..017cda6 100644
  iovar(bool set, const char *name, void *data, uint32_t len)
 diff --git a/bsd/dev/s21_cool_mon.c b/bsd/dev/s21_cool_mon.c
 new file mode 100644
-index 0000000..c2b1ce6
+index 0000000..3f2f7ce
 --- /dev/null
 +++ b/bsd/dev/s21_cool_mon.c
-@@ -0,0 +1,450 @@
+@@ -0,0 +1,459 @@
 +/*
 + * 0280 (S21COOL1), the measuring half: a kernel thread that says every 10 s where the heat comes from, and that tells
 + * osfmk/kern/s21_cool.c which processes are background daemons. Boot-args:
@@ -488,6 +489,7 @@ index 0000000..c2b1ce6
 +cm_thread(__unused void *arg, __unused wait_result_t wr)
 +{
 +	uint32_t on = 1, mon = 1, lab = 0, pd = 0, bits, lines = 0;
++	int rest = 0;
 +	uint64_t last = 0;
 +	thread_t th;
 +
@@ -520,7 +522,15 @@ index 0000000..c2b1ce6
 +			s21_cool_set_task(i, TASK_NULL);
 +		}
 +		if (cl_wifi && cl_wifi_go && secs >= 60) {
-+			(void)s21_wifi_rest(1);         /* and off again if the network was lost in it */
++			int r = s21_wifi_rest(1);       /* and off again if the network was lost in it */
++
++			if (r != rest) {
++				char ln[80];
++
++				rest = r;
++				snprintf(ln, sizeof(ln), "crash:cool %us wifi %s", secs, r == 1 ? "rests" : r == 0 ? "awake" : "gave up resting");
++				sweet_mali_log_str(ln);
++			}
 +		}
 +		if (mon && (turn == 0 || secs >= 120 || turn % 5 == 0)) {
 +			cm_gen++;
