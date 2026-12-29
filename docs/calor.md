@@ -1,6 +1,6 @@
 # Menos calor no iOS do S21 Ultra (`s21cool`)
 
-Estado em 29/12/2026: o kit 1 (log 154) quase não esfriou; o kit 2 (log 155) baixou de 5,5 para **4,1 W** e de 90 para 77 °C, parado; o kit 3 (log 156) chegou a **3,7 W** e **69 °C** parado, e a 4,6 W e 80 a 84 °C em uso. O kit 4 ainda não rodou. Ramo `claude/calor-1`, sobre `claude/audio-mudo` (217db2f), patch `0280`.
+Estado em 29/12/2026: o kit 1 (log 154) quase não esfriou; o kit 2 (log 155) baixou de 5,5 para **4,1 W** e de 90 para 77 °C, parado; o kit 3 (log 156) chegou a **3,7 W** e **69 °C** parado, e a 4,6 W e 80 a 84 °C em uso. O kit 4 está montado (kernel `1b496f7495b031d7…`, run 52591797295) e ainda não rodou. Ramo `claude/calor-1`, sobre `claude/audio-mudo` (217db2f), patch `0280`.
 
 ## Log 156: o kit 3 no aparelho (29/12/2026)
 

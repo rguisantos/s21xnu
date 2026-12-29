@@ -23,7 +23,7 @@ from pack_audio import BACK, BOOT_SIZE, KIT128, extra  # noqa: E402
 DIR = 'calor-4/'
 MARKS = (b'S21COOL3 clocks', b'crash:cool phase %s', b'crash:cool blocks %s', b'fb   cool: busy %s', b'crash:cool S21COOL2 group',
          b'S21COOL3 power save on', b'gave up resting', b'crash:cool S21C2 cores that may rest deep', b'crash:cool counted MHz',
-         b'coreduetd capped', b'fb   cool: stream %s', b'fb   cool: disk %us', b'S21AUD1 installed', b'S21BT128', b'S21HOT126')
+         b'coreduetd capped', b'fb   cool: stream %s', b'fb   cool: disk %us', b'fb   cool: calls %us', b'pictures%s%s', b'S21AUD1 installed', b'S21BT128', b'S21HOT126')
 KIT3 = 's21cool=1 s21coolab=1 s21pd=7 s21mif=676000 s21wifips=1'
 TESTS = (       # image, arguments, name, warning
     ('calor4-boot.img.gz', KIT3 + ' s21cap=20', 'Calor 4',
@@ -44,7 +44,8 @@ POR QUE
 O QUE MUDA
   1. O coreduetd recebe no máximo 20% de um núcleo.
   2. Só os núcleos grandes pedem memória mais rápida. Um núcleo pequeno cheio não pede mais.
-  3. O log diz que arquivos o coreduetd relê, só pelo nome, para achar por que ele não para.
+  3. O log diz que arquivos o coreduetd relê, só pelo nome, e o que ele pede ao kernel, para
+     achar por que ele não para. Diz também quantas imagens a tela recebe parada.
   4. Só no "repouso profundo": um núcleo parado perde a energia, e não só o relógio.
   Nenhuma tensão muda e nenhuma velocidade passa da que já era usada. As proteções de
   temperatura continuam as mesmas: passos de 78 a 95 C e reinício na recovery com 105 C.
@@ -64,7 +65,8 @@ TESTE 2, "Calor 4, repouso profundo"
   Só depois de lido o log do teste 1. Os passos são os mesmos.
 
 RISCO
-  O aparelho pode travar, reiniciar ou piscar a tela. No teste 2 o risco é maior: se um
+  O aparelho pode travar, reiniciar ou piscar a tela. A tela pode engasgar um pouco, por causa
+  do limite do coreduetd. No teste 2 o risco é maior: se um
   núcleo não acorda, o kernel tenta voltar sozinho para a Fox em até 30 segundos. Se em 2
   minutos nada mudar, segure Volume para baixo e o botão de ligar até reiniciar.
   Câmera e vídeo pelo chip não funcionam com este kit.
@@ -84,6 +86,9 @@ NO LOG, procure "cool"
   c2                       quantas vezes cada núcleo dormiu e voltou
   stream                   os arquivos que o coreduetd e o biomed têm abertos
   disk                     quanto os dois leem e gravam no armazenamento
+  calls                    o que o coreduetd mais pede ao kernel, por número, erro e vezes
+  pictures                 imagens enviadas à tela em cada fase
+  no answer                pedido de velocidade que ficou sem resposta
 
 Origem: github.com/rguisantos/s21xnu, ramo claude/calor-1. Explicação em docs/calor.md.
 Kernel SHA-256: KERNEL_HASH
