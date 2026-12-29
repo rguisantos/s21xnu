@@ -8,6 +8,7 @@ Full write-up, in Portuguese: `docs/rede-loja.md`. Owner's order: `storeprobe` (
 - `userland/netrun/s21netrun.c` waits for an address on en0, becomes mobile, runs storeprobe, says its lines on /dev/null; the kernel keeps lines that begin with `S21NET`.
 - Built: run 52635445995 (macos-15-intel) on c8bc2f8, SUCCESS, kernel `b894b560724e0a88…`, storeprobe `c1c267586e32e72c…`; small artifact `kernel-52635445995`.
   On that Mac the host test passed but for its last check, which read `ps` wrongly (fixed after; the kernel does not depend on it).
+- Packed as `rede-loja-1.zip` (`7279cba3e798ac4c…`): "Teste de rede da App Store" `92f6ea51cac96d22…`, "Tirar o teste de rede" `710f068c8f1e23c2…`. Next: its log, lines `S21NET`.
 - Read the log with `tools/s21_net_report.py`. Package: `tools/pack_net.py` (arguments of "Calor 4" plus `s21net`). That dasd is at /usr/libexec and starts early is
   assumed, not seen in a log; bluetoothd's restarts are seen (logs 156 to 158).
 
