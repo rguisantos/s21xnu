@@ -243,7 +243,7 @@ jobs:
           xcrun nm $K | grep '_s21_cool_setrun' > /dev/null
           grep -q 's21_cool_guard(uint32_t secs)' dxb/xnu/bsd/dev/sweet_mali.c
           for s in 'crash:cool S21COOL2 group' 'as kit 3' 'crash:cool off > %s'; do LC_ALL=C grep -aqF "$s" $K; done
-          grep -q 'waits = g2_follow(0, to, finger' dxb/xnu/bsd/dev/sweet_mali.c
+          grep -q 'waits |= g2_follow(0, to, finger' dxb/xnu/bsd/dev/sweet_mali.c
           grep -q '^s21_wifi_rest(int on)' dxb/xnu/bsd/dev/redwood_bcm4375.c
           for s in 'crash:cool real MHz' 'S21COOL3 power save on' 'gave up resting'; do LC_ALL=C grep -aqF "$s" $K; done
           grep -q 's21_c2_idle(cpu_data_ptr)' dxb/xnu/osfmk/arm64/cpu.c
@@ -344,10 +344,13 @@ jobs:
           grep -E '(error|fatal error):' build.log | sort -u | head -9 | while IFS= read -r l; do echo "::error title=xnu::$l"; done
           grep -E '026[45]-s21|0280-s21' build.log | sort -u | head -5 | while IFS= read -r l; do echo "::notice title=xnu::$l"; done
 
+      # also when one of the checks above failed (a stale check cost an hour's queue twice): the name then says so
       - name: Note the kernel's hash
+        if: ${{ !cancelled() && hashFiles('out/kernel.development.sweet') != '' }}
         run: echo "::notice title=kernel.development.sweet::$(shasum -a 256 out/kernel.development.sweet | cut -d' ' -f1)"
       - uses: actions/upload-artifact@v4
+        if: ${{ !cancelled() && hashFiles('out/kernel.development.sweet') != '' }}
         with:
-          name: kernel-${{ github.run_id }}
+          name: kernel-${{ github.run_id }}${{ failure() && '-check-failed' || '' }}
           path: out/kernel.development.sweet
           if-no-files-found: error
