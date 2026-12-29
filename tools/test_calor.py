@@ -1,0 +1,295 @@
+#!/usr/bin/env python3
+"""Heat kit host tests (patch 0280): the scheduler half (osfmk/kern/s21_cool.c, whole file) against a made-up clutch
+scheduler, and the load governor's clocks. Both come from the patch's own text. Needs a C compiler."""
+import os
+import re
+import subprocess
+import tempfile
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+CC = os.environ.get('CC', 'cc')
+PATCH = open(os.path.join(ROOT, 'xnu/patches/0280-s21-heat.patch')).read()
+
+
+def new_side(path):
+    """The lines of one file as the patch leaves them, hunk after hunk."""
+    part = re.search(r'^\+\+\+ b/%s\n(.*?)(?=^diff --git|\Z)' % re.escape(path), PATCH, re.S | re.M)[1]
+    return ''.join(l[1:] for l in part.splitlines(True) if l[0] in ' +')
+
+
+def run(src, name):
+    with tempfile.TemporaryDirectory() as d:
+        c, exe = os.path.join(d, 't.c'), os.path.join(d, 't')
+        with open(c, 'w') as f:
+            f.write(src)
+        subprocess.run([CC, '-std=gnu11', '-Wall', '-Wno-unused-function', '-Wno-unused-variable', '-O1', '-o', exe, c], check=True)
+        r = subprocess.run([exe], capture_output=True, text=True)
+        if r.returncode:
+            raise SystemExit('%s: %s' % (name, r.stderr))
+        print(r.stdout.strip())
+
+
+# ---- 1. the scheduler half ----
+cool = new_side('osfmk/kern/s21_cool.c')
+cool = re.sub(r'^#include .*\n', '', cool, flags=re.M)
+head = re.sub(r'^#include .*\n', '', new_side('osfmk/kern/s21_cool.h'), flags=re.M)
+
+SCHED = r'''
+#define ARM64_BOARD_CONFIG_SWEET 1
+#define MACH_KERNEL_PRIVATE 1
+#include <assert.h>
+#include <stdarg.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <strings.h>
+typedef struct task { int id; uint64_t all_image_info_addr; struct thread *threads; } *task_t;
+typedef struct processor { int cpu_id, state, bound; bool rec; struct thread *run; } *processor_t;
+typedef int sched_bucket_t;
+typedef struct thread { task_t task; processor_t bound_processor, runq, last_processor; int state, sched_mode, sched_pri, base_pri, th_sched_bucket;
+	struct thread *next; uint64_t pc, lr, fp; } *thread_t;
+typedef void *vm_map_t; typedef uint64_t vm_map_address_t; typedef int kern_return_t; struct arm_saved_state { uint64_t pc, lr, fp; };
+enum { PROCESSOR_OFF_LINE, PROCESSOR_IDLE = 4, PROCESSOR_DISPATCHING, PROCESSOR_RUNNING };
+enum { TH_MODE_REALTIME = 1, TH_MODE_FIXED, TH_MODE_TIMESHARE };
+enum { TH_WAIT = 1, TH_RUN = 4, TH_IDLE = 0x80 };
+#define BASEPRI_UTILITY 20
+#define BASEPRI_DEFAULT 31
+#define PROCESSOR_NULL ((processor_t)0)
+#define KERN_SUCCESS 0
+#define VM_MAP_NULL ((vm_map_t)0)
+#define Z_WAITOK 0
+#define Z_ZERO 0
+#define relaxed 0
+#define os_atomic_load(p, o) atomic_load_explicit(p, memory_order_relaxed)
+#define os_atomic_store(p, v, o) atomic_store_explicit(p, v, memory_order_relaxed)
+#define os_atomic_inc(p, o) atomic_fetch_add_explicit(p, 1, memory_order_relaxed)
+#include <stdatomic.h>
+#define SCHED(f) s_##f
+#define queue_iterate(h, e, t, f) for (e = *(h); e; e = e->next)
+static struct task tasks[6];
+#define kernel_task (&tasks[0])
+static struct processor cpus[8]; static processor_t processor_array[8];
+static long bucket_count[8]; static uint32_t rec = 0xf0; static int rec_calls;
+static int s_processor_bound_count(processor_t p) { return p->bound; }
+static task_t get_threadtask(thread_t t) { return t->task; }
+static void sched_clutch_thread_run_bucket_incr(thread_t t, int b) { if (!t->bound_processor) bucket_count[b]++; }
+static void sched_clutch_thread_run_bucket_decr(thread_t t, int b) { if (!t->bound_processor) bucket_count[b]--; }
+extern void sched_perfcontrol_update_recommended_cores(uint32_t r);
+void sched_perfcontrol_update_recommended_cores(uint32_t r) { rec = r; rec_calls++; }
+static int PE_parse_boot_argn(const char *n, void *v, int s) { return 0; }
+static char said[40][200]; static int nsaid;
+void sweet_mali_log_str(const char *s) { assert(strlen(s) < 190 && nsaid < 40); strcpy(said[nsaid++], s); }
+static uint8_t mem[1 << 20];
+static int vm_map_read_user(vm_map_t m, uint64_t a, void *to, size_t n) { if (a < 0x1000 || a + n > sizeof(mem)) return 1; memcpy(to, mem + a, n); return 0; }
+static vm_map_t get_task_map_reference(task_t t) { return mem; }
+static void vm_map_deallocate(vm_map_t m) { }
+static void *kalloc_data(size_t n, int f) { return calloc(1, n); }
+#define kfree_data(p, n) free(p)
+static void task_lock(task_t t) { } static void task_unlock(task_t t) { }
+static struct arm_saved_state uss;
+static struct arm_saved_state *get_user_regs(thread_t t) { uss.pc = t->pc; uss.lr = t->lr; uss.fp = t->fp; return &uss; }
+#define is_saved_state64(u) 1
+#define get_saved_state_pc(u) (u)->pc
+#define get_saved_state_lr(u) (u)->lr
+#define get_saved_state_fp(u) (u)->fp
+#define thread_tid(t) ((uint64_t)(t)->th_sched_bucket + 0x500)
+static int scnprintf(char *o, size_t n, const char *f, ...) { va_list a; if (!n) return 0; va_start(a, f); int r = vsnprintf(o, n, f, a); va_end(a); return r < (int)n ? r : (int)n - 1; }
+''' + head + cool + r'''
+#define NT 60
+static struct thread th[NT];
+static thread_t queue[8][NT]; static int nq[8]; static thread_t mainq[NT]; static int nm;   /* bound queues, clutch */
+static int wants(thread_t t) {
+	int p = t->base_pri > t->sched_pri ? t->base_pri : t->sched_pri;
+	return t->task != kernel_task && t->sched_mode == TH_MODE_TIMESHARE && p <= (t->task == &tasks[2] ? 31 : 20);
+}
+static void check(void) {
+	long c[8] = { 0 };
+	for (int i = 0; i < NT; i++) {
+		if (th[i].state == TH_RUN && !th[i].bound_processor) c[th[i].th_sched_bucket]++;
+		if (th[i].bound_processor && th[i].task != kernel_task) assert(th[i].bound_processor->cpu_id < 4);
+	}
+	assert(!memcmp(c, bucket_count, sizeof(c)));
+}
+static void enqueue(thread_t t) {                   /* thread_setrun() */
+	assert(t->state == TH_RUN && !t->runq);
+	s21_cool_setrun(t);
+	if (t->task != kernel_task && t->bound_processor) assert(wants(t));
+	if (t->bound_processor) { processor_t p = t->bound_processor; t->runq = p; queue[p->cpu_id][nq[p->cpu_id]++] = t; p->bound++; }
+	else { t->runq = &cpus[4]; mainq[nm++] = t; }
+}
+static void idle_or_next(processor_t p) {           /* thread_select() */
+	int c = p->cpu_id;
+	p->run = NULL; p->state = PROCESSOR_IDLE;
+	if (nq[c]) { p->run = queue[c][0]; memmove(queue[c], queue[c] + 1, sizeof(thread_t) * --nq[c]); p->bound--; }
+	else if ((rec >> c & 1) && nm) { p->run = mainq[0]; memmove(mainq, mainq + 1, sizeof(thread_t) * --nm); }
+	if (p->run) { p->run->runq = NULL; p->state = PROCESSOR_RUNNING; assert(!p->run->bound_processor || p->run->bound_processor == p); }
+}
+static uint64_t slot(uint64_t at, uint64_t v) { memcpy(mem + at, &v, 8); return at + 8; }
+int main(void) {
+	for (int i = 0; i < 8; i++) { cpus[i].cpu_id = i; cpus[i].state = PROCESSOR_IDLE; processor_array[i] = &cpus[i]; }
+	for (int i = 0; i < NT; i++) {
+		th[i].task = &tasks[i % 6]; th[i].state = TH_WAIT; th[i].sched_mode = TH_MODE_TIMESHARE; th[i].th_sched_bucket = i % 5;
+		th[i].base_pri = th[i].sched_pri = 31;
+	}
+	th[0].bound_processor = &cpus[0];               /* a bound kernel thread stays where it is */
+	/* off: nothing moves */
+	s21_cool_set_task(0, &tasks[2]);
+	th[1].base_pri = th[1].sched_pri = 4; s21_cool_unblock(&th[1]); assert(!th[1].bound_processor);
+	s21_cool_step(4); assert(rec_calls == 0);
+	s21_cool_set_bits(S21_COOL_BG | S21_COOL_X1);
+	long hops = 0, little = 0, bigbg = 0, ticks = 0;
+	srand(7);
+	for (long n = 0; n < 400000; n++) {
+		thread_t t = &th[rand() % NT];
+		int what = rand() % 10;
+		if (what < 4 && t->state == TH_WAIT) {                          /* thread_go() */
+			t->state = TH_RUN; s21_cool_unblock(t);
+			sched_clutch_thread_run_bucket_incr(t, t->th_sched_bucket);
+			enqueue(t);
+		} else if (what == 4) {                                         /* a new priority, wherever the thread is */
+			static const int pri[] = { 4, 20, 31, 37, 47 };
+			t->base_pri = pri[rand() % 5]; t->sched_pri = t->base_pri + (rand() % 8 == 0 ? 20 : 0);
+			if (rand() % 40 == 0) { t->sched_mode = TH_MODE_REALTIME; t->base_pri = t->sched_pri = 97; } else t->sched_mode = TH_MODE_TIMESHARE;
+		} else if (what == 5) {                                         /* the running thread blocks */
+			processor_t p = &cpus[rand() % 8];
+			if (p->run) { p->run->state = TH_WAIT; sched_clutch_thread_run_bucket_decr(p->run, p->run->th_sched_bucket); idle_or_next(p); }
+		} else if (what >= 8) {                                         /* a quantum ends */
+			processor_t p = &cpus[rand() % 8]; thread_t r = p->run;
+			if (r) {
+				processor_t was = r->bound_processor;
+				s21_cool_quantum(r, p);
+				if (r->task == kernel_task) assert(r->bound_processor == was && s21_cool_bound(r, p) == 0);
+				if (r->bound_processor && r->task != kernel_task) assert(s21_cool_bound(r, p) == (r->bound_processor == p ? 2 : 1));
+				ticks++;
+				if (wants(r)) { if (p->cpu_id < 4) little++; else bigbg++; }
+				if (s21_cool_bound(r, p) == 1 || nq[p->cpu_id] || (!(rec >> p->cpu_id & 1) && s21_cool_bound(r, p) != 2 && r->task != kernel_task)) {
+					hops++; p->run = NULL; enqueue(r); idle_or_next(p);
+				}
+			}
+		} else {
+			idle_or_next(cpus[rand() % 8].run ? &cpus[0] : &cpus[rand() % 8]);
+			/* idle_or_next() on a busy cpu 0 would drop its thread: put it back first */
+		}
+		for (int c = 0; c < 8; c++) if (!cpus[c].run) idle_or_next(&cpus[c]);
+		check();
+	}
+	if (!(ticks > 1000 && little > 5 * bigbg)) { fprintf(stderr, "%ld ticks, little %ld, big %ld\n", ticks, little, bigbg); return 1; }
+	/* a thread the UI waits for leaves the A55 at once when it is put on a queue or its quantum ends */
+	struct thread u = { .task = &tasks[3], .state = TH_RUN, .sched_mode = TH_MODE_TIMESHARE, .base_pri = 47, .sched_pri = 47, .bound_processor = &cpus[1] };
+	s21_cool_setrun(&u); assert(!u.bound_processor);
+	/* the X1 */
+	rec_calls = 0;
+	s21_cool_step(1); assert(rec_calls == 0);
+	s21_cool_step(2); assert(rec == 0x70); s21_cool_step(4); assert(rec_calls == 1);
+	s21_cool_step(1); assert(rec == 0xf0 && rec_calls == 2);
+	s21_cool_step(3); s21_cool_set_bits(0); s21_cool_step(3); assert(rec == 0xf0 && rec_calls == 4);    /* phase "before" */
+	s21_cool_set_bits(3); s21_cool_step(3); assert(rec == 0x70);
+	/* a sample: image+offset, a broken frame chain ends it */
+	struct { uint32_t v, n; uint64_t a; } all = { 17, 2, 0x3000 };
+	memcpy(mem + 0x2000, &all, sizeof(all));
+	uint64_t im[6] = { 0x40000, 0x5000, 0, 0x80000, 0x5100, 0 }; memcpy(mem + 0x3000, im, sizeof(im));
+	strcpy((char *)mem + 0x5000, "/usr/libexec/coreduetd"); strcpy((char *)mem + 0x5100, "/usr/lib/system/libdispatch.dylib");
+	slot(slot(0x6000, 0x6100), 0x40abc); slot(slot(0x6100, 0x6000), 0x80010);
+	struct thread s = { .task = &tasks[4], .state = TH_RUN, .pc = 0x80123, .lr = 0x41000, .fp = 0x6000, .sched_pri = 31, .base_pri = 31 };
+	tasks[4].threads = &s; tasks[4].all_image_info_addr = 0x2000; nsaid = 0;
+	s21_cool_sample(&tasks[4], "coreduetd", 80);
+	assert(nsaid == 1 && strstr(said[0], "busy coreduetd 80%") && strstr(said[0], " libdispatch.dylib+123 coreduetd+1000 coreduetd+abc libdispatch.dylib+10"));
+	printf("scheduler half ok: %ld quanta, background on the A55s %ld, on the big cores %ld, %ld hops\n", ticks, little, bigbg, hops);
+	return 0;
+}
+'''
+SCHED = SCHED.replace("idle_or_next(cpus[rand() % 8].run ? &cpus[0] : &cpus[rand() % 8]);\n\t\t\t/* idle_or_next() on a busy cpu 0 would drop its thread: put it back first */", ";")
+run(SCHED, 'scheduler half')
+
+# the hooks sit where the accounting needs them
+sp = new_side('osfmk/kern/sched_prim.c')
+assert sp.index('s21_cool_unblock(thread);') < sp.index('new_run_count = SCHED(run_count_incr)(thread);')
+assert sp.index('s21_cool_setrun(thread);') < sp.index('if (thread->bound_processor == PROCESSOR_NULL) {')
+assert 's21_cool_quantum(thread, processor);' in new_side('osfmk/kern/priority.c')
+
+# ---- 2. the governor ----
+mali = open(os.path.join(ROOT, 'xnu/patches/0280-s21-heat.patch')).read()
+gov = new_side('bsd/dev/sweet_mali.c')
+
+
+def cut(text, start, end='\n}\n'):
+    i = text.index(start)
+    return text[i:text.index(end, i) + len(end)]
+
+
+setup = cut(gov, 'static int g2_quiet;', 'g2_mif_ask / 1000);\n}\n') + cut(gov, 'static void\ng2_mif_once(')
+dom = cut(gov, '#define G2_RUNGS 6', '\n};\n')
+GOV = r'''
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#define NSEC_PER_SEC 1000000000ULL
+static uint32_t arg_cool = 1, arg_mif, arg_lab; static int64_t mif = 3172000; static int asked;
+static struct { int id; } D[1];
+static int PE_parse_boot_argn(const char *n, void *v, int s) {
+	if (!strcmp(n, "s21cool")) *(uint32_t *)v = arg_cool;
+	if (!strcmp(n, "s21mif") && arg_mif) *(uint32_t *)v = arg_mif;
+	if (!strcmp(n, "s21coolab")) *(uint32_t *)v = arg_lab;
+	return 1; }
+static int64_t acd_xfer(uint32_t id, uint32_t w, uint32_t type, uint32_t ms) { assert(id == 0); if (type == 0) { mif = w; asked++; } return mif; }
+static void us(int n) { } static void mali_log(const char *f, ...) { }
+static void absolutetime_to_nanoseconds(uint64_t a, uint64_t *n) { *n = a; }
+''' + dom + '\n' + setup + r'''
+static int pick(int i, int step, int busy_rung, int cap, int idle, int quiet) {
+	/* the last lines of gov2_run() for one domain, as patched */
+	struct g2dom *d = &g2[i]; int n = 0; while (n < G2_RUNGS && d->rung[n]) n++;
+	int want = busy_rung < n ? busy_rung : n - 1, top = n - 1 - step;
+	if (cap || idle) want = cap && g2_quiet && d->cool ? 1 : 0;
+	if (top < 0) top = 0;
+	if (want > top) want = top;
+	while (quiet && g2_quiet_khz[i] && want > 0 && d->rung[want] > g2_quiet_khz[i]) want--;
+	return (step >= 5 && d->cool ? d->cool : d->rung[want]) / 1000;
+}
+int main(void) {
+	g2[1].rung[4] = 2808000; g2[2].rung[4] = 2912000;               /* sweetgovturbo=1, as the kits boot */
+	int before[4][7][2];
+	for (int i = 0; i < 4; i++) for (int s = 0; s < 6; s++) { before[i][s][0] = pick(i, s, 9, 0, 0, 0); before[i][s][1] = pick(i, s, 9, s >= 4, 0, 0); }
+	int head = g2[1].rung[g2[1].head], tail = g2[2].rung[g2[2].tail];
+	arg_mif = 1352000; g2_cool_setup();
+	for (int i = 0; i < 4; i++) for (int s = 0; s < 6; s++) {        /* a finger on the glass: the same clocks as before at every step */
+		assert(pick(i, s, 9, 0, 0, 0) == before[i][s][0]);
+		assert(pick(i, s, 9, s >= 4, 0, 0) == before[i][s][1]);
+		assert(pick(i, s, 9, 0, 0, 1) <= before[i][s][0]);
+	}
+	assert((int)g2[1].rung[g2[1].head] == head && (int)g2[2].rung[g2[2].tail] == tail);
+	assert(pick(1, 0, 9, 0, 0, 1) == 1456 && pick(2, 0, 9, 0, 0, 1) == 1456 && pick(0, 0, 9, 0, 0, 1) == 1378 && pick(3, 0, 9, 0, 0, 1) == 858);
+	assert(pick(1, 0, 9, 0, 1, 1) == 533 && pick(2, 0, 9, 0, 1, 0) == 533 && pick(1, 4, 9, 1, 0, 1) == 1040);
+	/* the memory: once, after 45 s, never under 1352 MHz */
+	g2_mif_once(44 * NSEC_PER_SEC); assert(asked == 0);
+	g2_mif_once(46 * NSEC_PER_SEC); g2_mif_once(47 * NSEC_PER_SEC); assert(asked == 1 && mif == 1352000 && g2_mif_now == 1352000);
+	/* with s21coolab=1 it waits for the phases to say so, and takes the old least clock only in phase "before" */
+	assert(g2_lab == 0);
+	g2_lab = 2; g2_mif_ask = 1352000; mif = 3172000;
+	g2_mif_once(900 * NSEC_PER_SEC); assert(asked == 1);
+	g2_mif_go = 1; g2_mif_once(901 * NSEC_PER_SEC); assert(asked == 2 && mif == 1352000);
+	printf("governor ok: idle 533 MHz, untouched at most 1456 MHz, thermal steps as before, memory asked once\n");
+	return 0;
+}
+'''
+run(GOV, 'governor')
+for want in ('want = sweet_thermal_cap && g2_quiet && d->cool ? 1 : 0;', 'while (quiet && g2_quiet_khz[i] && want > 0 && d->rung[want] > g2_quiet_khz[i])',
+             'int quiet = g2_quiet && g2_lab != 1 && ', 'if (g2_quiet && g2_lab == 1 && d->cool && want < 1)',
+             'g2_mif_once(now);', 'g2_cool_setup();'):
+    assert want in gov, want
+assert 's21_cool_step(cs);' in new_side('bsd/dev/sweet_tmu.c')
+
+# ---- 3. the phases: one thing changes at a time, and all of it is put back ----
+mon = new_side('bsd/dev/s21_cool_mon.c')
+body = mon[mon.index('sweet_mali_log_str("dvfs cool: phases start'):mon.index('dvfs cool: phases over')]
+order = ['set_bits(0)', 's21_cool_phase(1, 0)', 'cl_phase("before")', 'set_bits(bits)', 's21_cool_phase(2, 0)', 'cl_phase("fixed")', 's21_cool_dark(1)',
+         'cl_phase("dark")', 's21_cool_dark(0)', 'cl_phase("fixed again")', 's21_cool_phase(2, 1)', 'cl_phase("memory")', 's21_cool_phase(0, 1)']
+at = [body.index(o) for o in order]
+assert at == sorted(at), order
+assert '= sweet_bl_lab ? 1 : dbv;' in new_side('iokit/Kernel/arm/SweetFramebuffer.cpp')
+# the blocks of the chip are only read
+pd = mon[mon.index('cl_domains(void)'):mon.index('/* one phase')]
+assert pd.count('volatile') == 1 and '= *' not in pd.replace('== want', '')
+print('phases ok')

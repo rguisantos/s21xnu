@@ -1,0 +1,1220 @@
+S21 Ultra (p3s): heat (S21COOL1). What logs 133-152 showed, and what this does about it:
+
+1) For the first minute or more all four big cores are full (cputop 370-399 %), and from log 142 on coreduetd never stops
+   (80 % of a core, with biomed 15 %). 0138 keeps every user thread on the A78s and the X1, so background work burns there
+   while the A55s idle. Background threads (utility priority or lower, and a list of daemons) now run on the A55s, and
+   return to the big cores as soon as their priority is raised (osfmk/kern/s21_cool.c). The X1 rests from step 2 (82 C) on.
+2) The A78 and X1 clusters never went under 1040 MHz; Samsung's least is 533, which kit 126 already used at step 5. It is
+   now their idle clock. With no touch for 3 s, load alone takes them no further than 1456 MHz.
+3) The memory stays at 3172 MHz from the bootloader on, where Samsung goes down to 421. s21mif=1352000 asks for a lower
+   clock once, 45 s after the start. Off by default: never tried on this phone.
+4) "dvfs cool:" lines every 10 s (power, load of each core, clocks, temperatures), where a busy process is, and which
+   blocks of the chip have power (read only).
+5) s21coolab=1: from 150 s on, unplugged and untouched, phases of 30 s with the mean battery power of each: before,
+   fixed, the panel at its least level, fixed again, and with s21mif the memory at its lower clock. Off by default.
+
+s21cool=0 turns 1 and 2 off, s21coolmon=0 turns the lines of 4 off. The thermal steps, the 90 and 95 C holds and the 105 C reset are
+unchanged. No voltage is touched and no clock is raised. Clocks are facts of Samsung's exynos2100 device tree; no code
+was taken. Not run on the phone.
+
+
+diff --git a/bsd/conf/files b/bsd/conf/files
+index 9628704..e011234 100644
+--- a/bsd/conf/files
++++ b/bsd/conf/files
+@@ -654,6 +654,7 @@ bsd/dev/sweet_max77705.c		standard
+ bsd/dev/sweet_s21keys.c		standard
+ bsd/dev/sweet_tmu.c			standard
+ bsd/dev/sweet_cputop.c			standard
++bsd/dev/s21_cool_mon.c			standard
+ bsd/dev/sweet_wifi.c		standard
+ bsd/dev/redwood_bcm4375.c		standard
+ bsd/dev/redwood_sta.c		standard
+diff --git a/bsd/dev/s21_cool_mon.c b/bsd/dev/s21_cool_mon.c
+new file mode 100644
+index 0000000..6162796
+--- /dev/null
++++ b/bsd/dev/s21_cool_mon.c
+@@ -0,0 +1,406 @@
++/*
++ * 0280 (S21COOL1), the measuring half: a kernel thread that says every 10 s where the heat comes from, and that tells
++ * osfmk/kern/s21_cool.c which processes are background daemons. Boot-args:
++ *   s21cool=0      none of the changes of 0280 (the lines below stay, to compare)
++ *   s21cool=N      bit 0 background threads on the A55s, bit 1 the X1 rests from thermal step 2 on; 1 (default) = both
++ *   s21coolmon=0   no lines, no samples
++ *   s21coolab=1    from 150 s on, unplugged and untouched, phases of 30 s that size each part (cl_thread below)
++ * One line: battery power (negative current = out of it), the busy share of each core, the clocks, the four SoC zones
++ * and the hops to and from the A55s. A process over 30 % of a core is sampled (image+offset), at most 4 times each.
++ */
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++#include <sys/param.h>
++#include <sys/systm.h>
++#include <sys/proc.h>
++#include <sys/proc_internal.h>
++#include <mach/task_info.h>
++#include <mach/processor_info.h>
++#include <kern/clock.h>
++#include <kern/thread.h>
++#include <kern/sched_prim.h>
++#include <pexpert/pexpert.h>
++
++struct sweet_batt_info {        /* as in sweet_max77705.c */
++	int      valid;
++	unsigned soc_x10;
++	unsigned mv;
++	int      ma;
++	int      chgin;
++	int      charging;
++	int      full;
++	unsigned dtls01, mode;
++	int      temp_x10;
++	int      temp_live;
++	unsigned cap_mah;
++	unsigned full_mah;
++	unsigned design_mah;
++	unsigned cycles;
++	int      cycles_valid;
++	int      avg_ma;
++};
++
++extern void sweet_max77705_get(struct sweet_batt_info *o);
++extern void sweet_mali_log_str(const char *s);
++extern void s21_cool_clocks(uint32_t mhz[5]);
++extern void s21_cool_temps(int c[4]);
++extern void s21_cool_set_bits(uint32_t bits);
++extern void s21_cool_set_task(unsigned slot, task_t task);
++extern void s21_cool_sample(task_t task, const char *name, unsigned pct);
++extern void s21_cool_counts(uint32_t *moved, uint32_t *back);
++extern kern_return_t task_info(task_t task, task_flavor_t flavor, task_info_t out, mach_msg_type_number_t *count);
++extern processor_t processor_array[];
++extern unsigned int real_ncpus;
++extern kern_return_t processor_info(processor_t, processor_flavor_t, host_t *, processor_info_t, mach_msg_type_number_t *);
++extern int s21_cool_gauge(int *mv, int *ma);
++extern int s21_cool_untouched(void);
++extern int s21_cool_phase(int lab, int mif);
++extern int s21_cool_dark(int on);
++extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
++int s21_cool_mon_start(void);
++
++#define CM_TASKS 12             /* S21_COOL_TASKS */
++#define CM_N     384
++#define CM_WATCH 6
++
++/* daemons that computed for minutes in logs 133-152, and their like: no screen of theirs waits for them */
++static const char *const cm_names[] = {
++	"coreduetd", "biomed", "accessoryupdater", "dasd", "mobileassetd", "duetexpertd", "suggestd", "photoanalysisd",
++	"mediaanalysisd", "spotlightknowled", "searchpartyd", "triald",
++};
++static struct { int pid; uint32_t gen; uint64_t last, delta; char name[17]; } cm[CM_N];
++static struct { int pid; int times; } cm_seen[CM_WATCH];
++static uint32_t cm_gen;
++static unsigned cm_slot;
++static int cm_ev;
++
++static int
++cm_list(proc_t p, __unused void *arg)
++{
++	const char *name = proc_best_name(p);
++
++	if (cm_slot >= CM_TASKS || proc_task(p) == TASK_NULL) {
++		return PROC_RETURNED;
++	}
++	for (unsigned i = 0; i < sizeof(cm_names) / sizeof(cm_names[0]); i++) {
++		if (!strncmp(name, cm_names[i], 16)) {
++			s21_cool_set_task(cm_slot++, proc_task(p));
++			break;
++		}
++	}
++	return PROC_RETURNED;
++}
++
++static int
++cm_visit(proc_t p, __unused void *arg)
++{
++	task_t t = proc_task(p);
++	task_absolutetime_info_data_t ti;
++	mach_msg_type_number_t n = TASK_ABSOLUTETIME_INFO_COUNT;
++	int pid = proc_pid(p), at = -1;
++	const char *name = proc_best_name(p);
++
++	if (t == TASK_NULL || pid == 0) {
++		return PROC_RETURNED;
++	}
++	if (task_info(t, TASK_ABSOLUTETIME_INFO, (task_info_t)&ti, &n) != KERN_SUCCESS) {
++		return PROC_RETURNED;
++	}
++	uint64_t tot = ti.total_user + ti.total_system;
++	for (int i = 0; i < CM_N; i++) {
++		if (cm[i].gen && cm[i].pid == pid) {
++			at = i;
++			break;
++		}
++		if (at < 0 && (cm[i].gen == 0 || cm[i].gen + 1 < cm_gen)) {
++			at = i;
++		}
++	}
++	if (at < 0) {
++		return PROC_RETURNED;
++	}
++	if (cm[at].gen && cm[at].pid == pid) {
++		cm[at].delta = tot >= cm[at].last ? tot - cm[at].last : tot;
++	} else {
++		cm[at].pid = pid;
++		cm[at].delta = cm_gen > 1 ? tot : 0;
++		strlcpy(cm[at].name, name, sizeof(cm[at].name));
++	}
++	cm[at].last = tot;
++	cm[at].gen = cm_gen;
++	return PROC_RETURNED;
++}
++
++static void
++cm_wait(uint32_t ms)
++{
++	assert_wait_timeout((event_t)&cm_ev, THREAD_UNINT, ms, NSEC_PER_MSEC);
++	thread_block(THREAD_CONTINUE_NULL);
++}
++
++/* the two busiest processes of the window, if over 30 % of a core: three looks 40 ms apart */
++static void
++cm_look(uint64_t win_ns)
++{
++	for (int round = 0; round < 2; round++) {
++		int best = -1, w = -1;
++
++		for (int i = 0; i < CM_N; i++) {
++			if (cm[i].gen == cm_gen && (best < 0 || cm[i].delta > cm[best].delta)) {
++				best = i;
++			}
++		}
++		if (best < 0) {
++			return;
++		}
++		uint64_t ns = 0;
++		absolutetime_to_nanoseconds(cm[best].delta, &ns);
++		unsigned pct = (unsigned)(ns * 100 / win_ns);
++		cm[best].delta = 0;
++		if (pct < 30) {
++			return;
++		}
++		for (int i = 0; i < CM_WATCH; i++) {
++			if (cm_seen[i].times && cm_seen[i].pid == cm[best].pid) {
++				w = i;
++				break;
++			}
++			if (w < 0 && !cm_seen[i].times) {
++				w = i;
++			}
++		}
++		if (w < 0 || cm_seen[w].times >= 4) {
++			continue;
++		}
++		cm_seen[w].pid = cm[best].pid;
++		cm_seen[w].times++;
++		for (int k = 0; k < 3; k++) {
++			proc_t p = proc_find(cm[best].pid);
++			if (p == PROC_NULL) {
++				break;
++			}
++			if (proc_task(p) != TASK_NULL) {
++				s21_cool_sample(proc_task(p), cm[best].name, pct);
++			}
++			proc_rele(p);
++			cm_wait(40);
++		}
++	}
++}
++
++static void
++cm_line(uint32_t secs, uint32_t bits)
++{
++	static uint32_t ticks[8][2];
++	static uint32_t moved, back;
++	struct sweet_batt_info b;
++	uint32_t mhz[5] = { 0 };
++	int c[4] = { -1, -1, -1, -1 };
++	char ln[190];
++	int busy[8];
++
++	bzero(&b, sizeof(b));
++	sweet_max77705_get(&b);
++	s21_cool_clocks(mhz);
++	s21_cool_temps(c);
++	for (unsigned i = 0; i < 8; i++) {
++		processor_cpu_load_info_data_t load;
++		mach_msg_type_number_t n = PROCESSOR_CPU_LOAD_INFO_COUNT;
++		host_t host;
++
++		busy[i] = -1;
++		if (i >= real_ncpus || processor_array[i] == PROCESSOR_NULL ||
++		    processor_info(processor_array[i], PROCESSOR_CPU_LOAD_INFO, &host, (processor_info_t)&load, &n) != KERN_SUCCESS) {
++			continue;
++		}
++		uint32_t on = load.cpu_ticks[CPU_STATE_USER] + load.cpu_ticks[CPU_STATE_SYSTEM] + load.cpu_ticks[CPU_STATE_NICE];
++		uint32_t all = on + load.cpu_ticks[CPU_STATE_IDLE];
++		if (all != ticks[i][1]) {
++			busy[i] = (int)((uint64_t)(on - ticks[i][0]) * 100 / (all - ticks[i][1]));
++		}
++		ticks[i][0] = on;
++		ticks[i][1] = all;
++	}
++	uint32_t m = 0, k = 0;
++	s21_cool_counts(&m, &k);
++	snprintf(ln, sizeof(ln), "dvfs cool: %us %d mW %d mA%s | A55 %d %d %d %d A78 %d %d %d X1 %d | %u %u %u %u mif %u | %d %d %d %d C | "
++	    "on %x to %u back %u", secs, (int)((int64_t)b.mv * b.ma / 1000), b.ma, b.valid ? "" : "?", busy[0], busy[1], busy[2], busy[3],
++	    busy[4], busy[5], busy[6], busy[7], mhz[0], mhz[1], mhz[2], mhz[3], mhz[4], c[0], c[1], c[2], c[3], bits, m - moved, k - back);
++	moved = m;
++	back = k;
++	sweet_mali_log_str(ln);
++}
++
++/*
++ * Which blocks have power: bit 0 of each STATUS register in PMU_ALIVE, read once. Offsets are facts of Samsung's
++ * flexpmu_cal_local_exynos2100.h. Nothing is written; a block that the bootloader left on and iOS never uses is a
++ * candidate for a later kit.
++ */
++static const struct { const char *name; uint16_t off; } cl_pd[] = {
++	{ "aud", 0x1884 }, { "csis", 0x1e84 }, { "vpc", 0x1f04 }, { "dns", 0x1f84 }, { "dpub", 0x2004 }, { "dpuf0", 0x2084 },
++	{ "dpuf1", 0x2104 }, { "vpd0", 0x2184 }, { "vpd1", 0x2204 }, { "g3d", 0x2304 }, { "hsi0", 0x2484 }, { "itp", 0x2604 },
++	{ "m2m", 0x2684 }, { "mcsc", 0x2704 }, { "mfc0", 0x2784 }, { "mfc1", 0x2804 }, { "npu00", 0x2a84 }, { "npu01", 0x2b04 },
++	{ "npu10", 0x2b84 }, { "npus", 0x2c84 }, { "lme", 0x2d04 }, { "ssp", 0x2f84 }, { "taa", 0x3104 }, { "mcfp0", 0x3184 },
++	{ "mcfp1", 0x3204 }, { "vts", 0x3284 }, { "yuvpp", 0x3304 },
++};
++
++static void
++cl_domains(void)
++{
++	vm_offset_t pmu = ml_io_map(0x15860000U, 0x4000);
++	char ln[190];
++
++	if (pmu == 0) {
++		return;
++	}
++	for (int want = 1; want >= 0; want--) {
++		int m = snprintf(ln, sizeof(ln), "dvfs cool: blocks %s:", want ? "on" : "off");
++
++		for (unsigned i = 0; i < sizeof(cl_pd) / sizeof(cl_pd[0]) && m < (int)sizeof(ln) - 8; i++) {
++			if ((int)(*(volatile uint32_t *)(pmu + cl_pd[i].off) & 1U) == want) {
++				m += snprintf(ln + m, sizeof(ln) - (size_t)m, " %s", cl_pd[i].name);
++			}
++		}
++		sweet_mali_log_str(ln);
++	}
++}
++
++/* one phase: 8 s to settle, then the mean of 22 readings, one a second */
++static void
++cl_phase(const char *what)
++{
++	int64_t mw = 0, core = 0;
++	int n = 0, low = 0, high = 0, touched = 0, plugged = 0, most = -100;
++	char ln[190];
++
++	cm_wait(8000);
++	for (int i = 0; i < 22; i++) {
++		struct sweet_batt_info b;
++		int mv = 0, ma = 0, c[4] = { 0 }, away = s21_cool_untouched();
++
++		bzero(&b, sizeof(b));
++		sweet_max77705_get(&b);
++		s21_cool_temps(c);
++		plugged |= b.chgin;
++		touched |= away >= 0 && away < 2;
++		core += c[0];
++		most = c[0] > most ? c[0] : most;
++		if (s21_cool_gauge(&mv, &ma) == 0) {
++			int w = (int)((int64_t)mv * -ma / 1000);
++
++			mw += w;
++			low = n == 0 || w < low ? w : low;
++			high = n == 0 || w > high ? w : high;
++			n++;
++		}
++		cm_wait(1000);
++	}
++	snprintf(ln, sizeof(ln), "dvfs cool: phase %s: %lld mW (%d..%d, %d readings) big %lld C, most %d%s%s", what,
++	    n ? (long long)(mw / n) : 0LL, low, high, n, (long long)(core / 22), most, touched ? " TOUCHED" : "", plugged ? " PLUGGED" : "");
++	sweet_mali_log_str(ln);
++}
++
++/*
++ * s21coolab=1. The logs could not tell the parts of the 5 W that stay when the cores have little to do. Each phase
++ * changes one thing and says the mean power out of the battery; "fixed" comes twice, so a drift shows.
++ */
++static void
++cl_thread(void *arg, __unused wait_result_t wr)
++{
++	uint32_t bits = (uint32_t)(uintptr_t)arg;
++
++	for (;;) {              /* 150 s after the start, 20 s without a finger, no cable */
++		struct sweet_batt_info b;
++		uint64_t up = 0;
++		int away = s21_cool_untouched();
++
++		absolutetime_to_nanoseconds(mach_absolute_time(), &up);
++		bzero(&b, sizeof(b));
++		sweet_max77705_get(&b);
++		if (up >= 150ULL * NSEC_PER_SEC && (away < 0 || away >= 20) && !b.chgin) {
++			break;
++		}
++		cm_wait(2000);
++	}
++	sweet_mali_log_str("dvfs cool: phases start, 30 s each: before, fixed, dark, fixed, memory");
++	s21_cool_set_bits(0);
++	(void)s21_cool_phase(1, 0);
++	cl_phase("before");
++	s21_cool_set_bits(bits);
++	(void)s21_cool_phase(2, 0);
++	cl_phase("fixed");
++	if (s21_cool_dark(1) == 0) {
++		cl_phase("dark");
++		(void)s21_cool_dark(0);
++	}
++	cl_phase("fixed again");
++	if (s21_cool_phase(2, 1)) {
++		cl_phase("memory");             /* and it stays there */
++	}
++	(void)s21_cool_phase(0, 1);
++	sweet_mali_log_str("dvfs cool: phases over");
++}
++
++static void
++cm_thread(__unused void *arg, __unused wait_result_t wr)
++{
++	uint32_t on = 1, mon = 1, lab = 0, bits, lines = 0;
++	uint64_t last = 0;
++	thread_t th;
++
++	PE_parse_boot_argn("s21cool", &on, sizeof(on));
++	PE_parse_boot_argn("s21coolmon", &mon, sizeof(mon));
++	PE_parse_boot_argn("s21coolab", &lab, sizeof(lab));
++	bits = on == 0 ? 0 : on == 1 ? 3 : on & 3;
++	/* not before the UI is on its way and every CPU is up; until then all is as before */
++	cm_wait(12000);
++	s21_cool_set_bits(bits);
++	if (mon) {
++		cl_domains();
++	}
++	if (lab == 1 && kernel_thread_start(cl_thread, (void *)(uintptr_t)bits, &th) == KERN_SUCCESS) {
++		thread_deallocate(th);
++	}
++	for (uint32_t turn = 0;; turn++) {
++		uint64_t now = mach_absolute_time(), up = 0, win = 0;
++
++		absolutetime_to_nanoseconds(now, &up);
++		absolutetime_to_nanoseconds(now - last, &win);
++		uint32_t secs = (uint32_t)(up / NSEC_PER_SEC);
++		/* the list every 2 s for the first two minutes (daemons come one by one), with the figures every 10 s */
++		cm_slot = 0;
++		proc_iterate(PROC_ALLPROCLIST, cm_list, NULL, NULL, NULL);
++		for (unsigned i = cm_slot; i < CM_TASKS; i++) {
++			s21_cool_set_task(i, TASK_NULL);
++		}
++		if (mon && (turn == 0 || secs >= 120 || turn % 5 == 0)) {
++			cm_gen++;
++			proc_iterate(PROC_ALLPROCLIST, cm_visit, NULL, NULL, NULL);
++			if (lines++ < 70) {
++				cm_line(secs, bits);
++			}
++			if (cm_gen > 1 && win > 0) {
++				cm_look(win);
++			}
++			last = now;
++		}
++		cm_wait(secs < 120 ? 2000 : secs < 600 ? 10000 : 60000);
++	}
++}
++
++int
++s21_cool_mon_start(void)
++{
++	static int started;
++	thread_t th;
++
++	if (started) {
++		return 0;
++	}
++	started = 1;
++	if (kernel_thread_start(cm_thread, NULL, &th) != KERN_SUCCESS) {
++		return -1;
++	}
++	thread_deallocate(th);
++	return 0;
++}
++#endif /* ARM64_BOARD_CONFIG_SWEET */
+diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
+index 4b1cf8f..a671134 100644
+--- a/bsd/dev/sweet_mali.c
++++ b/bsd/dev/sweet_mali.c
+@@ -1102,16 +1102,16 @@ gov_set(int gpu, int lo)
+ extern processor_t processor_array[];
+ extern unsigned int real_ncpus;
+ extern kern_return_t processor_info(processor_t, processor_flavor_t, host_t *, processor_info_t, mach_msg_type_number_t *);
+-#define G2_RUNGS 5
++#define G2_RUNGS 6
+ static struct g2dom {
+ 	const char *name; unsigned di; unsigned first_cpu, ncpu;   /* ncpu 0: the GPU */
+ 	uint32_t rung[G2_RUNGS]; unsigned aim, jump, head, tail;   /* head/tail: touch floors (rung index) */
+ 	int cur; uint64_t down_ok;
+ 	uint32_t cool, khz;                                         /* S21HOT126: rate under step 5, rate asked last */
+ } g2[] = {
+-	{ "cl0", 2, 0, 4, { 1066000, 1378000, 1794000, 0, 0 }, 60, 85, 1, 0, -1, 0, 0, 0 },
+-	{ "cl1", 3, 4, 3, { 1040000, 1456000, 1768000, 2080000, 0 }, 60, 85, 2, 1, -1, 0, 533000, 0 },
+-	{ "cl2", 4, 7, 1, { 1040000, 1456000, 1872000, 2288000, 0 }, 60, 85, 2, 1, -1, 0, 533000, 0 },
++	{ "cl0", 2, 0, 4, { 1066000, 1378000, 1794000, 0, 0, 0 }, 60, 85, 1, 0, -1, 0, 0, 0 },
++	{ "cl1", 3, 4, 3, { 1040000, 1456000, 1768000, 2080000, 0, 0 }, 60, 85, 2, 1, -1, 0, 533000, 0 },
++	{ "cl2", 4, 7, 1, { 1040000, 1456000, 1872000, 2288000, 0, 0 }, 60, 85, 2, 1, -1, 0, 533000, 0 },
+ 	{ "g3d", 5, 0, 0, { 130000, 312000, 494000, 676000, 858000 }, 50, 75, 2, 1, -1, 0, 0, 0 },
+ };
+ #define G2_N (sizeof(g2) / sizeof(g2[0]))
+@@ -1121,6 +1121,82 @@ static uint32_t g2_ticks[8][2];
+  * reopen hitch (run212 gap samples) is SpringBoard's main thread computing ~130 ms after the finger lifts. */
+ static int g2_turbo;
+ static unsigned g2_cool_said;
++/*
++ * 0280 (S21COOL1). Samsung lets the A78 and X1 clusters fall to 533 MHz (exynos-acme min-freq) and the memory to 421;
++ * here 1040 was the least for the cores and the memory stayed at the boot's 3172 MHz. With s21cool: 533 MHz is one more
++ * rung at the bottom of both big clusters, and while nobody has touched the screen for 3 s load alone does not take a
++ * cluster past g2_quiet_khz (what thermal step 3 already gave). The hot steps give the same clocks as before. Boot-arg
++ * s21mif=<kHz> (0 = leave the memory alone): one lower memory clock, asked once, 45 s after the start.
++ */
++static int g2_quiet;
++static volatile int g2_lab;       /* s21coolab=1: 1 = the clocks as before 0280, 2 = the new ones; the memory waits */
++static volatile int g2_mif_go;    /* the phases are over: ask for the memory clock now */
++static const uint32_t g2_quiet_khz[] = { 1378000, 1456000, 1456000, 0 };
++static uint32_t g2_mif_ask;
++static int64_t g2_mif_now;
++
++void s21_cool_clocks(uint32_t mhz[5]);
++void
++s21_cool_clocks(uint32_t mhz[5])
++{
++	for (unsigned i = 0; i < 4; i++) {
++		mhz[i] = g2[i].khz / 1000;
++	}
++	mhz[4] = g2_mif_now > 0 ? (uint32_t)(g2_mif_now / 1000) : 0;
++}
++
++static void
++g2_cool_setup(void)
++{
++	uint32_t on = 1, lab = 0;
++
++	PE_parse_boot_argn("s21cool", &on, sizeof(on));
++	PE_parse_boot_argn("s21mif", &g2_mif_ask, sizeof(g2_mif_ask));
++	PE_parse_boot_argn("s21coolab", &lab, sizeof(lab));
++	g2_lab = lab == 1 ? 2 : 0;
++	if (g2_mif_ask && (g2_mif_ask < 1352000 || g2_mif_ask > 3172000)) {
++		mali_log("dvfs cool: S21COOL1 s21mif=%u refused", g2_mif_ask);
++		g2_mif_ask = 0;
++	}
++	g2_mif_now = acd_xfer(D[0].id, 0, 1, 20);
++	if (on) {
++		g2_quiet = 1;
++		for (unsigned i = 1; i <= 2; i++) {     /* the touch floors keep their clocks: one rung up each */
++			for (unsigned k = G2_RUNGS - 1; k > 0; k--) {
++				g2[i].rung[k] = g2[i].rung[k - 1];
++			}
++			g2[i].rung[0] = 533000;
++			g2[i].head++;
++			g2[i].tail++;
++		}
++	}
++	mali_log("dvfs cool: S21COOL1 clocks %s, memory %lld MHz, asked %u", on ? "on" : "off", (long long)g2_mif_now / 1000,
++	    g2_mif_ask / 1000);
++}
++
++/* seconds since the last touch; -1: none yet */
++int s21_cool_untouched(void);
++int s21_cool_phase(int lab, int mif);
++extern void s21_cool_step(int step);
++
++/* the one thread call that talks to the ACPM's clock channel runs this too */
++static void
++g2_mif_once(uint64_t now)
++{
++	uint64_t ns = 0;
++
++	absolutetime_to_nanoseconds(now, &ns);
++	if (!g2_mif_ask || ns < 45ULL * NSEC_PER_SEC || (g2_lab && !g2_mif_go)) {
++		return;
++	}
++	uint32_t khz = g2_mif_ask;
++	g2_mif_ask = 0;
++	mali_log("dvfs cool: S21COOL1 memory %lld -> %u MHz", (long long)g2_mif_now / 1000, khz / 1000);
++	int64_t r = acd_xfer(D[0].id, khz, 0, 20);
++	us(1000);
++	g2_mif_now = acd_xfer(D[0].id, 0, 1, 20);
++	mali_log("dvfs cool: S21COOL1 memory now %lld MHz (reply %lld)", (long long)g2_mif_now / 1000, (long long)r);
++}
+ static uint64_t g2_busy_last, g2_tick_last, g2_touch_abs, g2_changes;
+ 
+ void sweet_gov_touch(void);
+@@ -1190,6 +1266,10 @@ gov2_run(void)
+ 	int touching_head = g2_touch_abs && now - g2_touch_abs < head;
+ 	int touching_tail = g2_touch_abs && now - g2_touch_abs < tail;
+ 	int maxbusy = 0, busy[G2_N], changed = 0;
++	uint64_t s3 = 0;
++	nanoseconds_to_absolutetime(3ULL * NSEC_PER_SEC, &s3);
++	int quiet = g2_quiet && g2_lab != 1 && !(g2_touch_abs && now - g2_touch_abs < s3);     /* 0280 */
++	g2_mif_once(now);
+ 	for (unsigned i = 0; i < G2_N; i++) {
+ 		busy[i] = g2_busy(&g2[i], tick);
+ 		if (busy[i] > maxbusy && g2[i].ncpu) {
+@@ -1204,7 +1284,8 @@ gov2_run(void)
+ 		int nload = turbo_rung >= 0 ? n - 1 : n;   /* rungs the load path may use */
+ 		int cur = d->cur < 0 ? nload - 1 : d->cur;
+ 		if (sweet_thermal_cap || idle) {
+-			want = 0;
++			/* 0280: the cap keeps its 1040 MHz, the 533 below it is for idle and for step 5 */
++			want = sweet_thermal_cap && g2_quiet && d->cool ? 1 : 0;
+ 		} else if (busy[i] >= (int)d->jump) {
+ 			want = touching_head && turbo_rung >= 0 ? turbo_rung : nload - 1;
+ 		} else {
+@@ -1235,6 +1316,12 @@ gov2_run(void)
+ 			if (want > top) {
+ 				want = top;
+ 			}
++			if (g2_quiet && g2_lab == 1 && d->cool && want < 1) {
++				want = 1;       /* the old least clock, 1040 MHz */
++			}
++			while (quiet && g2_quiet_khz[i] && want > 0 && d->rung[want] > g2_quiet_khz[i]) {
++				want--;
++			}
+ 		}
+ 		uint32_t khz = sweet_tstep_cpu >= 5 && d->cool ? d->cool : d->rung[want];
+ 		if (want != d->cur || khz != d->khz) {
+@@ -1269,6 +1356,33 @@ gov2_run(void)
+ 	}
+ }
+ 
++int
++s21_cool_untouched(void)
++{
++	uint64_t t = g2_touch_abs, ns = 0;
++
++	if (t == 0) {
++		return -1;
++	}
++	absolutetime_to_nanoseconds(mach_absolute_time() - t, &ns);
++	return (int)(ns / NSEC_PER_SEC);
++}
++
++/* the heat phases (s21_cool_mon.c): which clocks, and whether the memory may go down; says if a memory clock waits */
++int
++s21_cool_phase(int lab, int mif)
++{
++	int asked = g2_mif_ask != 0;
++
++	g2_lab = lab;
++	g2_mif_go = mif;
++	s21_cool_step(sweet_tstep_cpu);         /* the X1 rests or not, as the bits now say */
++	if (gov_on == 2 && gov_tc) {
++		thread_call_enter_delayed(gov_tc, mach_absolute_time());
++	}
++	return asked;
++}
++
+ static void
+ gov_run(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
+ {
+@@ -1364,6 +1478,9 @@ gov_start(void)
+ 			g2[1].rung[4] = 2808000;
+ 			g2[2].rung[4] = 2912000;
+ 		}
++		if (gov_on == 2) {
++			g2_cool_setup();        /* 0280 */
++		}
+ 	}
+ 	PE_parse_boot_argn("sweetgov_gpu_ms", &gov_gpu_ms, sizeof(gov_gpu_ms));
+ 	PE_parse_boot_argn("sweetgov_cpu_ms", &gov_cpu_ms, sizeof(gov_cpu_ms));
+@@ -1471,9 +1588,11 @@ sweet_mali_boot(void)
+ 	{
+ 		extern int sweet_tmu_start(void);   /* 0140 */
+ 		extern int sweet_cputop_start(void);   /* 0141 */
++		extern int s21_cool_mon_start(void);   /* 0280 */
+ 		extern int sweet_wifi_start(void);   /* 0142, boot-arg sweetwifi=N */
+ 		(void)sweet_tmu_start();
+ 		(void)sweet_cputop_start();
++		(void)s21_cool_mon_start();
+ 		(void)sweet_wifi_start();
+ 	}
+ 	(void)sweet_s21keys_start();   /* S21 side keys (0125) */
+diff --git a/bsd/dev/sweet_max77705.c b/bsd/dev/sweet_max77705.c
+index 80a458a..f45b926 100644
+--- a/bsd/dev/sweet_max77705.c
++++ b/bsd/dev/sweet_max77705.c
+@@ -646,6 +646,25 @@ mx_fast_input(void)
+ 	mx_info.full = full;
+ }
+ 
++/* 0280: voltage and current now, for the heat phases; two gauge registers, read only. -1: the bus is in use or failed */
++int s21_cool_gauge(int *mv, int *ma);
++int
++s21_cool_gauge(int *mv, int *ma)
++{
++	uint16_t vc = 0, cur = 0;
++	int bad = -1;
++
++	if (mx_started && OSCompareAndSwap(0, 1, &mx_busy)) {
++		bad = mx_r16(MX_ADDR_FG, 0x09, &vc) || mx_r16(MX_ADDR_FG, 0x0A, &cur) ? -1 : 0;
++		mx_busy = 0;
++	}
++	if (bad == 0) {
++		*mv = (int)(((uint64_t)vc * 78125ULL) / 1000000ULL);
++		*ma = mx_current_ma(cur);
++	}
++	return bad;
++}
++
+ static void
+ mx_tick(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
+ {
+diff --git a/bsd/dev/sweet_tmu.c b/bsd/dev/sweet_tmu.c
+index cbbcc0f..9b7b1c7 100644
+--- a/bsd/dev/sweet_tmu.c
++++ b/bsd/dev/sweet_tmu.c
+@@ -23,6 +23,8 @@ extern void sweet_thermal_steps(int cpu, int gpu);   /* 0187: sweet_mali.c */
+ extern void sweet_reboot_recovery_ext(const char *why);
+ int sweet_tmu_start(void);
+ int sweet_tmu_hottest(void);
++void s21_cool_temps(int c[4]);
++extern void s21_cool_step(int step);
+ 
+ #define TM_SRAM       0x02039000U
+ #define TM_SRAM_SIZE  0x41000U
+@@ -221,6 +223,15 @@ sweet_tmu_hottest(void)
+ 	return h;
+ }
+ 
++/* 0280: big, mid, little, g3d, for the heat line */
++void
++s21_cool_temps(int c[4])
++{
++	for (int z = 0; z < 4; z++) {
++		c[z] = tm_temp[z];
++	}
++}
++
+ static int tm_ev;
+ /*
+  * 0187: thermal steps instead of one cap. Before, any CPU zone at 86 C (G3D 88 C) put every CPU cluster and the GPU
+@@ -298,6 +309,7 @@ tm_thread(__unused void *arg, __unused wait_result_t w)
+ 					tm_log("dvfs tmu: step cpu %d gpu %d at big %d mid %d little %d g3d %d C", cs, gs, tm_temp[0], tm_temp[1],
+ 					    tm_temp[2], tm_temp[3]);
+ 					sweet_thermal_steps(cs, gs);
++					s21_cool_step(cs);      /* 0280: the X1 rests from step 2 on */
+ 					cstep = cs;
+ 					gstep = gs;
+ 				}
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index d5f864e..c688f77 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -363,6 +363,7 @@ extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+ static int sweet_bl_on = -1;
+ static volatile uint32_t *sweet_dsim;
+ static uint32_t sweet_bl_said, sweet_bl_sent, sweet_bl_fail, sweet_bl_dbv_last = ~0u;
++static volatile uint32_t sweet_bl_asked, sweet_bl_lab;  /* 0280: what iOS asked for last; 1 = the least level instead */
+ 
+ static void
+ sweet_bl_say(const char *what, const char *key, uint64_t value)
+@@ -715,9 +716,11 @@ AppleCLCD::blFired(OSObject *owner, IOTimerEventSource *sender)
+ 		return;
+ 	}
+ 	fb->fBLTarget = 0;
++	sweet_bl_asked = target;
+ 	uint64_t milli = ((uint64_t)target * 1000) >> 16;
+ 	uint32_t dbv = (uint32_t)(((uint64_t)target * SWEET_BL_DBV_TOP / SWEET_BL_MAX_NITS) >> 16);
+ 	dbv = dbv < 1 ? 1 : dbv > SWEET_BL_DBV_TOP ? SWEET_BL_DBV_TOP : dbv;
++	dbv = sweet_bl_lab ? 1 : dbv;
+ 	if (dbv == sweet_bl_dbv_last) {
+ 		return;
+ 	}
+@@ -737,6 +740,25 @@ AppleCLCD::blFired(OSObject *owner, IOTimerEventSource *sender)
+ }
+ static AppleCLCD *sweet_fb_main;   /* patch 0137: the kick target */
+ 
++/* 0280: the heat phases put the panel at its least level for half a minute and back; sent by the same timer as always */
++extern "C" int s21_cool_dark(int on);
++extern "C" int
++s21_cool_dark(int on)
++{
++	AppleCLCD *fb = sweet_fb_main;
++	uint32_t asked = sweet_bl_asked;
++
++	if (fb == NULL || fb->fBLTimer == NULL || asked == 0 || sweet_bl_on != 1) {
++		return -1;
++	}
++	sweet_bl_lab = on ? 1 : 0;
++	if (fb->fBLTarget == 0) {
++		fb->fBLTarget = asked;
++	}
++	fb->fBLTimer->setTimeoutUS(1000);
++	return 0;
++}
++
+ extern "C" void
+ sweet_fb_gpu_kick(void)
+ {
+diff --git a/osfmk/conf/files b/osfmk/conf/files
+index cb06c5a..16821b0 100644
+--- a/osfmk/conf/files
++++ b/osfmk/conf/files
+@@ -71,6 +71,7 @@ osfmk/UserNotification/KUNCUserNotifications.c	standard
+ osfmk/kdp/kdp.c			optional config_kdp_interactive_debugging
+ osfmk/kern/kern_stackshot.c	standard
+ osfmk/kern/sweet_threadwatch.c	standard
++osfmk/kern/s21_cool.c	standard
+ osfmk/kdp/kdp_common.c			standard
+ osfmk/kdp/kdp_udp.c			optional mach_kdp
+ osfmk/kdp/kdp_core.c			optional mach_kdp
+diff --git a/osfmk/kern/priority.c b/osfmk/kern/priority.c
+index fc77b97..2887dab 100644
+--- a/osfmk/kern/priority.c
++++ b/osfmk/kern/priority.c
+@@ -69,6 +69,7 @@
+ #include <kern/host.h>
+ #include <kern/mach_param.h>
+ #include <kern/sched.h>
++#include <kern/s21_cool.h>
+ #include <sys/kdebug.h>
+ #include <kern/spl.h>
+ #include <kern/thread.h>
+@@ -224,6 +225,9 @@ thread_quantum_expire(
+ 	 * to ensure that rebalancing and non-recommendation kick in quickly.
+ 	 */
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	s21_cool_quantum(thread, processor);    /* 0280 */
++#endif
+ 	ast_t check_reason = AST_QUANTUM;
+ 	if (get_threadtask(thread) == kernel_task) {
+ 		check_reason |= AST_URGENT;
+diff --git a/osfmk/kern/s21_cool.c b/osfmk/kern/s21_cool.c
+new file mode 100644
+index 0000000..7c88287
+--- /dev/null
++++ b/osfmk/kern/s21_cool.c
+@@ -0,0 +1,342 @@
++/*
++ * 0280 (S21COOL1): keep the S21's heat down. Scheduler half; the clocks are in bsd/dev/sweet_mali.c and the
++ * measuring thread in bsd/dev/s21_cool_mon.c. Boot-arg s21cool=0 turns all of it off.
++ *
++ * Logs 133-152: every user thread ran on the A78s and the X1 (0138 recommends 0xf0 only), so background daemons that
++ * compute for minutes (coreduetd 80 % of a core from log 142 on, accessoryupdaterd and trustd after every start) held
++ * the hot cores busy, while the four A55s did nothing. Samsung's energy table for this chip (exynos2100 DTS,
++ * power-coefficient) gives the A55 89, the A78 513 and the X1 757 for the same clock and voltage.
++ *
++ * The device tree describes one cluster of equal cores and the scheduler is clutch without AMP, so there is no E-core
++ * path to turn on. What exists is the bound run queue of each processor, which a core that is not recommended still
++ * serves (kernel threads use it). A user thread in timeshare mode at utility priority or lower, or of one of the daemons
++ * in the monitor's list up to the default priority, is bound to an A55; it is let go as soon as its priority is raised
++ * (QoS change, turnstile, importance), so a thread the UI waits for goes back to the big cores.
++ *
++ * Clutch counts runnable threads per bucket only while they are not bound (SCHED_CLUTCH_THREAD_ELIGIBLE). Thus: in
++ * thread_unblock() the binding changes before the thread is counted; for a thread that is runnable the count is moved
++ * by hand. A thread on a run queue is never touched. All callers hold the thread lock at splsched.
++ */
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++#include <kern/thread.h>
++#include <kern/task.h>
++#include <kern/processor.h>
++#include <kern/sched.h>
++#include <kern/sched_prim.h>
++#include <kern/sched_clutch.h>
++#include <kern/kalloc.h>
++#include <kern/misc_protos.h>
++#include <kern/s21_cool.h>
++#include <machine/atomic.h>
++#include <mach/arm/thread_status.h>
++#include <arm/thread.h>
++#include <pexpert/pexpert.h>
++#include <vm/vm_map.h>
++#include <string.h>
++
++extern void sweet_mali_log_str(const char *s);
++extern void sched_perfcontrol_update_recommended_cores(uint32_t recommended_cores);
++
++#define COOL_LITTLE     4               /* cpus 0-3 are the A55s */
++#define COOL_CROWD      4               /* threads on every A55: more background work may use the big cores */
++
++static _Atomic uint32_t s21_cool_bits;         /* COOL_BG: bind background threads; set once every CPU is up */
++static task_t _Atomic cool_task[S21_COOL_TASKS];
++static _Atomic uint32_t s21_cool_moved, s21_cool_back;
++
++void
++s21_cool_set_bits(uint32_t bits)
++{
++	os_atomic_store(&s21_cool_bits, bits, relaxed);
++}
++
++void
++s21_cool_counts(uint32_t *moved, uint32_t *back)
++{
++	*moved = os_atomic_load(&s21_cool_moved, relaxed);
++	*back = os_atomic_load(&s21_cool_back, relaxed);
++}
++
++/* the monitor's list of daemons, by address only: never followed, so a stale entry does no harm */
++void
++s21_cool_set_task(unsigned slot, task_t task)
++{
++	if (slot < S21_COOL_TASKS) {
++		os_atomic_store(&cool_task[slot], task, relaxed);
++	}
++}
++
++static int
++cool_limit(thread_t thread)
++{
++	task_t task = get_threadtask(thread);
++
++	for (unsigned i = 0; i < S21_COOL_TASKS; i++) {
++		if (os_atomic_load(&cool_task[i], relaxed) == task) {
++			return BASEPRI_DEFAULT;
++		}
++	}
++	return BASEPRI_UTILITY;
++}
++
++/* may this thread live on an A55 now? */
++static bool
++cool_wants(thread_t thread)
++{
++	int pri = thread->base_pri > thread->sched_pri ? thread->base_pri : thread->sched_pri;
++
++	return (os_atomic_load(&s21_cool_bits, relaxed) & S21_COOL_BG) != 0 && thread->sched_mode == TH_MODE_TIMESHARE &&
++	       pri <= BASEPRI_DEFAULT && pri <= cool_limit(thread);
++}
++
++static int
++cool_load(processor_t p)
++{
++	return SCHED(processor_bound_count)(p) + (p->state == PROCESSOR_RUNNING || p->state == PROCESSOR_DISPATCHING ? 1 : 0);
++}
++
++/* the least busy A55, cpu 0 last (it takes most interrupts); the one the thread had wins a tie */
++static processor_t
++cool_pick(processor_t had, int *load)
++{
++	static const uint8_t order[COOL_LITTLE] = { 1, 2, 3, 0 };
++	processor_t best = PROCESSOR_NULL;
++	int least = 0;
++
++	for (unsigned i = 0; i < COOL_LITTLE; i++) {
++		processor_t p = processor_array[order[i]];
++
++		if (p == PROCESSOR_NULL || (p->state != PROCESSOR_IDLE && p->state != PROCESSOR_RUNNING && p->state != PROCESSOR_DISPATCHING)) {
++			continue;
++		}
++		int l = cool_load(p);
++		if (best == PROCESSOR_NULL || l < least || (l == least && p == had)) {
++			best = p;
++			least = l;
++		}
++	}
++	*load = least;
++	return best;
++}
++
++/* thread_unblock(): not runnable yet, not counted */
++void
++s21_cool_unblock(thread_t thread)
++{
++	processor_t had = thread->bound_processor, p = PROCESSOR_NULL;
++	int load = 0;
++
++	if (get_threadtask(thread) == kernel_task || (had == PROCESSOR_NULL && os_atomic_load(&s21_cool_bits, relaxed) == 0)) {
++		return;
++	}
++	if (cool_wants(thread)) {
++		p = cool_pick(had, &load);
++		if (load >= COOL_CROWD) {
++			p = PROCESSOR_NULL;
++		}
++	}
++	if (p != had) {
++		thread->bound_processor = p;
++		if (had == PROCESSOR_NULL) {
++			os_atomic_inc(&s21_cool_moved, relaxed);
++		} else if (p == PROCESSOR_NULL) {
++			os_atomic_inc(&s21_cool_back, relaxed);
++		}
++	}
++}
++
++static void
++cool_let_go(thread_t thread)
++{
++	thread->bound_processor = PROCESSOR_NULL;
++	sched_clutch_thread_run_bucket_incr(thread, thread->th_sched_bucket);
++	os_atomic_inc(&s21_cool_back, relaxed);
++}
++
++/* thread_setrun(): runnable, about to go on a run queue */
++void
++s21_cool_setrun(thread_t thread)
++{
++	if (thread->bound_processor != PROCESSOR_NULL && get_threadtask(thread) != kernel_task && !cool_wants(thread)) {
++		cool_let_go(thread);
++	}
++}
++
++/*
++ * thread_quantum_expire(): the thread runs here and has used a whole quantum, maybe without ever blocking.
++ * csw_check() sees a binding to another processor and asks for the switch at the next return to user mode.
++ */
++void
++s21_cool_quantum(thread_t thread, processor_t here)
++{
++	processor_t had = thread->bound_processor;
++	int load = 0;
++
++	if (get_threadtask(thread) == kernel_task || (thread->state & TH_IDLE) != 0) {
++		return;
++	}
++	if (!cool_wants(thread)) {
++		if (had != PROCESSOR_NULL) {
++			cool_let_go(thread);
++		}
++		return;
++	}
++	if (had == PROCESSOR_NULL) {
++		processor_t p = cool_pick(here, &load);
++
++		if (p != PROCESSOR_NULL && load < COOL_CROWD) {
++			sched_clutch_thread_run_bucket_decr(thread, thread->th_sched_bucket);
++			thread->bound_processor = p;
++			os_atomic_inc(&s21_cool_moved, relaxed);
++		}
++	} else if (had == here && SCHED(processor_bound_count)(here) > 0) {
++		processor_t p = cool_pick(here, &load);
++
++		if (p != PROCESSOR_NULL && load == 0) {
++			thread->bound_processor = p;    /* another A55 is free */
++		}
++	}
++}
++
++/* csw_check_locked(): 1 = bound to another processor, 2 = a user thread bound to this one */
++int
++s21_cool_bound(thread_t thread, processor_t here)
++{
++	if (thread->bound_processor == PROCESSOR_NULL || (thread->state & TH_IDLE) != 0 || get_threadtask(thread) == kernel_task) {
++		return 0;
++	}
++	return thread->bound_processor == here ? 2 : 1;
++}
++
++/* thermal thread: from step 2 (82 C) on the X1 gets no user threads; back at step 1 or 0, or with the bit off */
++void
++s21_cool_step(int step)
++{
++	static uint32_t base, last;
++
++	int on = (os_atomic_load(&s21_cool_bits, relaxed) & S21_COOL_X1) != 0;
++
++	if (!on && base == 0) {
++		return;
++	}
++	if (base == 0) {
++		base = 0xf0;
++		PE_parse_boot_argn("sweetrecores", &base, sizeof(base));
++		last = base;
++	}
++	uint32_t want = on && step >= 2 ? base & ~0x80u : base;
++	if (want != last && (want & 0x70u) != 0) {
++		sched_perfcontrol_update_recommended_cores(want);
++		last = want;
++	}
++}
++
++/* ---- where a busy process is: its running threads, a few moments apart, as image+offset ---- */
++struct cool_img { uint64_t base, path, mod; };
++
++static bool
++cool_read(vm_map_t map, uint64_t at, void *to, size_t n)
++{
++	return at != 0 && vm_map_read_user(map, (vm_map_address_t)(at & 0x0000007fffffffffULL), to, n) == KERN_SUCCESS;
++}
++
++static size_t
++cool_where(vm_map_t map, const struct cool_img *im, uint32_t cnt, uint64_t a, char *o, size_t n)
++{
++	const struct cool_img *best = NULL;
++	char path[128];
++
++	a &= 0x0000007fffffffffULL;
++	for (uint32_t i = 0; i < cnt; i++) {
++		if (im[i].base <= a && (best == NULL || im[i].base > best->base)) {
++			best = &im[i];
++		}
++	}
++	if (best == NULL || a - best->base > (64u << 20)) {
++		return (size_t)scnprintf(o, n, " %llx", a);
++	}
++	bzero(path, sizeof(path));
++	/* a path may end right before an unmapped page: byte ranges that shrink */
++	for (size_t l = sizeof(path) - 1; l >= 31 && !cool_read(map, best->path, path, l); l /= 2) {
++	}
++	path[sizeof(path) - 1] = 0;
++	const char *b = strrchr(path, '/');
++	return (size_t)scnprintf(o, n, " %.24s+%llx", b ? b + 1 : "?", a - best->base);
++}
++
++void
++s21_cool_sample(task_t task, const char *name, unsigned pct)
++{
++	enum { MOST = 1400, FRAMES = 12 };
++	struct { uint64_t tid, pc, lr, fp; int pri, base, cpu; } t[2];
++	struct { uint32_t version, count; uint64_t array; } all = { 0, 0, 0 };
++	struct cool_img *im;
++	uint32_t cnt = 0;
++	unsigned n = 0;
++	thread_t th;
++	vm_map_t map = get_task_map_reference(task);
++
++	if (map == VM_MAP_NULL) {
++		return;
++	}
++	bzero(t, sizeof(t));
++	im = kalloc_data(sizeof(*im) * MOST, Z_WAITOK | Z_ZERO);
++	if (im != NULL && cool_read(map, task->all_image_info_addr, &all, sizeof(all)) && all.count > 0) {
++		cnt = all.count < MOST ? all.count : MOST;
++		if (!cool_read(map, all.array, im, sizeof(*im) * cnt)) {
++			cnt = 0;
++		}
++		for (uint32_t i = 0; i < cnt; i++) {
++			im[i].base &= 0x0000007fffffffffULL;
++		}
++	}
++	task_lock(task);
++	queue_iterate(&task->threads, th, thread_t, task_threads) {
++		struct arm_saved_state *us;
++
++		if ((th->state & (TH_RUN | TH_WAIT)) != TH_RUN || n >= 2 || (us = get_user_regs(th)) == NULL || !is_saved_state64(us)) {
++			continue;
++		}
++		t[n].tid = thread_tid(th);
++		t[n].pc = get_saved_state_pc(us);
++		t[n].lr = get_saved_state_lr(us);
++		t[n].fp = get_saved_state_fp(us);
++		t[n].pri = th->sched_pri;
++		t[n].base = th->base_pri;
++		t[n].cpu = th->last_processor != PROCESSOR_NULL ? th->last_processor->cpu_id : -1;
++		n++;
++	}
++	task_unlock(task);
++	for (unsigned i = 0; i < n; i++) {
++		char ln[188];
++		size_t m = (size_t)scnprintf(ln, sizeof(ln), "dvfs cool: busy %s %u%% t%llx pri %d/%d cpu %d:", name, pct, t[i].tid & 0xffffff,
++		    t[i].pri, t[i].base, t[i].cpu);
++		uint64_t fp = t[i].fp & 0x0000007fffffffffULL;
++
++		m += cool_where(map, im, cnt, t[i].pc, ln + m, sizeof(ln) - m);
++		m += cool_where(map, im, cnt, t[i].lr, ln + m, sizeof(ln) - m);
++		for (unsigned f = 0; f < FRAMES && fp != 0 && (fp & 7) == 0; f++) {
++			uint64_t fr[2] = { 0, 0 };
++
++			if (!cool_read(map, fp, fr, sizeof(fr)) || fr[1] == 0) {
++				break;
++			}
++			if (m > sizeof(ln) - 40) {
++				sweet_mali_log_str(ln);
++				m = (size_t)scnprintf(ln, sizeof(ln), "dvfs cool: busy+ t%llx:", t[i].tid & 0xffffff);
++			}
++			m += cool_where(map, im, cnt, fr[1], ln + m, sizeof(ln) - m);
++			fr[0] &= 0x0000007fffffffffULL;
++			if (fr[0] <= fp) {
++				break;
++			}
++			fp = fr[0];
++		}
++		sweet_mali_log_str(ln);
++	}
++	if (im != NULL) {
++		kfree_data(im, sizeof(*im) * MOST);
++	}
++	vm_map_deallocate(map);
++}
++#endif /* ARM64_BOARD_CONFIG_SWEET */
+diff --git a/osfmk/kern/s21_cool.h b/osfmk/kern/s21_cool.h
+new file mode 100644
+index 0000000..8df54c2
+--- /dev/null
++++ b/osfmk/kern/s21_cool.h
+@@ -0,0 +1,25 @@
++/* 0280 (S21COOL1): background threads on the A55s, see s21_cool.c */
++#ifndef _KERN_S21_COOL_H_
++#define _KERN_S21_COOL_H_
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++#include <stdint.h>
++#include <mach/mach_types.h>
++
++#define S21_COOL_TASKS  12
++#define S21_COOL_BG     1u      /* bind background threads to the A55s */
++#define S21_COOL_X1     2u      /* leave the X1 out from thermal step 2 on */
++
++void s21_cool_set_bits(uint32_t bits);
++void s21_cool_set_task(unsigned slot, task_t task);
++void s21_cool_step(int step);
++void s21_cool_sample(task_t task, const char *name, unsigned pct);
++void s21_cool_counts(uint32_t *moved, uint32_t *back);
++
++#ifdef MACH_KERNEL_PRIVATE
++void s21_cool_unblock(thread_t thread);
++void s21_cool_setrun(thread_t thread);
++void s21_cool_quantum(thread_t thread, processor_t here);
++int s21_cool_bound(thread_t thread, processor_t here);
++#endif
++#endif
++#endif
+diff --git a/osfmk/kern/sched_prim.c b/osfmk/kern/sched_prim.c
+index 8e29586..0f493fb 100644
+--- a/osfmk/kern/sched_prim.c
++++ b/osfmk/kern/sched_prim.c
+@@ -98,6 +98,7 @@
+ #include <kern/recount.h>
+ #include <kern/restartable.h>
+ #include <kern/sched.h>
++#include <kern/s21_cool.h>
+ #include <kern/sched_prim.h>
+ #include <kern/sfi.h>
+ #include <kern/syscall_subr.h>
+@@ -885,6 +886,9 @@ thread_unblock(
+ 			(*thread->sched_call)(SCHED_CALL_UNBLOCK, thread);
+ 		}
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++		s21_cool_unblock(thread);       /* 0280: before the thread is counted */
++#endif
+ 		/* Update the runnable thread count */
+ 		new_run_count = SCHED(run_count_incr)(thread);
+ 
+@@ -5641,6 +5645,9 @@ thread_setrun(
+ 	}
+ 	thread->sfi_class = sfi_thread_classify(thread);
+ 
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	s21_cool_setrun(thread);                /* 0280: raised since it was bound? */
++#endif
+ 	if (thread->bound_processor == PROCESSOR_NULL) {
+ 		/*
+ 		 * Unbound case.
+@@ -5785,7 +5792,15 @@ csw_check_locked(
+ 	 * urgently preempt it, at which point thread_select() should
+ 	 * try to idle the processor and re-dispatch the thread to a recommended processor.
+ 	 */
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++	int cool = s21_cool_bound(thread, processor);   /* 0280 */
++	if (cool == 1) {
++		return check_reason | AST_PREEMPT;
++	}
++	if (!processor->is_recommended && cool != 2) {
++#else
+ 	if (!processor->is_recommended) {
++#endif
+ 		return check_reason | AST_PREEMPT | AST_URGENT;
+ 	}
+ 

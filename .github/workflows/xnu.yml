@@ -71,6 +71,9 @@ jobs:
       - name: Kit 128 host tests (older LE commands, own address)
         run: python3 tools/test_kit128.py
 
+      - name: Heat, host tests (0280, background threads on the small cores, clocks)
+        run: python3 tools/test_calor.py
+
       - name: Silent audio device, host tests (0264, into the root and out of it)
         run: |
           python3 tools/test_silent_audio.py > audio-test.log 2>&1 || {
@@ -227,6 +230,18 @@ jobs:
           grep -q 'bt_le_own_address(op, h + 4' dxb/xnu/bsd/dev/s21_bt.c
           LC_ALL=C grep -aqF 'S21BT128' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
 
+      - name: Verify the heat patch (0280) is in
+        run: |
+          K=dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
+          grep -q 's21_cool_unblock(thread);' dxb/xnu/osfmk/kern/sched_prim.c
+          grep -q 's21_cool_quantum(thread, processor);' dxb/xnu/osfmk/kern/priority.c
+          grep -q 'g2_cool_setup();' dxb/xnu/bsd/dev/sweet_mali.c
+          grep -q 's21_cool_step(cs);' dxb/xnu/bsd/dev/sweet_tmu.c
+          grep -q 'sweet_bl_lab ? 1 : dbv;' dxb/xnu/iokit/Kernel/arm/SweetFramebuffer.cpp
+          grep -q 's21_cool_gauge(int' dxb/xnu/bsd/dev/sweet_max77705.c
+          for s in 'S21COOL1 clocks' 'dvfs cool: %us %d mW' 'dvfs cool: phase %s' 'dvfs cool: blocks %s'; do LC_ALL=C grep -aqF "$s" $K; done
+          xcrun nm $K | grep '_s21_cool_setrun' > /dev/null
+
       - name: Verify Kit 77 extended GPU pool
         if: github.ref_name == 'codex/ci-kit77' || github.ref_name == 'codex/ci-kit84' || github.ref_name == 'codex/ci-kit85'
         run: |
@@ -316,7 +331,7 @@ jobs:
         run: |
           [ -f build.log ] || exit 0
           grep -E '(error|fatal error):' build.log | sort -u | head -9 | while IFS= read -r l; do echo "::error title=xnu::$l"; done
-          grep -E '026[45]-s21' build.log | sort -u | head -5 | while IFS= read -r l; do echo "::notice title=xnu::$l"; done
+          grep -E '026[45]-s21|0280-s21' build.log | sort -u | head -5 | while IFS= read -r l; do echo "::notice title=xnu::$l"; done
 
       - name: Note the kernel's hash
         run: echo "::notice title=kernel.development.sweet::$(shasum -a 256 out/kernel.development.sweet | cut -d' ' -f1)"

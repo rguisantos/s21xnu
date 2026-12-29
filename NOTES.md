@@ -1,5 +1,18 @@
 # iOS 16 on sweet (Redmi Note 10 Pro, SM7150) & Galaxy S21 Ultra (p3s, Exynos 2100) - working notes
 
+## Heat (2026-12-29, branch claude/calor-1 on top of claude/audio-mudo; NOT run on the phone)
+Full write-up, in Portuguese: `docs/calor.md`. Owner: the phone gets very hot every time iOS runs.
+- **Observed, logs 131-152.** 372-399 % CPU takes 5.3-7.4 W out of the battery, 133-136 % still 5.2-5.6 W: about 4.5-5 W do not depend on the CPU's load.
+  A55s idle while the big cores are full for the first 60-90 s. coreduetd spins (80 % of a core) from log 142 on, not before; cause unknown.
+- **In the code.** WFI only, no core or cluster power-down; memory left at the bootloader's 3172 MHz; big clusters never under 1040 MHz.
+- **Guess, not measured:** which of memory, missing idle states, panel at 120 Hz, blocks left on and Wi-Fi without power save makes the fixed part.
+- `0280` (`S21COOL1`): background threads bound to the A55s, 533 MHz floor, 1456 MHz at most untouched, X1 rests from step 2, `dvfs cool:` lines.
+  `s21coolab=1` measures 30 s phases (before, fixed, dark, fixed again, memory). `s21mif=1352000` lowers the memory; off by default.
+- Thermal steps, holds and the 105 C reset are unchanged; no voltage written, no clock raised.
+- Clutch counts only unbound runnable threads: any change of `bound_processor` on a runnable thread must move the bucket count (see `s21_cool.c`).
+- Baseline for the next log: 143/147, 5.2-5.6 W at 133 % CPU, 86-88 C.
+- `tools/pack_calor.py` makes `calor-1.zip` from kit 128's BOOT.
+
 ## Silent audio output for iOS (2026-12-28, branch claude/audio-mudo on top of claude/kit128-duet; WORKS on the phone, log 142)
 Full write-up, in Portuguese: `docs/audio-mudo.md`. YouTube in Safari stands at its first picture (owner, boot of log 139): no audio device, no clock.
 - `0264` (`bsd/dev/s21_silent_audio.c`) with `s21audio=1` writes `SweetAudio.driver` into the root before launchd and puts `VirtualAudio.plugin` back;

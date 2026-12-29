@@ -1,0 +1,78 @@
+# Menos calor no iOS do S21 Ultra (`s21cool`)
+
+Estado em 29/12/2026: **não rodou no aparelho**. Ramo `claude/calor-1`, sobre `claude/audio-mudo` (217db2f), patch `0280`.
+
+## O que os logs 131 a 152 mostram
+
+Observado:
+
+- Início frio, 40 a 62 °C no processador. Chega a 78 °C em cerca de 20 s e a 82 a 92 °C dentro de um minuto.
+- Nos primeiros 60 a 90 s os quatro núcleos grandes ficam cheios (`cputop` 370 a 399 %), e os quatro pequenos, parados: o `0138` recomenda só os grandes.
+- `trustd` (cerca de 60 % de um núcleo) e `accessoryupdaterd` (38 %) rodam sem parar nos primeiros 100 a 150 s.
+- Do log 142 em diante o `coreduetd` não para mais (cerca de 80 % de um núcleo), junto com o `biomed` (15 %). Nos logs 131 a 141 isso não aparecia. A causa
+  não está nos logs.
+- Potência que sai da bateria: 5,3 a 7,4 W com 372 a 399 % de uso, e ainda 5,2 a 5,6 W com 133 a 136 %. Parado na tela bloqueada (log 143): 131 a 136 %, 86 a 88 °C.
+
+Conclusão: tirar quase três núcleos de trabalho poupou só 10 a 15 %. **Cerca de 4,5 a 5 W não dependem do uso do processador.**
+
+| Hipótese | Resultado |
+|---|---|
+| Núcleos sem repouso profundo | Confirmada no código: só existe WFI, nenhum núcleo ou grupo é desligado (a Samsung desliga). O peso não foi medido |
+| Velocidade fixa | Descartada para processador e GPU (variam). Confirmada para a memória: 3172 MHz desde o bootloader; a Samsung desce até 421 |
+| Tela desenhada pelo processador | Descartada: a GPU desenha, e o `backboardd` parado usa cerca de 6 % |
+| Serviço em laço | Confirmada: `coreduetd` e `biomed` sempre, `accessoryupdaterd` e `trustd` no início. Não é a maior parte |
+| Tela no brilho máximo | Descartada: 297 de 500 nits. O consumo da tela não foi medido |
+
+Os logs não separam os suspeitos da parte fixa (memória, núcleos sem repouso, tela a 120 Hz, blocos do chip ligados sem uso, Wi-Fi sem economia). O kit mede.
+
+A temperatura da bateria nos logs é a última que o Android gravou e não muda durante o iOS. Não serve para comparar. As do processador e a do carregador valem.
+
+## O que o `0280` faz
+
+1. **Serviços de fundo nos núcleos pequenos.** Threads de prioridade utilitária ou menor, e uma lista de serviços até a prioridade padrão, ficam presas a um A55.
+   Voltam aos grandes assim que a prioridade sobe. Pela tabela da Samsung, na mesma velocidade e tensão o A55 gasta 89, o A78 513 e o X1 757.
+2. **533 MHz como piso dos núcleos grandes** (era 1040), e no máximo 1456 MHz sem toque há 3 s. Com toque, as velocidades são as de antes.
+3. **O X1 descansa** do passo 2 (82 °C) em diante.
+4. **Medição**: linhas `dvfs cool:` a cada 10 s, onde está um serviço que não para, e quais blocos do chip estão ligados (só leitura).
+5. **Memória mais lenta**, só com `s21mif=1352000`.
+
+Nenhuma tensão é escrita e nenhuma velocidade sobe. Os passos de temperatura, os limites de 90 e 95 °C e o reinício em 105 °C não mudaram.
+
+| Argumento | O que faz |
+|---|---|
+| `s21cool=1` | Tudo de 1 a 3 (padrão). `0` desliga; bit 0 = núcleos pequenos, bit 1 = descanso do X1 |
+| `s21coolmon=0` | Sem as linhas de medição |
+| `s21coolab=1` | As fases abaixo |
+| `s21mif=<kHz>` | Memória nessa velocidade, 1352000 a 3172000. Desligado por padrão |
+
+### Fases (`s21coolab=1`)
+
+Começam 150 s depois do início, sem cabo e sem toque há 20 s. Cada uma dura 30 s e dá a potência média de 22 leituras:
+
+| Fase | Muda | Diz |
+|---|---|---|
+| `before` | Tudo do 0280 desligado | O ponto de partida, no mesmo boot |
+| `fixed` | 0280 ligado | Quanto a correção poupa |
+| `dark` | Tela no nível mínimo | Quanto a tela gasta |
+| `fixed again` | Volta | Se houve deriva |
+| `memory` | Memória na velocidade de `s21mif`, e fica | Quanto a memória gasta |
+
+`TOUCHED` ou `PLUGGED` no fim da linha: a fase não vale.
+
+## Testar
+
+`python3 tools/pack_calor.py kit128.zip kernel-RUN.zip calor-1.zip` monta o pacote do app: "Calor, teste 1", "Calor, teste 2 (memória mais lenta)" e "Kit 128
+(voltar)". Os passos estão no LEIA-ME do pacote. Nada fica gravado no iOS.
+
+Riscos: no teste 1, lentidão ou reinício, porque o escalonador muda. No teste 2, travar na troca de velocidade da memória.
+
+Este kit não tem o som no alto-falante nem o vídeo pelo chip. Juntam-se depois, se ele passar.
+
+## Depois, conforme a medição
+
+Tela a 60 Hz, repouso profundo dos núcleos, GPU desligada quando parada, blocos sem uso desligados, economia de energia do Wi-Fi.
+
+## Conferido só no computador
+
+`tools/test_calor.py`: a parte do escalonador contra um escalonador de mentira (contagem do clutch, prioridades, X1), as velocidades em cada passo de temperatura
+e a ordem das fases. Diz que o código faz o que está escrito aqui, não que o aparelho concorda.
