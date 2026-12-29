@@ -120,3 +120,5 @@ O `0280` já traz isso, e o `tools/pack_calor.py` faz a mesma troca, de igual ta
 Pacote `calor-1.zip`: SHA-256 `fc271dae34e84f03aa7f2ed0be70c03cb264f649a0a82026115e0cfffbbdb7cf`, com o kernel `e4788e35b3db15c5088c7a97cccb1aa397372d05ca0940dd6d5b511a00b4c938`.
 
 Kernel do kit 2 compilado em 29/12/2026 na run 52534031215 (4e4cdbb): SHA-256 `05373b9739677da941e508aff257814af83fc69767ecaa10725cc1cc5cf4ff0f`.
+
+Pacote `calor-2.zip`: SHA-256 `fa93b51f2e8ab55bbc265b8921acd4a72cd630b90c5cc2185cdceedc5307d215`.
