@@ -37,8 +37,7 @@ jobs:
     # Use the Intel macOS 15 pool: the arm64 macOS 15 hosted pool repeatedly
     # failed to acquire a runner during the early-fault diagnostic build.
     # Xcode 16.0 is still selected below, preserving the known-good toolchain.
-    # Keep the catalog branch on Apple silicon, where Homebrew has bottles.
-    runs-on: ${{ github.ref_name == 'codex/p3s-store-catalog' && 'macos-15' || 'macos-15-intel' }}
+    runs-on: macos-15-intel
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -76,7 +75,23 @@ jobs:
 
       - name: Deps
         run: |
-          brew install jq gum bash cmake ninja
+          if [ "$GITHUB_REF_NAME" = codex/p3s-store-catalog ]; then
+            # Same noninteractive Intel build as kit 128. The macOS version
+            # is supplied, so dxb checks for gum but never opens the picker.
+            mkdir -p "$RUNNER_TEMP/picker"
+            printf '#!/bin/sh\nexit 1\n' > "$RUNNER_TEMP/picker/gum"
+            chmod +x "$RUNNER_TEMP/picker/gum"
+            echo "$RUNNER_TEMP/picker" >> "$GITHUB_PATH"
+            jq --version
+            for t in cmake ninja; do
+              if ! command -v "$t"; then
+                python3 -m pip install --break-system-packages --user "$t"
+                python3 -c 'import site; print(site.USER_BASE + "/bin")' >> "$GITHUB_PATH"
+              fi
+            done
+          else
+            brew install jq gum bash cmake ninja
+          fi
           # build.sh only checks that xcodes exists (Xcode is preinstalled); no bottle on macOS 14
           printf '#!/bin/sh\nexit 0\n' | sudo tee /usr/local/bin/xcodes >/dev/null
           sudo chmod +x /usr/local/bin/xcodes
