@@ -1,26 +1,35 @@
 Câmera do S21 Ultra: teste @TESTE@ (duas teleobjetivas, sem imagem)
 
 ESTE KIT AINDA NÃO RODOU NO APARELHO. É o kit 126 com o driver da câmera e o
-argumento s21cam=3. O app Câmera continua escondido.
+argumento s21cam=3 s21camrun=@TESTE@. O app Câmera continua escondido.
 
 O QUE MUDOU
-  No teste 3 (log 148) as duas teleobjetivas responderam e geraram quadros. O
-  receptor de imagem do chip não ligou, porque o driver esperava 0,85 V em um
-  regulador que neste aparelho já vem ligado em 0,80 V. Agora ele aceita esse
-  valor, sem mudar a tensão. Se um receptor não vir nada, tenta também o outro.
+  O teste 4 travou o aparelho, e o log não guardou em que passo. O driver mexia
+  em uma parte do receptor antes de tirá-la do isolamento, coisa que o da Samsung
+  não faz. A ordem foi corrigida. Além disso, agora:
+  - o teste roda uma vez só. Nas próximas vezes que o iOS ligar, não faz nada;
+  - cada passo é gravado antes de começar;
+  - se um passo travar, outro processador tenta reiniciar direto na Fox.
 
 O QUE ELE FAZ
-  Uns 20 segundos depois de o kernel ligar, liga uma teleobjetiva de cada vez,
-  carrega as tabelas e conta os quadros por 0,6 s. Depois repete com o receptor
-  de imagem do chip e desliga tudo. Ainda não há foto.
+  Uns 20 segundos depois de o kernel ligar, liga e desliga os dois receptores de
+  imagem do chip, com as câmeras desligadas. Se der certo, liga uma teleobjetiva
+  de cada vez, conta os quadros que chegam por 0,6 s e desliga tudo. Ainda não
+  há foto.
 
 TESTE
   1. Aparelho frio, bateria acima de 30% e sem cabo USB.
   2. No app S21 Kits: Escolher kit (.zip), este arquivo, "Câmera, teste @TESTE@".
   3. No iOS, não use a lanterna. Espere 1 minuto (com mais tempo o log perde o começo).
-  4. Volte pela Fox (Volume + e Volume - por 3 segundos) e mande o log.
+  4. Volte pela Fox (Volume + e Volume - por 3 segundos). O log sobe sozinho.
+  Se o aparelho for sozinho para a Fox, foi a proteção do teste. Está tudo bem:
+  saia da Fox para o Android como sempre, e o log sobe do mesmo jeito.
 
 O QUE PROCURAR NO LOG (linhas "cam:")
+  step N ...                 o passo que vai começar
+  receivers alone: 2 of 2    os dois receptores ligaram sem as câmeras
+  did not come back          o passo que travou
+  already done once          o teste já tinha rodado; mostra até onde foi
   camera supply on           a alimentação ligou
   model 30a1 ... = S5K3J1    o sensor respondeu
   ... = streaming            o sensor está gerando quadros
@@ -28,11 +37,11 @@ O QUE PROCURAR NO LOG (linhas "cam:")
   NO frame got in            o receptor ligou e não viu nada
   NOT restored               um regulador não voltou ao normal: reinicie
 
-SE TRAVAR OU REINICIAR SOZINHO
-  Este é o primeiro teste que configura o receptor. A proteção do chip pode
-  recusar algum acesso, e aí o kernel cai. Segure Volume para
-  baixo e o botão de ligar até reiniciar, entre na Fox, volte e mande o log. O
-  teste se repete a cada vez que o iOS liga, até você instalar outro kit.
+SE TRAVAR E NÃO REINICIAR SOZINHO
+  Ainda pode acontecer: a proteção nova não foi provada no aparelho. Espere 1
+  minuto. Se continuar parado, segure Volume para baixo e o botão de ligar até
+  reiniciar, e deixe o iOS ligar por 1 minuto: ele não repete o teste, só escreve
+  no log até onde foi. Depois volte pela Fox.
 
 VOLTAR (na Fox)
   mount /cache
@@ -41,4 +50,4 @@ Depois instale o "Kit 126 (voltar)", que está neste mesmo arquivo.
 
 Não repasse este kit: o kernel leva tabelas da Samsung sob GPL-2.0, e a licença
 não combina com a do kernel da Apple. Origem e crédito: LICENSES/README.md em
-github.com/rguisantos/s21xnu, ramo claude/camera-4. Run @RUN@.
+github.com/rguisantos/s21xnu, ramo claude/camera-5. Run @RUN@.

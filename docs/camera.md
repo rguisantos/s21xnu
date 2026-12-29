@@ -50,10 +50,11 @@ O Jesvi-iOS (S20, Exynos 990) já usa o 3J1, como câmera frontal, e lá ele res
 sensor, então uma etapa serve para as duas. A principal (108 MP) e a frontal (40 MP) usam C-PHY e sensores sem driver em nenhum projeto lido.
 
 ## Etapas
-1. **Identificação (`0270`, `S21CAM1`).** Liga uma tele por vez, lê o modelo e desfaz tudo. *Escrita, falta o aparelho.*
+1. **Identificação (`0270`, `S21CAM1`).** Liga uma tele por vez, lê o modelo e desfaz tudo. *Provada no log 148.*
 2. **Tabelas e contador de quadros (`0272`, `S21CAM2`).** Carrega as tabelas do 3J1 e lê o contador do próprio sensor (registrador 0x0005),
-   ainda sem receptor. *Escrita, falta o aparelho.*
-3. **Receptor (`S21CAM3`).** Domínio CSIS, relógio, D-PHY e contador de quadros do CSIS (0x500), sem DMA. *Escrita, falta o aparelho.*
+   ainda sem receptor. *Provada no log 148: 30 quadros por segundo nas duas.*
+3. **Receptor (`S21CAM3`).** Domínio CSIS, relógio, D-PHY e contador de quadros do CSIS (0x500), sem DMA. *Travou o aparelho no teste 4;
+   refeita em passos, falta o aparelho.*
    No S20 esta foi a parte que mais demorou.
 4. DMA e uma foto crua, conferida no computador.
 5. `/dev/redwood-camera` e a parte do iOS (mediaserverd, app Câmera), com cor e exposição na CPU.
@@ -85,6 +86,16 @@ sensor, então uma etapa serve para as duas. A principal (108 MP) e a frontal (4
 - Novo: se um receptor ligar e não vir nenhum quadro, o driver repete aquela tele com o outro (CSIS3 e CSIS4), por garantia. A árvore do p3s
   confirma a ligação: `is_sensor2` (id 2, `setfile_3j1_tele1`) usa o CSIS3, e `is_sensor3` (id 3, `tele2`) usa o CSIS4.
 - Temperatura: 86 °C no instante do teste, 88 °C no máximo do trecho guardado. O teste terminou e o iOS seguiu até o desligamento normal.
+
+## O que o log 150 mostrou (2026-12-28, `camera-4.zip`)
+O aparelho travou e só voltou com o reinício forçado (relato do dono).
+- O log não tem nenhuma linha `cam:`. Ele é da partida seguinte: `rst_stat 80010000`, e não o `40000000` de um reinício normal, e termina aos 26 s
+  com o atalho para a Fox. Cada partida do iOS recomeça o anel de log, então as linhas da partida que travou se perderam.
+- **Provado:** houve um reinício forçado antes dessa partida. **Não provado:** em que passo o aparelho parou, nem se foi um travamento do
+  barramento ou uma queda do kernel (o texto de uma queda também não ia para o log).
+- **Suspeita forte (dedução):** o driver lia os registradores de polarização da PHY (0x170A1000) antes de tirar a PHY do isolamento (PMU 0x710,
+  bit 0). O driver da Samsung nunca toca na PHY antes disso. Era o primeiro acesso à PHY, e tudo o que vem antes dele tinha passado no log 148.
+- Corrigido (`claude/camera-5`): a ordem agora é a da Samsung, e o teste ficou protegido. Ver "Testar a etapa 3".
 
 ## O app Câmera não aparece no iOS
 O app está na raiz (a lista `S21APPS117` traz "Camera"). O iOS o esconde quando o aparelho não declara câmera: o MobileGestalt procura
@@ -123,15 +134,28 @@ os valores que leu. No sensor, só com `s21cam=2`, escreve as tabelas e os regis
 receptor simulados, inclusive com falhas; o receptor simulado falha se for tocado sem energia ou antes do EL3.
 
 ## Testar a etapa 3
-`s21cam=3` faz primeiro as etapas 1 e 2 nas duas teles. Só repete com o receptor as que contaram quadros; se nenhuma contou, o log diz
-`no sensor streamed, the receiver is not tried`. Entre as
-tabelas e o início da transmissão o driver:
+Desde o `claude/camera-5`, `s21cam=3` liga e desliga os dois receptores primeiro com os sensores desligados. Só se um deles passar é que cada
+tele é ligada com o seu receptor (e uma vez com o outro, se ele não vir nada). Se nenhum passar, o log diz `receivers alone: 0 of 2 came up`.
 
-1. Liga o domínio CSIS (se estiver desligado) e pede ao EL3 que abra os registradores. Nada do bloco é tocado antes disso.
-2. Põe o relógio em 331 MHz (PLL_SHARED4 / 2) e o barramento de registradores em 1/4 disso.
-3. Confere a versão do receptor (5.4) e se ele está livre, e liga LDO13 e LDO19 do S2MPS23 só se já estiverem na tensão esperada.
-4. Configura a D-PHY e o receptor com os valores da Samsung: 4 vias, 1807 Mbps, settle 9, RAW10, canal 0 = imagem 1824x1368, canal 1 = foco 1824x342.
-5. No fim desfaz na ordem inversa e desliga o domínio, se foi ele que ligou.
+Os passos, na ordem do driver da Samsung:
+1. `domain on`, `EL3 opens the domain`: nada do bloco é tocado antes disso.
+2. `clock`: 331 MHz (PLL_SHARED4 / 2) e o barramento de registradores em 1/4 disso. `receiver version`: 5.4 e livre.
+3. `PHY supplies`: LDO13 e LDO19 do S2MPS23, só se já estiverem na tensão esperada. `PHY isolation off`: PMU 0x710, com releitura.
+4. `receiver reset`, `PHY held in reset`, `PHY first read`: o primeiro acesso à PHY, só leitura.
+5. `PHY settings`, `PHY out of reset`: valores da Samsung, 4 vias, 1807 Mbps, settle 9.
+6. `receiver settings`, `receiver on`, `receiver look`: RAW10, canal 0 = imagem 1824x1368, canal 1 = foco 1824x342.
+7. No fim desfaz na ordem inversa e desliga o domínio, se foi ele que ligou.
+
+As proteções:
+- **Uma vez só.** `s21camrun=N` é o número do teste. O driver guarda em `/private/var/.s21cam` uma linha de 128 bytes com o número e o passo que vai
+  começar, gravada até o flash (fsync e F_FULLFSYNC) antes do passo. Se o arquivo já tem esse número, nada é tocado e o log mostra
+  `already done once, not again. It got to: ...`, mesmo depois de um reinício forçado. Se o arquivo não puder ser gravado e relido, o teste não roda.
+- **Um segundo processador vigia.** Durante cada passo que toca o bloco, outro núcleo espera com as interrupções desligadas. Se o passo não
+  voltar em 15 ms, ele escreve `step N did not come back` e reinicia o aparelho direto na Fox, pelo mesmo caminho do atalho de volume (PMU 0x3C00),
+  que preserva o log. Não cobre as chamadas ao EL3 e ao PMIC, que já passaram no log 148.
+- **Queda do kernel.** `0274` cria um gancho no começo do panic, vazio fora do teste. Durante o teste ele escreve o texto da queda (`cam: panic: ...`) e
+  faz o mesmo reinício.
+- O que não está provado: que o reinício pela PMU funciona com um núcleo parado no barramento. Se não funcionar, resta o arquivo.
 
 Linhas do log:
 - `receiver up at 331 MHz`: domínio, EL3, relógio e PHY aceitaram a configuração.
@@ -144,8 +168,8 @@ Linhas do log:
 - `stopping: something was not put back`: a segunda tele não é testada. Reinicie e mande o log.
 
 O que não está provado: o valor de reset dos divisores depois de ligar o domínio, 331 MHz com a tensão que o iOS deixa no bloco das câmeras, e a
-abertura pelo EL3 a partir do nosso kernel. Um acesso recusado pelo hardware nesse bloco derruba o kernel: o aparelho reinicia, e a volta é
-instalar a BOOT anterior. Por isso esta etapa fica separada da 2.
+abertura pelo EL3 a partir do nosso kernel (esta passou no log 148). Um acesso recusado pelo hardware nesse bloco derruba o kernel. Por isso esta
+etapa fica separada da 2.
 
 Compilado no run 52208725653 (88bc802), SHA-256 do kernel `5567944aee3b297b9bd6e52886b97dce15b69c0560db676822cb948ca1eebb23`. Ainda sem kit: espera o
 log da etapa 2.
@@ -175,8 +199,7 @@ Rodou em 2026-12-28: log 137, acima.
 ## Kit de teste 4
 `camera-4.zip`, entregue ao dono e não publicado: `s21cam=3` e a volta para o kit 126. Kernel do run 52394203013 (ec0f7ef), SHA-256
 `9dd87a16a076ca2d6d6f92aa9fcb81ade8d5a80d79179d235f8d7b80bfd67fe9`; BOOT `8d9251ca4330c5ecf251303d846734f53673d5729312438ec4ad523aadaa7c5a`; zip
-`c50b7ce0b801f81ca3d65e420618e0074b61cebd350ff1cecb7e1b8bd4a165d9`. Relido com o `Kit.java` do app. Ainda não rodou no aparelho.
-É o primeiro que deve configurar o receptor (PHY e CSIS), então um acesso recusado ainda pode derrubar o kernel.
+`c50b7ce0b801f81ca3d65e420618e0074b61cebd350ff1cecb7e1b8bd4a165d9`. Relido com o `Kit.java` do app. Rodou em 2026-12-28 e travou o aparelho: log 150, acima. Não repetir.
 
 Montagem: `tools/camera/make_kit.py` tira a BOOT do kit 126 do pacote anterior, põe o kernel e o argumento, escreve o guia e relê tudo.
 `tools/test_camera_kit.py CAMERA-N.zip` confere o montador com um kernel inventado. O fluxo `camera-kernel` (run 52224358416) separa só o kernel em um
