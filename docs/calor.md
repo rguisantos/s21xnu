@@ -76,3 +76,5 @@ Tela a 60 Hz, repouso profundo dos núcleos, GPU desligada quando parada, blocos
 
 `tools/test_calor.py`: a parte do escalonador contra um escalonador de mentira (contagem do clutch, prioridades, X1), as velocidades em cada passo de temperatura
 e a ordem das fases. Diz que o código faz o que está escrito aqui, não que o aparelho concorda.
+
+Kernel compilado em 29/12/2026 na run 52456454017 (e3ed11a): SHA-256 `77e3e3b81853adafe7c08ee548f3043660503f2c36e4d1972f00d6bd45faa167`.

@@ -11,6 +11,7 @@ Full write-up, in Portuguese: `docs/calor.md`. Owner: the phone gets very hot ev
 - Thermal steps, holds and the 105 C reset are unchanged; no voltage written, no clock raised.
 - Clutch counts only unbound runnable threads: any change of `bound_processor` on a runnable thread must move the bucket count (see `s21_cool.c`).
 - Baseline for the next log: 143/147, 5.2-5.6 W at 133 % CPU, 86-88 C.
+- Built: run 52456454017 on e3ed11a (macos-15-intel), SUCCESS, kernel `77e3e3b81853adaf…`, artifact `kernel-52456454017` 18117744176.
 - `tools/pack_calor.py` makes `calor-1.zip` from kit 128's BOOT.
 
 ## Silent audio output for iOS (2026-12-28, branch claude/audio-mudo on top of claude/kit128-duet; WORKS on the phone, log 142)
