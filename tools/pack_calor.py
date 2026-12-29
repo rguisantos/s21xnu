@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Make calor-3.zip for the S21 Kits app: kit 128's BOOT with the kernel of claude/calor-1 (patch 0280).
+"""Make calor-4.zip for the S21 Kits app: kit 128's BOOT with the kernel of claude/calor-1 (patch 0280).
 
   pack_calor.py KIT128.zip KERNEL OUT.zip [--sha KERNEL_SHA256]
 
@@ -20,32 +20,32 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import swap_kernel as sk  # noqa: E402
 from pack_audio import BACK, BOOT_SIZE, KIT128, extra  # noqa: E402
 
-DIR = 'calor-3/'
-MARKS = (b'S21COOL3 clocks', b'crash:cool phase %s', b'crash:cool blocks %s', b'fb   cool: busy %s', b'crash:cool S21COOL2 group', b'crash:cool real MHz',
-         b'S21COOL3 power save on', b'gave up resting', b'S21AUD1 installed', b'S21BT128', b'S21HOT126')
+DIR = 'calor-4/'
+MARKS = (b'S21COOL3 clocks', b'crash:cool phase %s', b'crash:cool blocks %s', b'fb   cool: busy %s', b'crash:cool S21COOL2 group',
+         b'S21COOL3 power save on', b'gave up resting', b'crash:cool S21C2 cores that may rest deep', b'crash:cool counted MHz',
+         b'coreduetd capped', b'fb   cool: stream %s', b'S21AUD1 installed', b'S21BT128', b'S21HOT126')
+KIT3 = 's21cool=1 s21coolab=1 s21pd=7 s21mif=676000 s21wifips=1'
 TESTS = (       # image, arguments, name, warning
-    ('calor3-boot.img.gz', 's21cool=1 s21coolab=1 s21pd=7 s21mif=676000 s21wifips=1', 'Calor 3',
-     'Tudo o que funcionou no Calor 2 ligado desde o início, mais a memória e o cache seguindo o uso e o Wi-Fi descansando. Aparelho frio e '
-     'sem cabo. No iOS, 6 minutos parado, depois 5 minutos de uso normal. Volte pela Fox e envie o log. Pode travar, piscar a tela ou '
-     'perder o Wi-Fi. Este kit ainda não rodou no aparelho.'),
-    ('calor3-cuidadoso-boot.img.gz', 's21cool=1 s21pd=7 s21mif=1352000 s21dsu=0', 'Calor 3, mais cuidadoso',
-     'Só se o "Calor 3" travar, piscar a tela ou perder o Wi-Fi. Fica perto do que o Calor 2 já provou, sem o cache, sem a memória mais '
-     'baixa e sem o descanso do Wi-Fi.'),
+    ('calor4-boot.img.gz', KIT3 + ' s21cap=20', 'Calor 4',
+     'O Calor 3 mais um limite para o serviço coreduetd, que nunca para, e a memória mais baixa. Aparelho frio e sem cabo. No iOS, '
+     '5 minutos parado, depois 5 minutos de uso normal. Volte pela Fox e envie o log. Pode travar. Este kit ainda não rodou no aparelho.'),
+    ('calor4-repouso-boot.img.gz', KIT3 + ' s21cap=20 s21c2=254', 'Calor 4, repouso profundo',
+     'Só depois de lido o log do "Calor 4". Desliga cada núcleo parado, como o Android faz. É o teste mais arriscado desta série: '
+     'pode travar ou reiniciar na recovery.'),
 )
-README = '''Menos calor no iOS do S21 Ultra, kit 3
+README = '''Menos calor no iOS do S21 Ultra, kit 4
 
 ESTE PACOTE AINDA NÃO RODOU NO APARELHO. É a BOOT do kit 128 com outro kernel.
 
 POR QUE
-  O Calor 2 baixou o aparelho parado de 5,5 para 4,1 W, e o processador de 90 para 77 C,
-  mas só no fim do teste. O primeiro minuto continuou quente.
+  O Calor 3 ficou em 3,7 W e 69 C parado, e entre 80 e 84 C em uso. O log mostrou o serviço
+  coreduetd ocupando quase um núcleo o tempo todo, o que segurou a memória no meio do caminho.
 
 O QUE MUDA
-  1. Câmera, chip de IA e decodificador de vídeo são desligados 20 segundos depois do início.
-  2. A memória e o cache seguem o uso: baixam quando nada pede, sobem com o toque, com o
-     processador e com a GPU. Antes ficavam sempre no alto.
-  3. O chip de Wi-Fi descansa entre os sinais do roteador, como no Android. Se a rede cair
-     nesse descanso, o kernel desiste dele até o próximo reinício.
+  1. O coreduetd recebe no máximo 20% de um núcleo.
+  2. Só os núcleos grandes pedem memória mais rápida. Um núcleo pequeno cheio não pede mais.
+  3. O log diz que arquivos o coreduetd relê, só pelo nome, para achar por que ele não para.
+  4. Só no "repouso profundo": um núcleo parado perde a energia, e não só o relógio.
   Nenhuma tensão muda e nenhuma velocidade passa da que já era usada. As proteções de
   temperatura continuam as mesmas: passos de 78 a 95 C e reinício na recovery com 105 C.
 
@@ -53,17 +53,20 @@ ANTES
   Aparelho frio, bateria acima de 50% e SEM cabo USB. Envie os logs pendentes: cada boot
   do iOS escreve por cima.
 
-TESTE
-  1. No app S21 Kits, escolha o zip e "Calor 3". Não precisa do Termux.
-  2. No iOS, desbloqueie logo, confira o Bloqueio Automático em Nunca e o Wi-Fi conectado.
-  3. Deixe parado na tela inicial por 6 minutos, sem tocar.
-  4. Use normalmente por 5 minutos: Safari, um vídeo, os Ajustes. Repare se a rolagem está
-     lisa, se a tela pisca e se o Wi-Fi segue funcionando.
+TESTE 1, "Calor 4"
+  1. No app S21 Kits, escolha o zip e "Calor 4". Não precisa do Termux.
+  2. No iOS, desbloqueie logo e confira o Bloqueio Automático em Nunca.
+  3. Deixe parado na tela inicial por 5 minutos, sem tocar.
+  4. Use normalmente por 5 minutos: Safari, um vídeo, os Ajustes.
   5. Volte pela Fox, sem desligar o iOS antes, e envie o log.
 
+TESTE 2, "Calor 4, repouso profundo"
+  Só depois de lido o log do teste 1. Os passos são os mesmos.
+
 RISCO
-  O aparelho pode travar, reiniciar, piscar a tela ou perder o Wi-Fi. Se em 2 minutos nada
-  mudar, segure Volume para baixo e o botão de ligar até reiniciar.
+  O aparelho pode travar, reiniciar ou piscar a tela. No teste 2 o risco é maior: se um
+  núcleo não acorda, o kernel tenta voltar sozinho para a Fox em até 30 segundos. Se em 2
+  minutos nada mudar, segure Volume para baixo e o botão de ligar até reiniciar.
   Câmera e vídeo pelo chip não funcionam com este kit.
   O Android, a recovery, o modem e os arquivos do iOS não são tocados.
 
@@ -72,11 +75,14 @@ VOLTAR
   Kit 128: "Kit 128 (voltar)". Nada deste kit fica no iOS.
 
 NO LOG, procure "cool"
-  phase as kit 2       o ponto a que o kit 2 chegou
-  phase cache follows  mais o cache seguindo os núcleos
-  phase memory low     mais a memória até 676 MHz
-  phase wifi rests     mais o Wi-Fi descansando ("wifi rests" diz se ele aceitou)
-  real MHz             as velocidades que o chip diz ter, ao lado das pedidas
+  phase as kit 3           o ponto a que o kit 3 chegou
+  phase coreduetd capped   mais o limite do coreduetd
+  phase X1 rests deep      mais o núcleo X1 sem energia quando parado
+  phase A78s too           mais os três A78
+  phase A55s too           mais três dos A55
+  counted MHz              a velocidade que cada tipo de núcleo tem de verdade
+  c2                       quantas vezes cada núcleo dormiu e voltou
+  stream                   os arquivos que o coreduetd e o biomed têm abertos
 
 Origem: github.com/rguisantos/s21xnu, ramo claude/calor-1. Explicação em docs/calor.md.
 Kernel SHA-256: KERNEL_HASH

@@ -1,6 +1,46 @@
 # Menos calor no iOS do S21 Ultra (`s21cool`)
 
-Estado em 29/12/2026: o kit 1 (log 154) quase não esfriou; o kit 2 (log 155) baixou de 5,5 para **4,1 W** e de 90 para **77 °C**, parado. O kit 3 ainda não rodou. Ramo `claude/calor-1`, sobre `claude/audio-mudo` (217db2f), patch `0280`.
+Estado em 29/12/2026: o kit 1 (log 154) quase não esfriou; o kit 2 (log 155) baixou de 5,5 para **4,1 W** e de 90 para 77 °C, parado; o kit 3 (log 156) chegou a **3,7 W** e **69 °C** parado, e a 4,6 W e 80 a 84 °C em uso. O kit 4 ainda não rodou. Ramo `claude/calor-1`, sobre `claude/audio-mudo` (217db2f), patch `0280`.
+
+## Log 156: o kit 3 no aparelho (29/12/2026)
+
+Observado, sem travar. Relato de uso: a tela não piscou, a rolagem não travou e o Wi-Fi não caiu.
+
+| Fase | Potência média | Processador |
+|---|---|---|
+| `as kit 2` | 4114 mW | 72 °C |
+| `cache follows` | 3703 mW | 70 °C |
+| `memory low` | 3677 mW | 69 °C |
+| `wifi rests` | 3657 mW | 69 °C |
+| Parado, depois (240 a 300 s) | 3701 mW | 69 °C |
+| Em uso (320 a 520 s) | 4614 mW | 80 a 84 °C, pico de 89 °C no sensor mais quente |
+
+- Primeiro minuto: 4,9 W em média e até 82 °C (kit 2: 6,3 W e 87 °C).
+- O ganho do cache pode ter parte do início ainda acabando: os A55 estavam mais ocupados na primeira fase.
+- **A memória não passou de 1352 para 676 MHz.** O `coreduetd` (82 % de um núcleo) mantém um A55 cheio, e a regra do kit 3 pedia 1352 com qualquer núcleo cheio.
+- O descanso do Wi-Fi funcionou, sem ganho que se veja (20 mW).
+- **A leitura das velocidades não serve para os núcleos nem para o cache**: o controlador responde o valor do bootloader (`cl1 2080000->1040000` nos logs
+  antigos, com 2075 MHz contados). Vale para a memória e a GPU. Se os 533 MHz valem, o kit 4 conta.
+- Em uso, cerca de 240 % de processador: `coreduetd` 82, `backboardd` 45, `mediaserverd` 29, kernel 28, WebKit uns 25.
+
+## Kit 4
+
+| Mudança | Argumento | Como |
+|---|---|---|
+| Limite do `coreduetd` | `s21cap=20` | No máximo 20 % de um núcleo, pelo limite de processo que o XNU já tem. As threads esperam na volta ao modo usuário, sem trava do kernel |
+| Memória | nada novo | Só os núcleos grandes cheios pedem 1352 MHz |
+| Diagnóstico | nada novo | `fb   cool: stream`: nome e tamanho dos arquivos do Biome abertos por `coreduetd` e `biomed` |
+| Repouso profundo | `s21c2=254` | `osfmk/arm64/s21_c2.c`, só no segundo item do pacote |
+
+**Repouso profundo.** Até aqui, um núcleo parado só para o relógio (WFI). O Android da Samsung tira a energia dele (`c2`, PSCI `CPU_SUSPEND` 0x10000). O kit faz o
+mesmo quando o próximo prazo está a mais de 4 ms: arma o temporizador do SoC (MCT, sempre ligado), avisa o controlador de energia (`PMU_INTR_GEN`) e chama o
+hypervisor. A volta usa a entrada do `CPU_ON` e o caminho da própria Apple (`resume_idle_cpu`, `arm_init_idle_cpu`). O núcleo 0 nunca vai. Três recusas seguidas, e
+aquele núcleo fica com o WFI. Antes de tudo, o kernel confere o temporizador e a entrada; se algo não bate, nada dorme.
+
+Dedução, não medida: pelas contas da árvore de dispositivos, a fuga dos oito núcleos é de uns 0,6 W.
+
+Fases, a partir de 100 s: `as kit 3`, `coreduetd capped` e, no segundo item, `X1 rests deep`, `A78s too` e `A55s too`. Um núcleo que não volta em 3 s além do
+prazo termina o teste na recovery, com o log.
 
 ## Log 155: o kit 2 no aparelho (29/12/2026)
 
@@ -116,6 +156,8 @@ Nenhuma tensão é escrita e nenhuma velocidade sobe. Os passos de temperatura, 
 | `s21dsu=0` | O cache fica em 1586 MHz |
 | `s21pd=<bits>` | Blocos desligados (kit 2). Desligado por padrão |
 | `s21wifips=1` | O Wi-Fi descansa. Desligado por padrão |
+| `s21cap=<%>` | Limite do `coreduetd`. Desligado por padrão |
+| `s21c2=<máscara>` | Núcleos que perdem a energia parados. Desligado por padrão |
 
 ### Fases do kit 1
 
@@ -133,7 +175,7 @@ Começam 150 s depois do início, sem cabo e sem toque há 20 s. Cada uma dura 3
 
 ## Testar
 
-`python3 tools/pack_calor.py kit128.zip kernel-RUN.zip calor-3.zip` monta o pacote do app: "Calor 3", "Calor 3, mais cuidadoso" e "Kit 128
+`python3 tools/pack_calor.py kit128.zip kernel-RUN.zip calor-4.zip` monta o pacote do app: "Calor 4", "Calor 4, repouso profundo" e "Kit 128
 (voltar)". Os passos estão no LEIA-ME do pacote. Nada fica gravado no iOS.
 
 Riscos: travar ou reiniciar quando um bloco é desligado, ou na troca de velocidade da memória.
@@ -142,7 +184,7 @@ Este kit não tem o som no alto-falante nem o vídeo pelo chip. Juntam-se depois
 
 ## Depois, conforme a medição
 
-Repouso profundo dos núcleos, tela a 60 Hz, GPU desligada quando parada, a causa do laço do `coreduetd`.
+Desligar também o grupo inteiro de núcleos, tela a 60 Hz, GPU desligada quando parada, `mediaserverd` com a saída muda.
 
 ## Conferido só no computador
 

@@ -1,7 +1,13 @@
 # iOS 16 on sweet (Redmi Note 10 Pro, SM7150) & Galaxy S21 Ultra (p3s, Exynos 2100) - working notes
 
-## Heat (2026-12-29, branch claude/calor-1 on top of claude/audio-mudo; kits 1 and 2 run, logs 154 and 155; kit 3 NOT run)
+## Heat (2026-12-29, branch claude/calor-1 on top of claude/audio-mudo; kits 1 to 3 run, logs 154 to 156; kit 4 NOT run)
 Full write-up, in Portuguese: `docs/calor.md`. Owner: the phone gets very hot every time iOS runs.
+- **Log 156, kit 3 (observed).** No hang, no flicker, Wi-Fi held (owner). as kit 2 4114 mW, cache follows 3703, memory low 3677, wifi rests 3657; idle after
+  3.7 W at 69 C; in use 4.6 W, 80-84 C, 89 C at most; first minute 4.9 W, 82 C at most. The memory never went under 1352: coreduetd keeps one A55 over 85 %.
+  The ACPM `get` answers the boot's value for dsu/cl0/cl1/cl2 (2075 MHz counted while it said 1040): only mif and g3d can be read back.
+- **Kit 4** (not run). `s21cap=20`: coreduetd at 20 % of a core by the kernel's proc limit; only the big clusters ask for 1352 MHz; `fb   cool: stream` names the
+  Biome files that coreduetd and biomed hold open. `s21c2=254` (second item only): PSCI `CPU_SUSPEND` 0x10000 for idle cores 1-7, `osfmk/arm64/s21_c2.c`: MCT_Ln
+  as wake timer, PMU_INTR_GEN GRP2/GRP1 as in `core*_off`, back through the 0x80300000 entry, `resume_idle_cpu`, `arm_init_idle_cpu`, `pe_init_fiq`.
 - **Log 155, kit 2 (observed).** No hang, 19 blocks off, none refused. Idle 4706 mW, npu off 4719, camera off 4604, codec off 4523, dark 4369, bright 4600,
   memory at 1352 MHz 4099; then 3.9-4.3 W at 76-78 C. First minute still 85-87 C at 6.4-7.3 W. `cl1 asked 533 MHz, now 1040 MHz` (read right after asking).
 - **Kit 3** (`S21COOL3`, not run; built: run 52551319410 on 947b94f, kernel `b5357b5dc4c79002…`; 52544644873 built too, stopped by a stale check). Blocks off at 20 s; the DSU follows the clusters by the DT dm-tables (`s21dsu`), never over 1586 MHz; `s21mif=676000` is now a
@@ -23,7 +29,7 @@ Full write-up, in Portuguese: `docs/calor.md`. Owner: the phone gets very hot ev
 - Built: run 52456454017 on e3ed11a (macos-15-intel), SUCCESS, kernel `77e3e3b81853adaf…`, artifact `kernel-52456454017` 18117744176.
 - That build's lines began with `dvfs cool:`; the kept room for `dvfs` is full of Wi-Fi lines ~20 s after the start (logs 143, 147), long before the
   phases. `tools/pack_calor.py` changes the words in the binary (same length, text only); `0280` has the new words for the next build.
-- `tools/pack_calor.py` makes `calor-3.zip` from kit 128's BOOT (`calor-1.zip`: at 45dce5c, `calor-2.zip`: at 7162f3b).
+- `tools/pack_calor.py` makes `calor-4.zip` from kit 128's BOOT (`calor-1.zip`: at 45dce5c, `calor-2.zip`: 7162f3b, `calor-3.zip`: b16fe47).
 
 ## Silent audio output for iOS (2026-12-28, branch claude/audio-mudo on top of claude/kit128-duet; WORKS on the phone, log 142)
 Full write-up, in Portuguese: `docs/audio-mudo.md`. YouTube in Safari stands at its first picture (owner, boot of log 139): no audio device, no clock.

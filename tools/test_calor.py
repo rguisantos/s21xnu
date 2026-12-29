@@ -73,6 +73,15 @@ static struct task tasks[6];
 #define kernel_task (&tasks[0])
 static struct processor cpus[8]; static processor_t processor_array[8];
 static long bucket_count[8]; static uint32_t rec = 0xf0; static int rec_calls;
+unsigned int real_ncpus = 8;
+#define NSEC_PER_MSEC 1000000ULL
+#define THREAD_CONTINUE_NULL 0
+#define TASK_POLICY_RESOURCE_ATTRIBUTE_THROTTLE 1
+static processor_t bound_to; static unsigned capped_at;
+static processor_t thread_bind(processor_t p) { bound_to = p; return p; }
+static int thread_block(int c) { return c; }
+static int proc_set_task_ruse_cpu(task_t t, uint16_t policy, uint8_t pct, uint64_t interval, uint64_t deadline, int ent) {
+	assert(policy == 1 && interval == 200000000 && deadline == 0 && ent == 0); capped_at = pct; return 0; }
 static int s_processor_bound_count(processor_t p) { return p->bound; }
 static task_t get_threadtask(thread_t t) { return t->task; }
 static void sched_clutch_thread_run_bucket_incr(thread_t t, int b) { if (!t->bound_processor) bucket_count[b]++; }
@@ -135,6 +144,8 @@ int main(void) {
 		th[i].base_pri = th[i].sched_pri = 31;
 	}
 	th[0].bound_processor = &cpus[0];               /* a bound kernel thread stays where it is */
+	assert(s21_cool_cap(&tasks[2], 20) == 0 && capped_at == 20 && s21_cool_cap(&tasks[2], 300) == 0 && capped_at == 100);
+	s21_cool_run_on(7); assert(bound_to == &cpus[7]); s21_cool_run_on(~0U); assert(!bound_to);
 	/* off: nothing moves */
 	s21_cool_set_task(0, &tasks[2]);
 	th[1].base_pri = th[1].sched_pri = 4; s21_cool_unblock(&th[1]); assert(!th[1].bound_processor);
@@ -233,6 +244,7 @@ static struct { int id; } D[2] = { { 0 }, { 6 } };
 static int PE_parse_boot_argn(const char *n, void *v, int s) { if (!strcmp(n, "s21mif")) *(uint32_t *)v = arg_mif; return 1; }
 static int64_t acd_xfer(uint32_t id, uint32_t w, uint32_t type, uint32_t ms) { assert(type == 0 && (id == 0 || id == 6)); asked++; if (id) dsu = w; else mif = w; return w; }
 static void mali_log(const char *f, ...) { }
+static uint32_t cpu_measure_mhz(void) { return 533; }
 static void nanoseconds_to_absolutetime(uint64_t n, uint64_t *a) { *a = n; }
 """ + dom + '\n' + setup + r"""
 static int pick(int i, int step, int busy_rung, int cap, int idle, int quiet) {
@@ -296,10 +308,120 @@ assert 's21_cool_step(cs);' in new_side('bsd/dev/sweet_tmu.c')
 # ---- 3. the phases: each adds one thing and leaves it on; the blocks go off before, in every mode ----
 mon = new_side('bsd/dev/s21_cool_mon.c')
 body = mon[mon.index('up < 20ULL * NSEC_PER_SEC'):mon.index('crash:cool phases over')]
-order = ['s21_cool_pd(group)', 'if (!lab) {', 'phases start', 's21_cool_phase(0, ', 'cl_phase("as kit 2")', 's21_cool_phase((int)dsu, mif > 1352000',
-         'cl_phase("cache follows")', 's21_cool_phase((int)dsu, mif);', 'cl_phase("memory low")', 'cl_wifi_go = 1;                 ', 'cl_phase("wifi rests")']
+order = ['s21_cool_pd(group)', 'if (!lab) {', 'phases start', 'cl_phase("as kit 3")', 'cl_cap_go = 1;                  ', 'cl_phase("coreduetd capped")',
+         'cl_rest_deep(deep)']
 at = [body.index(o) for o in order]
 assert at == sorted(at), order
+deep = mon[mon.index('cl_rest_deep(uint32_t want)\n{'):mon.index('cl_thread(void *arg')]
+order = ['s21_cool_run_on(0);', 's21_cool_guard(25);', 's21_c2_set(mask)', 'cl_phase(step[i].what)', 's21_cool_guard(0);', 'for (;;)', 'cl_watch(0)']
+at = [deep.index(o) for o in order]
+assert at == sorted(at), order
+assert "bigbusy >= 85, now);\n" in gov and 'maxbusy >= 85, now)' not in gov
+
+# the deep rest (osfmk/arm64/s21_c2.c, whole file) against a made-up chip: what is set before a core goes and after it is back
+c2 = re.sub(r'^#include .*\n', '', new_side('osfmk/arm64/s21_c2.c'), flags=re.M)
+i, j = c2.index('static int32_t __attribute__((noinline))\nc2_suspend(void)'), c2.index('/* from cpu_idle(), interrupts masked.')
+asm = c2[i:j]
+assert '0xC4000001ULL' in asm and 'C2_STATE' in asm and 'C2_ENTRY' in asm and 'hvc #0' in asm
+c2 = c2[:i] + 'static int32_t c2_suspend(void);\n' + c2[j:]
+DEEP = r"""
+#define ARM64_BOARD_CONFIG_SWEET 1
+#include <assert.h>
+#include <setjmp.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+typedef uintptr_t vm_offset_t; typedef size_t vm_size_t;
+typedef struct { unsigned cpu_number; uint64_t rtcPop; } cpu_data_t;
+#define DSB_SY 0
+#define ISB_SY 0
+#define __builtin_arm_dsb(x) ((void)0)
+#define __builtin_arm_isb(x) ((void)0)
+#define __builtin_arm_wfe() ((void)0)
+#define os_atomic_xchg(p, v, o) __atomic_exchange_n(p, v, __ATOMIC_SEQ_CST)
+#define os_atomic_store(p, v, o) __atomic_store_n(p, v, __ATOMIC_SEQ_CST)
+#define os_atomic_andnot(p, v, o) __atomic_fetch_and(p, ~(v), __ATOMIC_SEQ_CST)
+static uint64_t now = 1000, sys[3] = { 11, 22, 33 };
+static uint64_t *sysreg(const char *n) { return &sys[n[0] == 'T' ? 0 : n[0] == 'C' ? 1 : 2]; }
+#define __builtin_arm_rsr64(n) (*sysreg(n))
+#define __builtin_arm_wsr64(n, v) (*sysreg(n) = (v))
+static uint32_t mct[0x400], pig[0x400], gicd[0x4000], low[0x1000]; static int mct_dead, gic_ups; static char last[300];
+extern void sweet_secondary_entry(void); void sweet_secondary_entry(void) { }
+static uint64_t ml_static_vtop(vm_offset_t v) { return (uint64_t)v + 0x800000000ULL; }
+vm_offset_t ml_io_map(vm_offset_t a, vm_size_t n) { return (vm_offset_t)(a == 0x10040000 ? mct : a == 0x15870000 ? pig : a == 0x10200000 ? gicd : a == 0x80300000 ? low : 0); }
+static uint64_t started; 
+static uint64_t mach_absolute_time(void) {              /* one tick is a nanosecond here */
+	now += 1000;
+	uint32_t *l = &mct[(0x300 + 0x700) / 4];
+	if (l[0x20 / 4] == 3 && !mct_dead) { if (!started) started = now; if (now - started >= (uint64_t)(l[2] & 0x7fffffff) * 1000 / 13) l[0x30 / 4] = 1; } else { started = 0; l[0x30 / 4] = 0; }
+	return now;
+}
+static void absolutetime_to_nanoseconds(uint64_t a, uint64_t *n) { *n = a; }
+static void nanoseconds_to_absolutetime(uint64_t n, uint64_t *a) { *a = n; }
+void sweet_mali_log_str(const char *s) { assert(strlen(s) < 190); strcpy(last, s); }
+void pe_init_fiq(void) { gic_ups++; }
+""" + c2.replace('__asm__ volatile ("sev");', '') + r"""
+static jmp_buf reset; static int answer, went; static unsigned who;     /* answer 1: the power goes; else what the call returns */
+static int32_t c2_suspend(void) {
+	uint32_t *l = &mct[(0x300 + 0x100 * who) / 4];
+	assert(l[0x20 / 4] == 3 && l[0x34 / 4] == 1 && (l[2] >> 31) && (pig[0x200 / 4] >> who & 1) && c2[who].asleep && !c2_lock);
+	went++;
+	if (answer != 1) return answer;
+	now += 5000000; sys[0] = sys[1] = sys[2] = 0xdead;
+	longjmp(reset, 1);
+}
+static bool idle(unsigned cpu, uint64_t in) {
+	cpu_data_t d = { cpu, now + in };
+	who = cpu;
+	if (setjmp(reset)) { s21_c2_woken(&d); return true; }
+	return s21_c2_idle(&d);
+}
+static void still(unsigned cpu) {      /* nothing of a rest is left */
+	uint32_t *l = &mct[(0x300 + 0x100 * cpu) / 4];
+	assert((l[0x20 / 4] & 7) == 0 && !(pig[0x200 / 4] >> cpu & 1) && !c2[cpu].asleep && !c2_lock && sys[0] == 11 && sys[1] == 22 && sys[2] == 33);
+}
+int main(int argc, char **argv) {
+#ifdef DEAD_TIMER
+	mct_dead = 1;
+#endif
+#ifdef NO_ENTRY
+	assert(!idle(7, 9000000) && s21_c2_set(0xfe) == -1 && c2_mask == 0 && !idle(7, 9000000) && went == 0);
+	return 0;
+#endif
+	uint64_t e = ml_static_vtop((vm_offset_t)&sweet_secondary_entry);
+	low[0] = 0x58000050; low[1] = 0xd61f0200; low[2] = (uint32_t)e; low[3] = (uint32_t)(e >> 32);
+#ifdef DEAD_TIMER
+	assert(s21_c2_set(0xfe) == -2 && c2_mask == 0 && !idle(7, 9000000) && went == 0);
+	return 0;
+#endif
+	int got = s21_c2_set(0x81); if (got) fprintf(stderr, "%d %s\n", got, last);
+	assert(got == 0 && c2_mask == 0x80 && strstr(last, "deep: 80"));
+	for (unsigned i = 1; i < 8; i++) {
+		uint32_t id = 32 + 0x3b3 + i;
+		assert(((uint64_t *)gicd)[(0x6000 + 8 * id) / 8] == (uint64_t)i << 8 && ((uint8_t *)gicd)[0x400 + id] == 0xa0);
+	}
+	assert(gicd[(0x100 + 0x3d0 / 32 * 4) / 4] != 0);
+	answer = 1;
+	assert(!idle(0, 9000000) && !idle(4, 9000000) && !idle(7, 3000000) && went == 0);      /* CPU 0, one not asked for, too short */
+	assert(idle(7, 9000000) && went == 1 && gic_ups == 1 && c2[7].back == 1 && c2[7].rested >= 5000000); still(7);
+	assert(((mct[(0x300 + 0x700 + 8) / 4] & 0x7fffffff)) == (9000000 - 1000 - 200000) * 13ULL / 1000);
+	assert(idle(7, ~0ULL - now - 5) && c2[7].back == 2); still(7);                          /* no deadline: a second at most */
+	assert((mct[(0x300 + 0x700 + 8) / 4] & 0x7fffffff) == (1000000000ULL - 200000) * 13 / 1000);
+	answer = 0; assert(idle(7, 9000000) && c2[7].cancelled == 1 && gic_ups == 2); still(7);         /* an interrupt was waiting */
+	answer = -3; s21_c2_set(0xfe);
+	for (int i = 0; i < 3; i++) { assert(idle(5, 9000000)); still(5); }
+	assert(!idle(5, 9000000) && c2_mask == 0xde);                    /* three refusals: this core stays with WFI */
+	s21_c2_say(); assert(strstr(last, " 7:2/3 1 0") && strstr(last, " 5:0/3 3 -3"));
+	assert(s21_c2_lost() == 0); c2[6].asleep = 1; c2[6].until = now; now += 4000000000ULL; assert(s21_c2_lost() == 6); c2[6].asleep = 0;
+	low[2] ^= 4; assert(!idle(7, 9000000));                         /* somebody wrote over the entry */
+	printf("deep rest ok\n");
+	return 0;
+}
+"""
+run('#define NO_ENTRY\n' + DEEP, 'deep rest, no entry')
+run('#define DEAD_TIMER\n' + DEEP, 'deep rest, dead timer')
+run(DEEP, 'deep rest')
 
 # the Wi-Fi's sleep: tried once a network is joined, off for good if one is lost in it
 wifi = cut(new_side('bsd/dev/redwood_bcm4375.c'), 'int s21_wifi_rest(int on);')
@@ -414,7 +536,7 @@ flow = flow[:flow.index('- name:', 10)]
 body = ''.join(l[1:] for l in PATCH.splitlines(True) if l[:1] in '+ ')
 texts = [s for loop in re.findall(r'for s in (.*?); do', flow) for s in re.findall(r"'([^']*)'", loop)]
 packer = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'pack_calor.py')).read()
-marks = ast.literal_eval(packer[packer.index('MARKS = ') + 8:packer.index('\nTESTS')])
+marks = ast.literal_eval(packer[packer.index('MARKS = ') + 8:packer.index('\nKIT3')])
 texts += [m.decode() for m in marks if b'S21AUD1' not in m and b'S21BT128' not in m and b'S21HOT126' not in m]
 gone = [s for s in texts if s not in body]
 assert len(texts) > 12 and not gone, gone
