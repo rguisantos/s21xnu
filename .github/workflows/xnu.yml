@@ -249,7 +249,7 @@ jobs:
           grep -q 's21_c2_idle(cpu_data_ptr)' dxb/xnu/osfmk/arm64/cpu.c
           grep -q 's21_c2_woken(cpu_data_ptr);' dxb/xnu/osfmk/arm/arm_init.c
           xcrun nm $K | grep '_s21_c2_woken' > /dev/null
-          for s in 'crash:cool S21C2 cores that may rest deep' 'crash:cool counted MHz' 'coreduetd capped' 'fb   cool: stream %s'; do LC_ALL=C grep -aqF "$s" $K; done
+          for s in 'crash:cool S21C2 cores that may rest deep' 'crash:cool counted MHz' 'coreduetd capped' 'fb   cool: stream %s' 'fb   cool: disk %us'; do LC_ALL=C grep -aqF "$s" $K; done
 
       - name: Verify Kit 77 extended GPU pool
         if: github.ref_name == 'codex/ci-kit77' || github.ref_name == 'codex/ci-kit84' || github.ref_name == 'codex/ci-kit85'

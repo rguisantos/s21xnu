@@ -23,7 +23,7 @@ from pack_audio import BACK, BOOT_SIZE, KIT128, extra  # noqa: E402
 DIR = 'calor-4/'
 MARKS = (b'S21COOL3 clocks', b'crash:cool phase %s', b'crash:cool blocks %s', b'fb   cool: busy %s', b'crash:cool S21COOL2 group',
          b'S21COOL3 power save on', b'gave up resting', b'crash:cool S21C2 cores that may rest deep', b'crash:cool counted MHz',
-         b'coreduetd capped', b'fb   cool: stream %s', b'S21AUD1 installed', b'S21BT128', b'S21HOT126')
+         b'coreduetd capped', b'fb   cool: stream %s', b'fb   cool: disk %us', b'S21AUD1 installed', b'S21BT128', b'S21HOT126')
 KIT3 = 's21cool=1 s21coolab=1 s21pd=7 s21mif=676000 s21wifips=1'
 TESTS = (       # image, arguments, name, warning
     ('calor4-boot.img.gz', KIT3 + ' s21cap=20', 'Calor 4',
@@ -83,6 +83,7 @@ NO LOG, procure "cool"
   counted MHz              a velocidade que cada tipo de núcleo tem de verdade
   c2                       quantas vezes cada núcleo dormiu e voltou
   stream                   os arquivos que o coreduetd e o biomed têm abertos
+  disk                     quanto os dois leem e gravam no armazenamento
 
 Origem: github.com/rguisantos/s21xnu, ramo claude/calor-1. Explicação em docs/calor.md.
 Kernel SHA-256: KERNEL_HASH

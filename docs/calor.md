@@ -29,7 +29,7 @@ Observado, sem travar. Relato de uso: a tela não piscou, a rolagem não travou 
 |---|---|---|
 | Limite do `coreduetd` | `s21cap=20` | No máximo 20 % de um núcleo, pelo limite de processo que o XNU já tem. As threads esperam na volta ao modo usuário, sem trava do kernel |
 | Memória | nada novo | Só os núcleos grandes cheios pedem 1352 MHz |
-| Diagnóstico | nada novo | `fb   cool: stream`: nome e tamanho dos arquivos do Biome abertos por `coreduetd` e `biomed` |
+| Diagnóstico | nada novo | `fb   cool: stream`: nome e tamanho dos arquivos do Biome abertos por `coreduetd` e `biomed`. `fb   cool: disk`: quanto cada um lê e grava, uma vez por minuto |
 | Repouso profundo | `s21c2=254` | `osfmk/arm64/s21_c2.c`, só no segundo item do pacote |
 
 **Repouso profundo.** Até aqui, um núcleo parado só para o relógio (WFI). O Android da Samsung tira a energia dele (`c2`, PSCI `CPU_SUSPEND` 0x10000). O kit faz o

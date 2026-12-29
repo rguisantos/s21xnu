@@ -15,7 +15,7 @@ S21 Ultra (p3s): heat (S21COOL1). What logs 133-152 showed, and what this does a
    in the order of Samsung's kernel (bsd/dev/s21_cool_pd.c): 1 NPU and vision, 2 camera, 4 codec and memory-to-memory. A timer on
    another core resets into the recovery if a step hangs. Kits that use the camera or the codec must leave their bit out.
 6) s21cap=N (off by default): coreduetd has computed without end since log 142; it gets N % of one core at most, by the kernel's
-   own proc limit. The names of the Biome streams that it and biomed have open go to the log, to find out why it never stops.
+   own proc limit. The names of the Biome streams that it and biomed have open, and what the two read and write, go to the log, to find out why it never stops.
 7) s21c2=<mask of cores> (off by default): an idle core loses its power (PSCI CPU_SUSPEND, osfmk/arm64/s21_c2.c), as in Samsung's
    kernel; until now it only stopped its clock. The SoC's always-on timer wakes it. CPU 0 never goes.
 8) s21coolab=1: from 100 s on, unplugged and untouched, phases of 30 s with the mean battery power of each: as kit 3, the
@@ -105,10 +105,10 @@ index 55e0ec8..ab4ea67 100644
  iovar(bool set, const char *name, void *data, uint32_t len)
 diff --git a/bsd/dev/s21_cool_mon.c b/bsd/dev/s21_cool_mon.c
 new file mode 100644
-index 0000000..e4a7ce1
+index 0000000..13b3099
 --- /dev/null
 +++ b/bsd/dev/s21_cool_mon.c
-@@ -0,0 +1,614 @@
+@@ -0,0 +1,643 @@
 +/*
 + * 0280 (S21COOL1), the measuring half: a kernel thread that says every 10 s where the heat comes from, and that tells
 + * osfmk/kern/s21_cool.c which processes are background daemons. Boot-args:
@@ -132,6 +132,8 @@ index 0000000..e4a7ce1
 +#include <sys/proc_internal.h>
 +#include <sys/file_internal.h>
 +#include <sys/vnode_internal.h>
++#include <sys/resource.h>
++#include <sys/resourcevar.h>
 +#include <mach/task_info.h>
 +#include <mach/processor_info.h>
 +#include <kern/clock.h>
@@ -176,6 +178,8 @@ index 0000000..e4a7ce1
 +extern int s21_wifi_rest(int on);
 +extern int s21_cool_pd(unsigned group);
 +extern int s21_cool_cap(task_t task, unsigned pct);
++extern int fill_task_io_rusage(task_t task, rusage_info_current *ri);
++extern uint64_t get_task_logical_writes(task_t task, bool external);
 +extern void s21_cool_run_on(unsigned cpu);
 +extern uint32_t s21_cool_speed(void);
 +extern void s21_cool_guard(uint32_t secs);
@@ -286,6 +290,30 @@ index 0000000..e4a7ce1
 +static struct { uint32_t hash; uint64_t size; } cm_file[CM_FILES];
 +static unsigned cm_files;
 +
++/* what one of the two has read from and written to the storage since it started, once a minute at most, 12 lines each */
++static void
++cm_disk(proc_t p, unsigned w)
++{
++	static uint64_t next[2];
++	static uint8_t said[2];
++	uint64_t now = 0;
++	rusage_info_current ru;
++	char ln[150];
++
++	absolutetime_to_nanoseconds(mach_absolute_time(), &now);
++	if (now < next[w] || said[w] >= 12 || proc_task(p) == TASK_NULL) {
++		return;
++	}
++	next[w] = now + 60 * NSEC_PER_SEC;
++	said[w]++;
++	bzero(&ru, sizeof(ru));
++	(void)fill_task_io_rusage(proc_task(p), &ru);
++	snprintf(ln, sizeof(ln), "fb   cool: disk %us %s read %llu KB, wrote %llu KB, asked to write %llu KB", (uint32_t)(now / NSEC_PER_SEC),
++	    w ? "biomed" : "coreduetd", ru.ri_diskio_bytesread / 1024, ru.ri_diskio_byteswritten / 1024,
++	    get_task_logical_writes(proc_task(p), false) / 1024);
++	sweet_mali_log_str(ln);
++}
++
 +static void
 +cm_streams(void)
 +{
@@ -297,6 +325,7 @@ index 0000000..e4a7ce1
 +		if (p == PROC_NULL) {
 +			continue;
 +		}
++		cm_disk(p, w);
 +		for (int fd = 0; fd < p->p_fd.fd_nfiles && fd < 256; fd++) {
 +			struct fileproc *fp = NULL;
 +			struct vnode *vp = NULL;
