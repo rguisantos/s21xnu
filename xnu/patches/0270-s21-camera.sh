@@ -597,7 +597,7 @@ static struct {
 	uint32_t iso, rst, qch, user, busp, mux, div, bias[3];
 	uint32_t src0, src1, late0, late1, frames, ch1, ms_first;
 	int pd, clocks, iso_on, held, phy, core;
-	uint32_t pll;
+	uint32_t pll, ctrl, phystat;
 } rx;
 static const struct cm_cam *rx_c;       /* whose receiver: the steps take no arguments */
 #define RX_CSI      (cm_csi[rx_c->rx])
@@ -865,6 +865,21 @@ st_enable(void)
 	return 0;
 }
 
+/* every register that is read while the sensor runs, once here, where a stuck one is noticed */
+static int
+st_look(void)
+{
+	static const uint16_t r[] = { CS_SRC0, CS_SRC1, CS_COUNT, CS_COUNT + 4, 0x614, 0x61C, 0x624, 0x62C };
+	vm_offset_t s = RX_CSI;
+
+	for (unsigned i = 0; i < CM_COUNT(r); i++) {
+		(void)R32(s + r[i]);
+	}
+	rx.ctrl = R32(s + CS_CTRL);
+	rx.phystat = R32(s + 0x700);
+	return 0;
+}
+
 static int
 un_receiver(void)
 {
@@ -1022,11 +1037,12 @@ rx_on(const struct cm_cam *c)
 	cm_log("cam: S21CAM3 %s: PHY answers, bias %x %x %x, isolation was %x, resets were %x", n, rx.bias[0], rx.bias[1], rx.bias[2],
 	    rx.iso, rx.rst);
 	if (cm_step(n, "PHY settings", st_phy_set) || cm_step(n, "PHY out of reset", st_release) ||
-	    cm_step(n, "receiver settings", st_config) || cm_step(n, "receiver on", st_enable)) {
+	    cm_step(n, "receiver settings", st_config) || cm_step(n, "receiver on", st_enable) ||
+	    cm_step(n, "receiver look", st_look)) {
 		goto fail;
 	}
 	cm_log("cam: S21CAM3 %s: receiver up at %u MHz, control %08x, PHY %08x (domain was %s, clock was %x/%x)", n, rx.pll / 2,
-	    R32(RX_CSI + CS_CTRL), R32(RX_CSI + 0x700), rx.pd ? "off" : "on", rx.mux & 7U, rx.div & 0xFU);
+	    rx.ctrl, rx.phystat, rx.pd ? "off" : "on", rx.mux & 7U, rx.div & 0xFU);
 	return 0;
 fail:
 	rx_bad |= rx_off(c);

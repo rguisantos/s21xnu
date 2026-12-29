@@ -426,7 +426,7 @@ GOT = "frames of the sensor's 1"
 FIRST = 'PHY answers, bias 0 0 0, isolation was 4, resets were 0'
 DRY = ('run 1 step 1 all: begin', 'step 2 tele 3x: domain on', 'tele 3x: EL3 opens the domain', 'tele 3x: clock', 'tele 3x: receiver version',
        'tele 3x: PHY supplies', 'tele 3x: PHY isolation off', 'tele 3x: receiver reset', 'tele 3x: PHY held in reset', 'tele 3x: PHY first read',
-       'tele 3x: PHY answers', 'tele 3x: PHY settings', 'tele 3x: PHY out of reset', 'tele 3x: receiver settings', 'tele 3x: receiver on', UP,
+       'tele 3x: PHY answers', 'tele 3x: PHY settings', 'tele 3x: PHY out of reset', 'tele 3x: receiver settings', 'tele 3x: receiver on', 'tele 3x: receiver look', UP,
        'tele 3x: receiver off', 'tele 3x: PHY off', 'tele 3x: PHY isolated', 'tele 3x: PHY supply 57 off', 'tele 3x: clock back',
        'tele 10x: domain on', UP, 'tele 10x: PHY isolated', 'receivers alone: 2 of 2 came up')
 
