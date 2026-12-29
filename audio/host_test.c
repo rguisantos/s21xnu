@@ -1,4 +1,5 @@
-/* SweetAudio.c on a Mac, called as the audio server calls it: the factory, the four devices under their names, and a clock that runs. */
+/* SweetAudio.c on a Mac, called as the audio server calls it: the factory, the four devices under their names, and a clock that runs.
+ * What it writes for the speaker goes into a pipe here, to be looked at as the kernel would. */
 #include "SweetAudio.c"
 #include <assert.h>
 
@@ -54,5 +55,34 @@ main(void)
 	assert(rate > 47999 && rate < 48001);
 	assert((*r)->StopIO(r, dev[0], 1) == 0);
 	printf("ok its clock runs at %.1f frames a second, and sound given to it is dropped\n", rate);
+
+	/* the same with the kernel's node there: the head, the samples, the time and the volume */
+	int p[2];
+	struct { struct sound_head h; int16_t s[1024]; } got;
+	Float32 half = 0.5f;
+	AudioObjectPropertyAddress v = { kAudioLevelControlPropertyScalarValue, kAudioObjectPropertyScopeGlobal, 0 };
+	UInt32 latency = 0;
+
+	assert(sizeof(struct sound_head) == 24 && pipe(p) == 0);
+	atomic_store(&sound_fd, p[1]);
+	assert((*r)->SetPropertyData(r, OBJECT_SPEAKER_VOLUME, 0, &v, 0, NULL, sizeof(half), &half) == 0);
+	assert((*r)->StartIO(r, dev[0], 1) == 0);
+	cycle.mOutputTime.mFlags = kAudioTimeStampSampleTimeValid;
+	for (int i = 0; i < 3; i++) {
+		cycle.mOutputTime.mSampleTime = 1000 + 512 * i;
+		assert((*r)->DoIOOperation(r, dev[0], OBJECT_SPEAKER_OUTPUT, 1, kAudioServerPlugInIOOperationWriteMix, 512, &cycle, sound, NULL) == 0);
+		assert(read(p[0], &got, sizeof(got)) == (ssize_t)sizeof(got));
+		assert(got.h.magic == SOUND_MAGIC && got.h.frames == 512 && got.s[7] == 9000 && got.h.zero == 0);
+		assert(got.h.gain > 4100 && got.h.gain < 4180);          /* half way up: 24 dB down */
+		assert(got.h.due == devices[0].anchor + (UInt64)((1000 + 512 * i) * ticks_per_frame));
+	}
+	cycle.mOutputTime.mFlags = 0;                                   /* a HAL that gives no time: they follow */
+	assert((*r)->DoIOOperation(r, dev[0], OBJECT_SPEAKER_OUTPUT, 1, kAudioServerPlugInIOOperationWriteMix, 512, &cycle, sound, NULL) == 0);
+	assert(read(p[0], &got, sizeof(got)) == (ssize_t)sizeof(got));
+	assert(got.h.due == devices[0].anchor + (UInt64)((1000 + 512 * 3) * ticks_per_frame));
+	assert((*r)->StopIO(r, dev[0], 1) == 0);
+	get(r, dev[0], kAudioDevicePropertyLatency, kAudioObjectPropertyScopeOutput, &latency, sizeof(latency));
+	assert(latency == SOUND_LATENCY);
+	printf("ok with the kernel's speaker, sound goes there with its time and volume\n");
 	return 0;
 }

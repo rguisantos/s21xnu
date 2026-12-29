@@ -3,7 +3,7 @@ name: silent-audio
 on:
   workflow_dispatch:
   push:
-    branches: [claude/audio-mudo]
+    branches: [claude/audio-mudo, claude/alto-falante-som]
     paths: ['.github/workflows/silent-audio.yml', 'audio/**', 'tools/audio_blob.py', 'tools/test_silent_audio.py']
 
 permissions:

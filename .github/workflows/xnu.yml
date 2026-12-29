@@ -203,6 +203,10 @@ jobs:
           grep -q '"snd:"' dxb/xnu/bsd/dev/sweet_mali.c
           LC_ALL=C grep -aqF 'S21SND' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
           LC_ALL=C grep -aqF 's21-calliope' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
+          LC_ALL=C grep -aqF '5: ready for iOS' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
+          LC_ALL=C grep -aqF 'S21SPK1 the speaker is the kernel' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
+          grep -q 's21_sound_quiet();' dxb/xnu/bsd/dev/sweet_mali.c
+          grep -q 's21_sound_quiet();' dxb/xnu/iokit/Kernel/arm/SweetFramebuffer.cpp
 
       - name: Verify the Kit 126 patch (0253) applied
         run: |
@@ -327,7 +331,7 @@ jobs:
         run: |
           [ -f build.log ] || exit 0
           grep -E '(error|fatal error):' build.log | sort -u | head -9 | while IFS= read -r l; do echo "::error title=xnu::$l"; done
-          grep -E '026[45]-s21' build.log | sort -u | head -5 | while IFS= read -r l; do echo "::notice title=xnu::$l"; done
+          grep -E '026[0-8]-s21' build.log | sort -u | head -5 | while IFS= read -r l; do echo "::notice title=xnu::$l"; done
 
       - name: Note the kernel's hash
         run: echo "::notice title=kernel.development.sweet::$(shasum -a 256 out/kernel.development.sweet | cut -d' ' -f1)"

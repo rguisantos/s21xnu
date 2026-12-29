@@ -1,0 +1,43 @@
+0268: the loudspeaker amplifiers go into reset before a restart, a power-off and the recovery reboot (0260, only with s21snd=5).
+
+diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
+index 14a8ad6..6971285 100644
+--- a/bsd/dev/sweet_mali.c
++++ b/bsd/dev/sweet_mali.c
+@@ -184,9 +184,12 @@ mali_log(const char *fmt, ...)
+ void sweet_mali_keep_dump(void);
+ void
+ sweet_mali_keep_dump(void)
+ {
++	extern void s21_sound_quiet(void);
+ 	char ln[192];
++
++	s21_sound_quiet();      /* 0268: the reset that follows would leave the amplifiers on */
+ 	for (uint32_t j = 0, fe = mali_keep_fb_len < sizeof(mali_keep_fb) ? mali_keep_fb_len : (uint32_t)sizeof(mali_keep_fb); j < fe;) {
+ 		uint32_t n = 0;
+ 		while (j < fe && mali_keep_fb[j] != '\n' && n < sizeof(ln) - 4) {
+ 			ln[n++] = mali_keep_fb[j++];
+diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
+index 6f679dc..fa9f7f7 100644
+--- a/iokit/Kernel/arm/SweetFramebuffer.cpp
++++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
+@@ -572,8 +572,9 @@ AppleARMBacklight::publishParameters(void)
+  */
+ extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+ extern "C" int (*PE_halt_restart)(unsigned int type);
+ static volatile uint32_t *s21_halt_pmu;
++extern "C" void s21_sound_quiet(void);  /* 0260: bsd/dev/s21_sound.c, only pins */
+ extern "C" int s21_pmic_halt(void);     /* 0250: bsd/dev/sweet_s21keys.c, waits are bounded */
+ 
+ static int
+ s21_halt_restart(unsigned int type)
+@@ -581,8 +582,9 @@ s21_halt_restart(unsigned int type)
+ 	/* 0229: no logging here (IRQs/CPUs may be halted). Use Exynos 2100 PMU directly. */
+ 	if (s21_halt_pmu == NULL) {
+ 		return -1;
+ 	}
++	s21_sound_quiet();      /* 0268 */
+ 	if (type == 1) { /* kPERestartCPU: normal warm reset -> Android / One UI */
+ 		s21_halt_pmu[0x80c / 4] = 0U;
+ 		__asm__ volatile ("dsb sy" ::: "memory");
+ 		s21_halt_pmu[0x3c00 / 4] = 0x2U;

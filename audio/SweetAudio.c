@@ -1,11 +1,11 @@
 /*
- * SweetAudio.driver: a silent audio output for iOS on the Galaxy S21 port.
+ * SweetAudio.driver: the audio output of iOS on the Galaxy S21 port, silent where the kernel has no speaker.
  *
  * Adapted from RedwoodAudio.driver (userland/src/audio_plugin.c of the z3sios port, MIT licence,
  * "Copyright (c) 2026 the y2sios contributors", which builds on HackiOS by OOSEX GANG, MIT); the
- * licence text is in audio/LICENSE.z3sios. What changed: there is no kernel sound driver here, so
- * nothing is opened -- what iOS plays on the speaker is counted and dropped, the inputs are
- * silence. Kit 124: what iOS plays on the actuator goes to the kernel's motor driver
+ * licence text is in audio/LICENSE.z3sios. What changed: what iOS plays on the speaker goes to
+ * /dev/s21-sound (patch 0260, boot-arg s21snd=5) once that is there, with the time it is due and the
+ * volume; without it, it is counted and dropped. The inputs are silence. Kit 124: what iOS plays on the actuator goes to the kernel's motor driver
  * (/dev/redwood-haptic, patch 0233), as the plug-ins of Jesvi-iOS and Open Mapple do (MIT); boot-arg
  * sweetactuator=0 drops it as before. Messages start with "sweetaudio:".
  *
@@ -18,7 +18,7 @@
  * (/Library/Audio/Plug-Ins/HAL/VirtualAudio.plugin) knows the iPhone's own devices by their UIDs
  * and makes a port of each. So this presents four devices under those names:
  *
- *   "Speaker"   stereo output (counted, dropped) + a silent stereo input
+ *   "Speaker"   stereo output (to /dev/s21-sound, or dropped) + a silent stereo input
  *   "Hawking"   one silent input: VirtualAudio will not build the speaker route without it
  *   "Actuator"  one output channel: the Taptic Engine's waveforms (to /dev/redwood-haptic)
  *   "Codec"     one silent input with a data source 'imic': the built-in microphone port
@@ -35,6 +35,7 @@
 #include <fcntl.h>
 #include <math.h>
 #include <sys/ioctl.h>
+#include <sys/uio.h>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
 #include <pthread.h>
@@ -276,20 +277,39 @@ keep_in_kernel(const char *line, int n)
 }
 
 static void
-say(const char *format, ...)
+say_to(bool kernel, const char *format, va_list ap)
 {
 	char line[256];
-	va_list ap;
-	int n;
+	int n = vsnprintf(line, sizeof(line), format, ap);
 
-	va_start(ap, format);
-	n = vsnprintf(line, sizeof(line), format, ap);
-	va_end(ap);
 	if (n > (int)sizeof(line) - 1) {
 		n = sizeof(line) - 1;
 	}
 	write(2, line, (size_t)n);
-	keep_in_kernel(line, n);
+	if (kernel) {
+		keep_in_kernel(line, n);
+	}
+}
+
+static void
+say(const char *format, ...)
+{
+	va_list ap;
+
+	va_start(ap, format);
+	say_to(true, format, ap);
+	va_end(ap);
+}
+
+/* for this process's own log alone: the kernel keeps KEEP_MAX lines, and these came to all of them (logs 142-149) */
+static void
+mutter(const char *format, ...)
+{
+	va_list ap;
+
+	va_start(ap, format);
+	say_to(false, format, ap);
+	va_end(ap);
 }
 
 /* The volume control's scale: a straight line of decibels over VOLUME_RANGE_DB. */
@@ -308,11 +328,74 @@ db_to_scalar(Float32 db)
 	return scalar < 0 ? 0 : scalar > 1 ? 1 : scalar;
 }
 
-/* The volume, as iOS sets it (nothing to give it to here). With the lock held. */
+/* The volume, as iOS sets it; it goes to the kernel with the next sound. With the lock held. */
+static _Atomic UInt32 speaker_gain = 65536;
+
 static void
 volume_to_kernel(void)
 {
+	atomic_store(&speaker_gain, volume <= 0 ? 0 : (UInt32)(65536.0 * pow(10.0, scalar_to_db(volume) / 20.0)));
 	say("sweetaudio: the speaker volume is %.3f (%.1f dB)\n", volume, scalar_to_db(volume));
+}
+
+/*
+ * The speaker's way into the kernel. The node comes about 40 s after the kernel starts, when the amplifier is up, so a thread
+ * looks for it every 2 s for 5 minutes. A write does not wait for the sound: the kernel keeps it until it is due.
+ */
+#define SOUND_NODE              "/dev/s21-sound"
+#define SOUND_MAGIC             0x50313253U
+#define SOUND_LATENCY           3360            /* frames; SP_LATENCY in 0260 */
+struct sound_head {                             /* struct sp_head in 0260 */
+	UInt32 magic, frames;
+	UInt64 due;
+	UInt32 gain, zero;
+};
+static atomic_int sound_fd = -1;
+static unsigned sound_said;
+
+static void *
+sound_thread(__unused void *arg)
+{
+	pthread_setname_np("sweetaudio sound");
+	for (int i = 0; i < 150; i++) {
+		int fd = open(SOUND_NODE, O_WRONLY | O_CLOEXEC);
+
+		if (fd >= 0) {
+			atomic_store(&sound_fd, fd);
+			say("sweetaudio: S21SPK1 the speaker is the kernel's: " SOUND_NODE " open after %d tries\n", i + 1);
+			return NULL;
+		}
+		if (i == 0 || i == 149) {
+			say("sweetaudio: S21SPK1 " SOUND_NODE " is not there (errno %d): silent %s\n", errno, i ? "for good" : "until it is");
+		}
+		sleep(2);
+	}
+	return NULL;
+}
+
+static void
+sound_write(const int16_t *samples, UInt32 frames, UInt64 due)
+{
+	int fd = atomic_load(&sound_fd);
+	struct sound_head h = { SOUND_MAGIC, frames, due, atomic_load(&speaker_gain), 0 };
+	struct iovec v[2] = {
+		{ &h, sizeof(h) }, { (void *)(uintptr_t)samples, (size_t)frames * SWEET_AUDIO_FRAME },
+	};
+
+	if (fd < 0) {
+		return;
+	}
+	if (writev(fd, v, 2) < 0) {
+		int e = errno;
+
+		if (e == ENXIO) {                       /* the speaker is off for this boot */
+			atomic_store(&sound_fd, -1);
+		}
+		if (sound_said < 4) {
+			sound_said++;
+			say("sweetaudio: S21SPK1 the kernel refuses %u frames: errno %d\n", (unsigned)frames, e);
+		}
+	}
 }
 
 /* The device with this object number, or the one this stream belongs to; NULL = neither. */
@@ -368,7 +451,18 @@ release(__unused void *driver)
 	return 1;
 }
 
-static void haptic_start(void *arg);
+static void haptic_start(void);
+
+static void
+threads_start(__unused void *arg)
+{
+	pthread_t t;
+
+	haptic_start();
+	if (pthread_create(&t, NULL, sound_thread, NULL) == 0) {
+		pthread_detach(t);
+	}
+}
 
 static OSStatus
 initialize(__unused AudioServerPlugInDriverRef driver, AudioServerPlugInHostRef the_host)
@@ -377,10 +471,10 @@ initialize(__unused AudioServerPlugInDriverRef driver, AudioServerPlugInHostRef 
 	mach_timebase_info_data_t timebase;
 
 	host = the_host;
-	dispatch_once_f(&once, NULL, haptic_start);
 	mach_timebase_info(&timebase);
 	ticks_per_frame = 1e9 * timebase.denom / timebase.numer / SWEET_AUDIO_RATE;
-	say("sweetaudio: initialized: Speaker, Hawking, Actuator, Codec (silent, %u Hz)\n", (unsigned)SWEET_AUDIO_RATE);
+	say("sweetaudio: initialized: Speaker, Hawking, Actuator, Codec (%u Hz)\n", (unsigned)SWEET_AUDIO_RATE);
+	dispatch_once_f(&once, NULL, threads_start);
 	return 0;
 }
 
@@ -571,8 +665,10 @@ property(AudioObjectID object, const AudioObjectPropertyAddress *address, UInt32
 		case kAudioDevicePropertyRelatedDevices:
 			WORD(d->object);
 			break;
+		case kAudioDevicePropertyLatency:       /* the kernel's: pictures wait for the sound */
+			WORD(d->object == OBJECT_SPEAKER && scope == kAudioObjectPropertyScopeOutput ? SOUND_LATENCY : 0);
+			break;
 		case kAudioDevicePropertyClockDomain:
-		case kAudioDevicePropertyLatency:
 		case kAudioDevicePropertySafetyOffset:
 		case kAudioDevicePropertyIsHidden:
 			WORD(0);
@@ -692,7 +788,7 @@ unknown(AudioObjectID object, const AudioObjectPropertyAddress *address)
 	unknown_told[unknown_count][1] = s;
 	unknown_told[unknown_count][2] = c;
 	unknown_count++;
-	say("sweetaudio: asked of object %u (%s) what it does not have: '%c%c%c%c' (%#x), scope '%c%c%c%c', element %u\n",
+	mutter("sweetaudio: asked of object %u (%s) what it does not have: '%c%c%c%c' (%#x), scope '%c%c%c%c', element %u\n",
 	    (unsigned)object, device_of(object) ? CFStringGetCStringPtr(device_of(object)->uid, kCFStringEncodingUTF8) : "-",
 	    (int)(s >> 24 & 0xff), (int)(s >> 16 & 0xff), (int)(s >> 8 & 0xff), (int)(s & 0xff), (unsigned)s,
 	    (int)(c >> 24 & 0xff), (int)(c >> 16 & 0xff), (int)(c >> 8 & 0xff), (int)(c & 0xff), (unsigned)address->mElement);
@@ -997,13 +1093,12 @@ haptic_thread(__unused void *arg)
 }
 
 static void
-haptic_start(void *arg)
+haptic_start(void)
 {
 	char args[1024] = "";
 	size_t len = sizeof(args) - 1;
 	pthread_t t;
 
-	(void)arg;
 	if (sysctlbyname("kern.bootargs", args, &len, NULL, 0) == 0 && strstr(args, "sweetactuator=0") != NULL) {
 		return;
 	}
@@ -1043,9 +1138,32 @@ actuator_write(const int16_t *samples, UInt32 frames)
 	}
 }
 
+/*
+ * When the first of these frames is due: the HAL says which frame of the device's timeline it is. If it does not, or that is no
+ * time near now, they follow the ones before them.
+ */
+static UInt64
+due_time(const struct device *d, UInt32 frames, const AudioServerPlugInIOCycleInfo *cycle)
+{
+	static Float64 next;                    /* only the speaker's I/O thread is here */
+	static unsigned odd;
+	Float64 now = (Float64)(mach_absolute_time() - d->anchor) / ticks_per_frame;
+	Float64 at = cycle != NULL && (cycle->mOutputTime.mFlags & kAudioTimeStampSampleTimeValid) ? cycle->mOutputTime.mSampleTime : -1;
+
+	if (at < now - SWEET_AUDIO_RATE || at > now + SWEET_AUDIO_RATE) {
+		if (odd < 2) {
+			odd++;
+			say("sweetaudio: S21SPK1 no time with the sound (%.0f, now %.0f)\n", at, now);
+		}
+		at = next >= now && next < now + SWEET_AUDIO_RATE ? next : now + frames;
+	}
+	next = at + frames;
+	return d->anchor + (UInt64)(at < 0 ? 0 : at * ticks_per_frame);
+}
+
 static OSStatus
 do_io_operation(__unused AudioServerPlugInDriverRef driver, __unused AudioObjectID object, AudioObjectID stream,
-    __unused UInt32 client, UInt32 operation, UInt32 frames, __unused const AudioServerPlugInIOCycleInfo *cycle, void *buffer,
+    __unused UInt32 client, UInt32 operation, UInt32 frames, const AudioServerPlugInIOCycleInfo *cycle, void *buffer,
     __unused void *secondary)
 {
 	const struct device *d = device_of(stream);
@@ -1059,7 +1177,7 @@ do_io_operation(__unused AudioServerPlugInDriverRef driver, __unused AudioObject
 	} else if (operation == kAudioServerPlugInIOOperationWriteMix && stream == OBJECT_ACTUATOR_OUTPUT) {
 		actuator_write(buffer, frames);
 	} else if (operation == kAudioServerPlugInIOOperationWriteMix && stream == d->output) {
-		/* nothing to play it on: measured and dropped (never wait on this thread) */
+		/* measured, and given to the kernel if it has the speaker (never wait on this thread) */
 		const int16_t *samples = buffer;
 		int peak = 0;
 
@@ -1071,8 +1189,10 @@ do_io_operation(__unused AudioServerPlugInDriverRef driver, __unused AudioObject
 		played_peak = peak > played_peak ? peak : played_peak;
 		if (peak > 0 && plays < 3) {
 			plays++;
-			say("sweetaudio: the speaker is given sound: %u frames, peak %d of 32768 (dropped)\n", (unsigned)frames, peak);
+			say("sweetaudio: the speaker is given sound: %u frames, peak %d of 32768 (%s)\n", (unsigned)frames, peak,
+			    atomic_load(&sound_fd) >= 0 ? "to the kernel" : "dropped");
 		}
+		sound_write(samples, frames, due_time(d, frames, cycle));
 		written += frames;
 	}
 	return 0;

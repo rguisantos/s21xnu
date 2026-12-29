@@ -20,9 +20,11 @@ cat > bsd/dev/s21_sound.c <<'EOF_SWEET_SRC'
  *   1  look: the amplifiers' 1.8 V rail, the audio power domain, the firmware file, the amplifiers' ids over I2C
  *   2  + audio block powered, firmware checked, memory opened
  *   3  + clocks, routing and a DMA of silence, its speed measured; the amplifiers stay in reset
- *   4  + four short 1 kHz tones, each louder, on one speaker
+ *   4  + four short 1 kHz tones, each louder, on one speaker (heard on this phone, log 149)
+ *   5  steps 1-3, then what iOS plays: SweetAudio.driver (audio/SweetAudio.c) writes it to /dev/s21-sound. No tones
  * s21sndamp=1 (default, bottom speaker) or 2 (top speaker, which is also the earpiece). s21sndwait=S: seconds before the
- * start (default 40, 5-600), so that iOS is up and the log is running.
+ * start (default 40, 5-600), so that iOS is up and the log is running. s21sndtop=D: with step 5 no sample leaves for the
+ * amplifier above D dB under full scale (default 12, the loudest of step 4's tones; 6-40).
  *
  * Every access that could hang the bus is announced first ("S21SND > ..."): if the phone stops, the last such line in the
  * log says where. Every wait ends. After any failure the DMA is stopped and both amplifiers are put back in reset.
@@ -32,13 +34,17 @@ cat > bsd/dev/s21_sound.c <<'EOF_SWEET_SRC'
  *
  * Facts (addresses, registers, order, values) read in jimmycarles9991-glitch/t2s-mainline-linux (GPL-2.0, heard on an
  * S21+), omnipha/linux-samsung-s21-exynos2100 (GPL-2.0, measured on this SM-G998B) and jesvi-eulah/Jesvi-iOS (the
- * amplifier's set-up). The code is ours. Nothing here had run on the S21 Ultra when it was written.
+ * amplifier's set-up). The code is ours.
  */
 #if defined(ARM64_BOARD_CONFIG_SWEET)
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <kern/clock.h>
+#include <sys/conf.h>
+#include <sys/uio.h>
+#include <miscfs/devfs/devfs.h>
 #include <kern/kalloc.h>
+#include <kern/locks.h>
 #include <kern/thread.h>
 #include <kern/sched_prim.h>
 #include <libkern/crypto/sha2.h>
@@ -51,8 +57,9 @@ extern vm_offset_t ml_io_map(vm_offset_t, vm_size_t);
 extern void sweet_mali_log_str(const char *s);
 extern int s21_pmic_rd(unsigned speedy, unsigned type, unsigned reg, uint8_t *val);
 void s21_sound_start(void);
+void s21_sound_quiet(void);
 
-static int sn_level, sn_amp = 1, sn_wait_s = 40;
+static int sn_level, sn_amp = 1, sn_wait_s = 40, sn_top = 12;
 static uint8_t *sn_blob;
 static uint32_t sn_blob_size;
 static int sn_chan;
@@ -70,6 +77,28 @@ sn_log(const char *fmt, ...)
 	sweet_mali_log_str(b);
 }
 
+static LCK_GRP_DECLARE(sp_grp, "s21-sound");
+static LCK_MTX_DECLARE(sp_mtx, &sp_grp);
+static int sp_event;
+
+static void
+sp_lock(void)
+{
+	lck_mtx_lock(&sp_mtx);
+}
+
+static void
+sp_unlock(void)
+{
+	lck_mtx_unlock(&sp_mtx);
+}
+
+static void
+sp_wake(void)
+{
+	thread_wakeup((event_t)&sp_event);
+}
+
 static void
 sn_wait(unsigned ms)
 {
@@ -77,6 +106,14 @@ sn_wait(unsigned ms)
 	clock_interval_to_deadline(ms, NSEC_PER_MSEC, &dl);
 	(void)assert_wait_deadline(&sn_chan, THREAD_UNINT, dl);
 	thread_block(THREAD_CONTINUE_NULL);
+}
+
+static uint64_t
+sp_now_ns(void)
+{
+	uint64_t ns;
+	absolutetime_to_nanoseconds(mach_absolute_time(), &ns);
+	return ns;
 }
 
 static uint64_t
@@ -151,6 +188,7 @@ sn_wr(vm_offset_t base, uint32_t off, uint32_t v)
 #define SN_FMT          0x19U                   /* 32 bits, 2 channels */
 
 static vm_offset_t sn_pmu, sn_cmu, sn_abox, sn_mmu, sn_sram, sn_p1, sn_p2, sn_ring;
+static volatile int sn_quiet;                   /* the phone is about to restart: s21_sound_quiet() */
 
 static void
 sn_upd(vm_offset_t base, uint32_t off, uint32_t mask, uint32_t v)
@@ -949,6 +987,321 @@ off:
 	return r;
 }
 
+/* ---- step 5: what iOS plays ---- */
+
+/*
+ * SweetAudio.driver writes what the HAL gives it, with the host time at which its first frame is due. One timeline counts frames
+ * of 48 kHz since the clock's zero; a sample waits in sp_wait_ring at its place on it, both channels already made one. The pump
+ * runs every 10 ms: it carries samples through the filter, the volume and the limiter into the DMA's ring, SP_LEAD frames ahead
+ * of the DMA, so that a frame is heard SP_LATENCY after it was due (the plug-in tells iOS that number). The DMA's clock and the
+ * CPU's come from the same crystal; if they still drift 5 ms apart the pump takes its place on the timeline anew.
+ *
+ * The amplifier is on only while there is sound, and goes off 3 s after the last of it. The ring behind the DMA is zeroed.
+ *
+ * What protects the speaker: a 300 Hz high-pass filter (24 dB an octave) keeps the cone from being pushed far, no sample passes
+ * sn_top dB under full scale, the amplifier stays at its lowest analog gain and boost current, and its own fault flags (short,
+ * heat, boost) are read five times a second; three faults end it until the next boot.
+ */
+#define SP_MAGIC        0x50313253U             /* "S21P" */
+#define SP_WAIT         32768U                  /* frames that can wait, 0.68 s */
+#define SP_LEAD         2400U                   /* 50 ms */
+#define SP_LATENCY      3360U                   /* 70 ms; LATENCY in audio/SweetAudio.c */
+#define SP_RING         (SN_FRAMES * SN_PERIODS)
+#define SP_HANG         144000U                 /* 3 s */
+#define SP_SLIP         240
+
+struct sp_head {                                /* before the 16-bit stereo samples of one write; audio/SweetAudio.c has the same */
+	uint32_t magic, frames;
+	uint64_t due;                           /* mach_absolute_time() of the first frame */
+	uint32_t gain;                          /* the volume: 0 to 65536 */
+	uint32_t zero;
+};
+
+static int16_t sp_wait_ring[SP_WAIT];
+static uint64_t sp_next, sp_read, sp_loud;      /* the frame after the last write; the first not taken yet; the last with sound */
+static uint32_t sp_gain;
+static int sp_awake, sp_dead, sp_faults, sp_shown;
+static uint32_t sp_late, sp_given;
+static int sp_peak_in;
+/* only the pump's: */
+static uint64_t sp_pos, sp_put, sp_zeroed;      /* frames the DMA has played, been given, and that are zero again */
+static int64_t sp_base;                         /* timeline = DMA frame + sp_base */
+static int sp_last, sp_synced, sp_off_by, sp_slips, sp_lost, sp_peak_out;
+static uint64_t sp_tick_us;
+static int32_t sp_gain_now, sp_ceiling;
+
+/* two sections of a 4th order Butterworth high-pass, 300 Hz at 48 kHz, as numbers of 28 bits */
+static const int32_t sp_coef[2][5] = {          /* b0 b1 b2 a1 a2 */
+	{ 258939882, -517879765, 258939882, -517680055, 249644019 },
+	{ 264360210, -528720420, 264360210, -528516529, 260488854 },
+};
+static int64_t sp_x[2][2], sp_y[2][2], sp_env;
+
+static uint64_t
+sp_index(uint64_t ns)
+{
+	return ns / 125000U * 6U + ns % 125000U * 6U / 125000U;         /* x 48000 / 10^9 */
+}
+
+/* one sample, 16 bits in, 32 bits out */
+static int32_t
+sp_dsp(int32_t in)
+{
+	int64_t v = (int64_t)in << 12, a;
+
+	for (int k = 0; k < 2; k++) {
+		const int32_t *c = sp_coef[k];
+		int64_t y = (c[0] * v + c[1] * sp_x[k][0] + c[2] * sp_x[k][1] - c[3] * sp_y[k][0] - c[4] * sp_y[k][1]) >> 28;
+
+		sp_x[k][1] = sp_x[k][0];
+		sp_x[k][0] = v;
+		sp_y[k][1] = sp_y[k][0];
+		sp_y[k][0] = y;
+		v = y;
+	}
+	/* the volume moves to its new place within about 20 ms */
+	a = (int64_t)sp_gain - sp_gain_now;
+	sp_gain_now += (int32_t)(a / 256 + (a > 0) - (a < 0));
+	v = v * sp_gain_now / 65536 * sp_ceiling / 65536;
+	/* the limiter: at once down, slowly back */
+	a = v < 0 ? -v : v;
+	sp_env = a > sp_env ? a : sp_env - (sp_env >> 13);
+	if (sp_env > (int64_t)sp_ceiling << 11) {
+		v = v * ((int64_t)sp_ceiling << 11) / sp_env;
+	}
+	return (int32_t)(v * 16);
+}
+
+/* what lies on the timeline before to will not be played. With the lock held */
+static void
+sp_skip(uint64_t to)
+{
+	if (to <= sp_read) {
+		return;
+	}
+	for (uint64_t i = to - sp_read > SP_WAIT ? to - SP_WAIT : sp_read; i < to; i++) {
+		sp_wait_ring[i % SP_WAIT] = 0;
+	}
+	sp_read = to;
+}
+
+/* the beginning of a write: where on the timeline it goes. 0 = never mind it */
+static int
+sp_begin(const struct sp_head *h, uint64_t due_ns, uint64_t now_ns, uint64_t *at)
+{
+	uint64_t t = sp_index(due_ns), now = sp_index(now_ns);
+
+	sp_lock();
+	sp_gain = h->gain > 65536U ? 65536U : h->gain;
+	if (sp_dead) {
+		sp_unlock();
+		return -1;
+	}
+	if (!sp_awake && now > SP_LATENCY) {
+		sp_skip(now - SP_LATENCY);
+	}
+	if (t + 4 >= sp_next && t <= sp_next + 4) {     /* it goes on from the last one: a rounded clock must not leave a gap */
+		t = sp_next;
+	}
+	*at = t;
+	sp_next = t + h->frames;
+	sp_given += h->frames;
+	sp_unlock();
+	return h->frames != 0 && t < now + SP_WAIT / 2 && t + SP_WAIT > now;
+}
+
+/* its samples, some at a time */
+static void
+sp_put_samples(uint64_t at, const int16_t *s, uint32_t frames)
+{
+	int wake = 0;
+
+	sp_lock();
+	for (uint32_t i = 0; i < frames; i++, at++) {
+		int l = s[2 * i], r = s[2 * i + 1], m = (l + r) / 2;
+
+		if (at < sp_read) {
+			sp_late += m != 0;
+			continue;
+		}
+		if (at - sp_read >= SP_WAIT) {
+			break;
+		}
+		sp_wait_ring[at % SP_WAIT] = (int16_t)m;
+		if (m > 1 || m < -1) {
+			sp_loud = at;
+			m = m < 0 ? -m : m;
+			sp_peak_in = m > sp_peak_in ? m : sp_peak_in;
+			wake |= !sp_awake;
+			sp_awake = 1;
+		}
+	}
+	sp_unlock();
+	if (wake) {
+		sp_wake();
+	}
+}
+
+static uint8_t
+sp_amp(void)
+{
+	return sn_amp == 2 ? 0x41 : 0x40;
+}
+
+/* the amplifier set up once, off and muted, out of reset */
+static int
+sp_ready(void)
+{
+	uint32_t v = 65536;
+
+	for (int i = 0; i < sn_top; i++) {
+		v = v * 58409U >> 16;                   /* 1 dB */
+	}
+	sp_ceiling = (int32_t)v;
+	sn_reset(sn_amp == 2 ? 3 : 0, 1);
+	sn_wait(10);
+	if (sa_prepare(sp_amp(), sn_amp == 2 ? 0 : 1)) {
+		return -1;
+	}
+	sn_log("5: ready for iOS: speaker %d, %d dB under full scale at most, high-pass 300 Hz", sn_amp, sn_top);
+	return 0;
+}
+
+static void
+sp_ring_set(uint64_t at, int32_t v)
+{
+	uint32_t o = (uint32_t)(at % SP_RING) * 8U;
+
+	*(volatile uint32_t *)(sn_ring + o) = (uint32_t)v;
+	*(volatile uint32_t *)(sn_ring + o + 4) = (uint32_t)v;
+}
+
+/* the pump once. -1 = the DMA is gone */
+static int
+sp_pump(uint64_t now_ns)
+{
+	int pos = sn_dma_pos();
+	uint64_t us = now_ns / 1000;
+	int64_t want = (int64_t)sp_index(now_ns) - (int64_t)SP_LATENCY, off;
+
+	if (pos < 0) {
+		return ++sp_lost > 10 ? -1 : 0;
+	}
+	sp_lost = 0;
+	if (sp_last < 0 || us - sp_tick_us > 120000U) { /* the first time, or so late that the ring may have gone round */
+		for (uint32_t i = 0; i < SP_RING; i++) {
+			sp_ring_set(i, 0);
+		}
+		sp_pos = SP_RING + (uint32_t)pos;
+		sp_put = sp_zeroed = sp_pos;
+		sp_synced = 0;
+	} else {
+		sp_pos += (uint32_t)(pos + (int)SP_RING - sp_last) % SP_RING;
+	}
+	sp_last = pos;
+	sp_tick_us = us;
+	off = (int64_t)sp_pos + sp_base - want;
+	sp_off_by = off > SP_SLIP || off < -SP_SLIP ? sp_off_by + 1 : 0;
+	if (!sp_synced || sp_off_by >= 8) {
+		sp_slips += sp_synced;
+		sp_base = want - (int64_t)sp_pos;
+		sp_synced = 1;
+		sp_off_by = 0;
+	}
+	if (sp_put < sp_pos) {                          /* the DMA overtook us: what it missed is gone */
+		sp_put = sp_pos;
+	}
+	sp_lock();
+	for (; sp_put < sp_pos + SP_LEAD; sp_put++) {
+		uint64_t t = (uint64_t)((int64_t)sp_put + sp_base);
+		int32_t v = 0;
+
+		if (t >= sp_read) {
+			sp_skip(t);
+			v = sp_wait_ring[t % SP_WAIT];
+			sp_wait_ring[t % SP_WAIT] = 0;
+			sp_read = t + 1;
+		}
+		v = sp_dsp(v);
+		sp_ring_set(sp_put, v);
+		v = (v < 0 ? -v : v) >> 16;
+		sp_peak_out = v > sp_peak_out ? v : sp_peak_out;
+	}
+	sp_unlock();
+	for (; sp_zeroed + 64 < sp_pos; sp_zeroed++) {  /* so that a pump that stops does not leave old sound going round */
+		sp_ring_set(sp_zeroed, 0);
+	}
+	__asm__ volatile ("dsb sy" ::: "memory");
+	return 0;
+}
+
+static void
+sp_amp_off(void)
+{
+	(void)sa_volume(sp_amp(), SA_MUTE);
+	(void)sa_power(sp_amp(), 0);
+}
+
+/* from the first sound to 3 s after the last. -1 = not again in this boot */
+static int
+sp_session(void)
+{
+	uint64_t t0 = sn_now_us();
+	uint32_t st = 0, given = sp_given, late = sp_late, ticks = 0;
+	int slips = sp_slips, r = 0, why = 0, show = sp_shown < 24;
+
+	sp_shown++;
+	sp_last = -1;
+	sp_lost = 0;
+	sp_peak_out = 0;
+	memset(sp_x, 0, sizeof(sp_x));
+	memset(sp_y, 0, sizeof(sp_y));
+	sp_env = 0;
+	sp_gain_now = 0;
+	if (sa_power(sp_amp(), 1) || sa_volume(sp_amp(), 0)) {
+		why = 1;
+	}
+	if (show) {
+		sn_log("5: sound begins, amplifier on in %u us, volume %u of 65536", (uint32_t)(sn_now_us() - t0), sp_gain);
+	}
+	while (!why && !sn_quiet) {
+		if (sp_pump(sp_now_ns())) {
+			why = 2;
+		} else if (++ticks % 20 == 0 && (sn_amp_rd(sp_amp(), SA_IRQ1, &st) || (st & SA_FAULTS))) {
+			why = 1;
+		} else {
+			sp_lock();
+			if (sp_index(sp_now_ns()) > sp_loud + SP_LATENCY + SP_HANG) {
+				sp_awake = 0;
+				why = 3;
+			}
+			sp_unlock();
+		}
+		if (!why) {
+			sn_wait(10);
+		}
+	}
+	if (sn_quiet) {
+		return -1;
+	}
+	sp_amp_off();
+	if (why == 1 || why == 2) {
+		sn_log("5: %s, amplifier status %08x, DMA %08x", why == 1 ? "amplifier fault" : "the DMA stopped", st,
+		    sn_rd(sn_abox, SN_RDMA + 0x30));
+		r = why == 2 || ++sp_faults >= 3 ? -1 : 0;
+		sp_lock();
+		sp_awake = 0;                           /* the next sound tries again */
+		sp_unlock();
+		sn_wait(1000);
+	}
+	if (show || why != 3) {
+		sn_log("5: sound ends after %u ms: %u frames given, %u late, %d slips, peak %d in, %d out", (uint32_t)((sn_now_us() - t0) / 1000),
+		    sp_given - given, sp_late - late, sp_slips - slips, sp_peak_in, sp_peak_out);
+	}
+	sp_peak_in = 0;
+	return r;
+}
+
 static int
 sn_run(int level)
 {
@@ -973,7 +1326,12 @@ sn_run(int level)
 		goto end;
 	}
 	done = 3;
-	if (level > 3 && !sn_tones()) {
+	if (level == 5) {
+		if (!sp_ready()) {
+			sn_log("END: step 5 of 5 good");
+			return 5;               /* the DMA goes on, with silence */
+		}
+	} else if (level > 3 && !sn_tones()) {
 		done = 4;
 	}
 end:
@@ -985,6 +1343,119 @@ end:
 	return done;
 }
 /* HOST-TEST-END */
+
+static int
+sp_dev_open(__unused dev_t dev, __unused int flags, __unused int type, __unused struct proc *p)
+{
+	return sp_dead ? ENXIO : 0;
+}
+
+static int
+sp_dev_close(__unused dev_t dev, __unused int flags, __unused int type, __unused struct proc *p)
+{
+	return 0;
+}
+
+static int
+sp_dev_write(__unused dev_t dev, struct uio *uio, __unused int ioflag)
+{
+	struct sp_head h;
+	int16_t s[512];
+	uint64_t due, now, at = 0;
+	int e, ok;
+
+	if (uio_resid(uio) < (user_ssize_t)sizeof(h)) {
+		return EINVAL;
+	}
+	e = uiomove((caddr_t)&h, (int)sizeof(h), uio);
+	if (e) {
+		return e;
+	}
+	if (h.magic != SP_MAGIC || h.frames > SP_WAIT / 2 || uio_resid(uio) != (user_ssize_t)h.frames * 4) {
+		return EINVAL;
+	}
+	absolutetime_to_nanoseconds(h.due, &due);
+	absolutetime_to_nanoseconds(mach_absolute_time(), &now);
+	ok = sp_begin(&h, due, now, &at);
+	if (ok < 0) {
+		return ENXIO;
+	}
+	for (uint32_t left = h.frames; left != 0;) {
+		uint32_t n = left > 256 ? 256 : left;
+
+		e = uiomove((caddr_t)s, (int)(n * 4), uio);
+		if (e) {
+			return e;
+		}
+		if (ok) {
+			sp_put_samples(at, s, n);
+		}
+		at += n;
+		left -= n;
+	}
+	return 0;
+}
+
+static const struct cdevsw sp_cdevsw = {
+	.d_open       = sp_dev_open,
+	.d_close      = sp_dev_close,
+	.d_read       = eno_rdwrt,
+	.d_write      = sp_dev_write,
+	.d_ioctl      = eno_ioctl,
+	.d_stop       = eno_stop,
+	.d_reset      = eno_reset,
+	.d_ttys       = NULL,
+	.d_select     = eno_select,
+	.d_mmap       = eno_mmap,
+	.d_strategy   = eno_strat,
+	.d_reserved_1 = eno_getc,
+	.d_reserved_2 = eno_putc,
+	.d_type       = 0,
+};
+
+/* the speaker belongs to iOS from here on */
+static void
+sp_serve(void)
+{
+	int maj = cdevsw_add(-1, &sp_cdevsw);
+
+	if (maj < 0 || devfs_make_node(makedev(maj, 0), DEVFS_CHAR, UID_ROOT, GID_WHEEL, 0666, "s21-sound") == NULL) {
+		sn_log("5: no /dev/s21-sound");
+		sp_dead = 1;
+	} else {
+		sn_log("5: /dev/s21-sound is there");
+	}
+	while (!sp_dead && !sn_quiet) {
+		int go;
+
+		sp_lock();                              /* the writer sets sp_awake under it, and wakes us after */
+		go = sp_awake;
+		if (!go) {
+			(void)assert_wait((event_t)&sp_event, THREAD_UNINT);
+		}
+		sp_unlock();
+		if (!go) {
+			thread_block(THREAD_CONTINUE_NULL);
+		} else if (sp_session()) {
+			sp_dead = 1;
+		}
+	}
+	sn_amps_off();
+	if (!sn_quiet) {
+		sn_dma_stop();
+		sn_log("5: the speaker stays off until the next boot");
+	}
+}
+
+/* before a restart or a power-off (0268): both amplifiers into reset, by their pins alone; may be called with interrupts off */
+void
+s21_sound_quiet(void)
+{
+	if (sn_level == 5) {
+		sn_quiet = 1;
+		sn_amps_off();
+	}
+}
 
 static void
 sn_thread(void *arg, wait_result_t wr)
@@ -1012,7 +1483,9 @@ sn_thread(void *arg, wait_result_t wr)
 	sn_sram = ml_io_map(SN_SRAM, SN_SRAM_MAP);
 	sn_ring = ml_io_map(SN_RING, 0x10000);
 	if (sn_pmu && sn_p1 && sn_p2 && sn_cmu && sn_abox && sn_mmu && sn_sram && sn_ring) {
-		(void)sn_run(sn_level);
+		if (sn_run(sn_level) == 5) {
+			sp_serve();
+		}
 	} else {
 		sn_log("no room to map the registers");
 	}
@@ -1047,8 +1520,13 @@ s21_sound_start(void)
 	thread_t th;
 
 	PE_parse_boot_argn("s21snd", &sn_level, sizeof(sn_level));
-	if (sn_level < 1 || sn_level > 4) {
+	if (sn_level < 1 || sn_level > 5) {
+		sn_level = 0;
 		return;
+	}
+	PE_parse_boot_argn("s21sndtop", &sn_top, sizeof(sn_top));
+	if (sn_top < 6 || sn_top > 40) {
+		sn_top = 12;
 	}
 	PE_parse_boot_argn("s21sndamp", &sn_amp, sizeof(sn_amp));
 	PE_parse_boot_argn("s21sndwait", &sn_wait_s, sizeof(sn_wait_s));
