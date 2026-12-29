@@ -387,4 +387,15 @@ with tempfile.TemporaryDirectory() as d:
     assert play('playfault')[0] == {'sessions': 3, 'r': -1}
     assert play('playstall')[0]['r'] == -1
     assert run('silent', 5)[0] == 0 and run('flip', 5)[0] == 3
+
+# the kernel and SweetAudio.driver must agree on what a write looks like and on how late the sound is
+k, a = (open(os.path.join(ROOT, f)).read() for f in ('xnu/patches/0260-s21-sound.sh', 'audio/SweetAudio.c'))
+
+
+def number(text, name):
+    return int(re.search(r'#define %s\s+(\w+?)U?\s' % name, text).group(1), 0)
+
+
+assert number(k, 'SP_MAGIC') == number(a, 'SOUND_MAGIC') and number(k, 'SP_LATENCY') == number(a, 'SOUND_LATENCY')
+assert '"s21-sound"' in k and '"/dev/s21-sound"' in a
 print('ok')

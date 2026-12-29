@@ -1148,9 +1148,10 @@ due_time(const struct device *d, UInt32 frames, const AudioServerPlugInIOCycleIn
 	static Float64 next;                    /* only the speaker's I/O thread is here */
 	static unsigned odd;
 	Float64 now = (Float64)(mach_absolute_time() - d->anchor) / ticks_per_frame;
-	Float64 at = cycle != NULL && (cycle->mOutputTime.mFlags & kAudioTimeStampSampleTimeValid) ? cycle->mOutputTime.mSampleTime : -1;
+	bool told = cycle != NULL && (cycle->mOutputTime.mFlags & kAudioTimeStampSampleTimeValid);
+	Float64 at = told ? cycle->mOutputTime.mSampleTime : -1;
 
-	if (at < now - SWEET_AUDIO_RATE || at > now + SWEET_AUDIO_RATE) {
+	if (!told || at < now - SWEET_AUDIO_RATE || at > now + SWEET_AUDIO_RATE) {
 		if (odd < 2) {
 			odd++;
 			say("sweetaudio: S21SPK1 no time with the sound (%.0f, now %.0f)\n", at, now);
