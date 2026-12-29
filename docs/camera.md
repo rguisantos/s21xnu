@@ -209,6 +209,13 @@ Rodou em 2026-12-28: log 137, acima.
 `9dd87a16a076ca2d6d6f92aa9fcb81ade8d5a80d79179d235f8d7b80bfd67fe9`; BOOT `8d9251ca4330c5ecf251303d846734f53673d5729312438ec4ad523aadaa7c5a`; zip
 `c50b7ce0b801f81ca3d65e420618e0074b61cebd350ff1cecb7e1b8bd4a165d9`. Relido com o `Kit.java` do app. Rodou em 2026-12-28 e travou o aparelho: log 150, acima. Não repetir.
 
+## Kit de teste 5
+`camera-5.zip`, entregue ao dono e não publicado: `s21cam=3 s21camrun=5` e a volta para o kit 126. Kernel do run 52433737408 (2997257), SHA-256
+`7d7d7e068c21385a8f96262a26a90afb7e1d87d9be24ab3cf02773879ce7fc45`; BOOT `42c3331b69445dc590e909c0ad06cb131e4e8389564e53ad548cf3a9d3d3400d`; zip
+`942f528467b9dab78183be99dc637421173608cde819af11ea8630d44210048d`. Relido com o `Kit.java` do app. A linha de comando e o mapa do UFS são os do
+kit 126. Ainda não rodou no aparelho. O kernel do run 52424230938 (f3a3ab0) não foi usado: aceitava uma gravação que falhasse calada.
+Para repetir o teste em outro kit, use outro `s21camrun`.
+
 Montagem: `tools/camera/make_kit.py` tira a BOOT do kit 126 do pacote anterior, põe o kernel e o argumento, escreve o guia e relê tudo.
 `tools/test_camera_kit.py CAMERA-N.zip` confere o montador com um kernel inventado. O fluxo `camera-kernel` (run 52224358416) separa só o kernel em um
 arquivo de cerca de 6 MB, para quando a sessão não alcança o servidor de artefatos do GitHub: o dono baixa e anexa.
