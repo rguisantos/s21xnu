@@ -6,6 +6,8 @@ Full write-up, in Portuguese: `docs/rede-loja.md`. Owner's order: `storeprobe` (
   daemon at exec (dasd, lockdownd or locationd, first to start; bluetoothd from 40 s; three at most, 20 s apart, until the runner is heard). launchd.plist untouched.
   `s21net=0` deletes the three files; without it nothing runs. `0297`: the calls, `s21_unlink()`. `0295` is made in CI by `tools/net_blob.py`, never in git.
 - `userland/netrun/s21netrun.c` waits for an address on en0, becomes mobile, runs storeprobe, says its lines on /dev/null; the kernel keeps lines that begin with `S21NET`.
+- Built: run 52635445995 (macos-15-intel) on c8bc2f8, SUCCESS, kernel `b894b560724e0a88…`, storeprobe `c1c267586e32e72c…`; small artifact `kernel-52635445995`.
+  On that Mac the host test passed but for its last check, which read `ps` wrongly (fixed after; the kernel does not depend on it).
 - Read the log with `tools/s21_net_report.py`. Package: `tools/pack_net.py` (arguments of "Calor 4" plus `s21net`). That dasd is at /usr/libexec and starts early is
   assumed, not seen in a log; bluetoothd's restarts are seen (logs 156 to 158).
 

@@ -213,7 +213,7 @@ def userland(d):
     r = subprocess.run([host], env={'DYLD_INSERT_LIBRARIES' if MAC else 'LD_PRELOAD': lib, 'PATH': '/x'}, check=True, capture_output=True, text=True)
     assert r.stdout == 'host\n' and r.stderr == ''
     with open(out) as f:
-        env, ids = f.read().splitlines()
+        env, ids = f.read().splitlines()[:2]
     assert env == '|/usr/bin:/bin:/usr/sbin:/sbin', env
     if not MAC:
         assert len(set(ids.split())) == 1, ids          # session leader

@@ -58,6 +58,11 @@ Não grava endereço de rede, nome do Wi-Fi, conta ou conteúdo. Não toca na Ap
 
 Uma resposta boa não prova que a App Store usa o mesmo caminho: ela fala com outros servidores e tem serviços próprios.
 
+## Compilação
+
+Run 52635445995, 29/12/2026: kernel SHA-256 `b894b560724e0a8841339200964358dfe1860e06c3bc48b45955ccb49ca945dc`, com o `storeprobe`
+`c1c267586e32e72cf20062733bcdeccaa5fb6d62926d53cadd7bbe1904bd15c9`.
+
 ## Testes no computador
 
 - `tools/test_net_probe.py`: o código do kernel sobre uma raiz de mentira (instalar, repetir, apagar, falhas de gravação, escolha do serviço, filtro das linhas) e os dois
