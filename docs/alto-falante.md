@@ -137,6 +137,8 @@ O caminho: app > `mediaserverd` > `SweetAudio.driver` > `/dev/s21-sound` > drive
   a imagem esperar.
 - **Os relógios** do DMA e do processador vêm do mesmo cristal. Se mesmo assim se afastarem 5 ms, o driver acerta a posição e conta um `slip`.
 
+O pacote `alto-falante-ios-1.zip` (kernel da run 52422357458) foi montado e conferido no computador em 28/12/2026.
+
 ### Proteção do alto-falante
 
 - Filtro que corta os graves abaixo de 300 Hz (24 dB por oitava).

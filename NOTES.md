@@ -64,6 +64,8 @@ A kit of its own on purpose: it may hang the phone. Kit 126 has been merged into
   its texts are in `docs/kit-alto-falante-ios`.
 - CI run 52422357458 on 35aea5b (macos-15-intel): SUCCESS; kernel SHA256 ef4a275ce50f57d53c32e02208d412b457be83311d51597a317d75b998205f47, SweetAudio
   497a645ab3347f55..., artifact `kernel-52422357458` (6.7 MB).
+- **Test kit `alto-falante-ios-1.zip`** (SHA256 1773e482bd3560c3b9962bd15f4a0d1cace4e6b1552b26399e7b78572d6b1604, in the project's files), on kit 128's BOOT.
+  `preparar.sh` and `preparar.sh volta` tried with stand-in paths and a made-up firmware file. Not run on the phone.
 - Left: the top speaker and stereo, more volume with a protection model, merging with the other kits (0260/0261 are also the video kit's numbers).
 
 ## Silent audio output for iOS (2026-12-28, branch claude/audio-mudo on top of claude/kit128-duet; WORKS on the phone, log 142)
