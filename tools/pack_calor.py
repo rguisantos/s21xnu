@@ -22,7 +22,7 @@ from pack_audio import BACK, BOOT_SIZE, KIT128, extra  # noqa: E402
 
 DIR = 'calor-5/'
 MARKS = (b'S21COOL3 clocks', b'crash:cool phase %s', b'crash:cool blocks %s', b'fb   cool: busy %s', b'crash:cool S21COOL2 group',
-         b'S21COOL3 power save on', b'gave up resting', b'crash:cool S21C2 cores that may rest deep', b'crash:cool counted MHz',
+         b'S21COOL3 power save on', b'gave up resting', b'crash:cool S21C2 cores that may rest deep', b'returned called rc ms held', b'crash:cool counted MHz',
          b'panel rests', b'crash:cool buses MHz', b'crash:cool gating (auto, power)', b'fb   cool: stream %s', b'fb   cool: disk %us', b'fb   cool: calls %us', b'pictures, %u sent%s%s', b'S21AUD1 installed', b'S21BT128', b'S21HOT126')
 KIT5 = 's21cool=1 s21coolab=1 s21pd=7 s21mif=676000 s21wifips=1 s21cap=20 s21panel=1 s21int=200000'
 TESTS = (       # image, arguments, name, warning

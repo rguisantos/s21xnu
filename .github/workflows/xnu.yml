@@ -249,12 +249,13 @@ jobs:
           grep -q 'waits |= g2_follow(0, to, finger' dxb/xnu/bsd/dev/sweet_mali.c
           grep -q '^s21_wifi_rest(int on)' dxb/xnu/bsd/dev/redwood_bcm4375.c
           for s in 'crash:cool real MHz' 'S21COOL3 power save on' 'gave up resting'; do LC_ALL=C grep -aqF "$s" $K; done
+          grep -q 'wr(c2_pmu + C2_INFORM + 4' dxb/xnu/osfmk/arm64/s21_c2.c
           grep -q 's21_c2_idle(cpu_data_ptr)' dxb/xnu/osfmk/arm64/cpu.c
           grep -q 's21_cool_sc(code, error,' dxb/xnu/bsd/dev/arm/systemcalls.c
           grep -q 's21_c2_irq(intid)' dxb/xnu/osfmk/arm64/sleh.c
           grep -q 's21_c2_woken(cpu_data_ptr);' dxb/xnu/osfmk/arm/arm_init.c
           xcrun nm $K | grep '_s21_c2_woken' > /dev/null
-          for s in 'crash:cool S21C2 cores that may rest deep' 'crash:cool counted MHz' 'panel rests' 'crash:cool buses MHz' 'crash:cool gating (auto, power)' 'fb   cool: stream %s' 'fb   cool: disk %us' 'fb   cool: calls %us' 'pictures, %u sent%s%s'; do LC_ALL=C grep -aqF "$s" $K; done
+          for s in 'crash:cool S21C2 cores that may rest deep' 'returned called rc ms held' 'crash:cool counted MHz' 'panel rests' 'crash:cool buses MHz' 'crash:cool gating (auto, power)' 'fb   cool: stream %s' 'fb   cool: disk %us' 'fb   cool: calls %us' 'pictures, %u sent%s%s'; do LC_ALL=C grep -aqF "$s" $K; done
 
       - name: Verify Kit 77 extended GPU pool
         if: github.ref_name == 'codex/ci-kit77' || github.ref_name == 'codex/ci-kit84' || github.ref_name == 'codex/ci-kit85'

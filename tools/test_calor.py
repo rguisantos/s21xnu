@@ -503,10 +503,10 @@ static uint64_t now = 1000, sys[5] = { 11, 22, 0, 0, 1023 }, called_by;
 static uint64_t *sysreg(const char *n) { return &sys[n[0] == 'T' ? 0 : n[0] == 'C' ? 1 : n[0] == 'M' ? 2 : !strcmp(n, "ISR_EL1") ? 3 : 4]; }
 #define __builtin_arm_rsr64(n) (*sysreg(n))
 #define __builtin_arm_wsr64(n, v) (*sysreg(n) = (v))
-static uint32_t mct[0x400], pig[0x400], gicd[0x4000], low[0x1000]; static int mct_dead, gic_ups; static char last[300];
+static uint32_t mct[0x400], pig[0x400], gicd[0x4000], low[0x1000], palive[0x1000]; static int mct_dead, gic_ups; static char last[300];
 extern void sweet_secondary_entry(void); void sweet_secondary_entry(void) { }
 static uint64_t ml_static_vtop(vm_offset_t v) { return (uint64_t)v + 0x800000000ULL; }
-vm_offset_t ml_io_map(vm_offset_t a, vm_size_t n) { return (vm_offset_t)(a == 0x10040000 ? mct : a == 0x15870000 ? pig : a == 0x10200000 ? gicd : a == 0x80300000 ? low : 0); }
+vm_offset_t ml_io_map(vm_offset_t a, vm_size_t n) { return (vm_offset_t)(a == 0x10040000 ? mct : a == 0x15870000 ? pig : a == 0x10200000 ? gicd : a == 0x80300000 ? low : a == 0x15860000 ? palive : 0); }
 static uint64_t started; 
 static uint64_t mach_absolute_time(void) {              /* one tick is a nanosecond here */
 	now += 1000;
@@ -524,9 +524,10 @@ static uint32_t rested_bits(void) { return pig[0x200 / 4]; }
 static int32_t c2_suspend(void) {
 	uint32_t *l = &mct[(0x300 + 0x100 * who) / 4];
 	assert((rested_bits() & ~(1u << who)) == 0 && l[0x20 / 4] == 3 && l[0x34 / 4] == 1 && (l[2] >> 31) && (pig[0x200 / 4] >> who & 1) && c2[who].until > now && !c2_lock);
-	went++;
+	for (unsigned i = 0; i < 8; i++) assert(palive[0x860 / 4 + i] == (i == who));        /* the firmware is told: C2, this core only */
+	went++; now += 3000000;
 	if (answer != 1) return answer;
-	now += 5000000; sys[1] = 0xdead; sys[2] = 0xa001;
+	now += 2000000; sys[1] = 0xdead; sys[2] = 0xa001;
 	longjmp(reset, 1);
 }
 static bool idle(unsigned cpu, uint64_t in) {
@@ -537,7 +538,7 @@ static bool idle(unsigned cpu, uint64_t in) {
 }
 static void still(unsigned cpu) {      /* nothing of a rest is left */
 	uint32_t *l = &mct[(0x300 + 0x100 * cpu) / 4];
-	assert((l[0x20 / 4] & 7) == 0 && l[0x34 / 4] == 0 && !(pig[0x200 / 4] >> cpu & 1) && !c2[cpu].until && !c2_lock && sys[1] == 22 && sys[2] == 0);
+	assert((l[0x20 / 4] & 7) == 0 && l[0x34 / 4] == 0 && !(pig[0x200 / 4] >> cpu & 1) && !c2[cpu].until && !c2_lock && sys[1] == 22 && sys[2] == 0 && palive[0x860 / 4 + cpu] == 0);
 }
 int main(int argc, char **argv) {
 #ifdef DEAD_TIMER
@@ -577,7 +578,10 @@ int main(int argc, char **argv) {
 	answer = -3; s21_c2_set(0xfe);
 	for (int i = 0; i < 3; i++) { assert(idle(5, 9000000)); still(5); }
 	assert(!idle(5, 9000000) && c2_mask == 0xde);                    /* three refusals: this core stays with WFI */
-	s21_c2_say(); assert(strstr(last, " 7:2/3 1 3 0") && strstr(last, " 5:0/3 3 0 -3"));
+	s21_c2_say(); assert(strstr(last, " 7:2/3 1 3 0") && strstr(last, " 5:0/3 3 0 -3 0 9"));
+	for (int i = 1; i < 8; i++) { c2[i].goes += 100000; c2[i].back += 100000; c2[i].cancelled += 10000; c2[i].called += 1000; }
+	s21_c2_say(); assert(strstr(last, " 7:1") && strstr(last, "more:"));      /* every core has its place, on two lines */
+	for (int i = 1; i < 8; i++) { c2[i].goes = c2[i].back = c2[i].cancelled = c2[i].called = 0; }
 	assert(s21_c2_lost() == 0); c2[6].until = now; now += 4000000000ULL; assert(s21_c2_lost() == 6); c2[6].until = 0; assert(s21_c2_lost() == 0);
 	low[2] ^= 4; assert(!idle(7, 9000000));                         /* somebody wrote over the entry */
 	printf("deep rest ok\n");

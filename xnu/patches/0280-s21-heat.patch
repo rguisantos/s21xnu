@@ -1972,20 +1972,22 @@ index b082a10..2917d47 100644
  		platform_cache_idle_enter();
 diff --git a/osfmk/arm64/s21_c2.c b/osfmk/arm64/s21_c2.c
 new file mode 100644
-index 0000000..d040365
+index 0000000..365e01a
 --- /dev/null
 +++ b/osfmk/arm64/s21_c2.c
-@@ -0,0 +1,374 @@
+@@ -0,0 +1,385 @@
 +/*
 + * 0280 (S21C2): deep rest for a core with nothing to do (S21 Ultra). XNU here only knew WFI, which stops a core's clock and
 + * leaves its power on; Samsung's kernel turns the core off instead ("c2", PSCI CPU_SUSPEND 0x10000 in the device tree).
 + *
 + * How a core goes: its next deadline is at least C2_MIN_NS away; the always-on timer of the SoC (MCT) is set to it, because
-+ * the core's own timer goes off with the core; the power controller is told to follow (the two steps of Samsung's
-+ * core*_off); then CPU_SUSPEND. An interrupt brings it back through the entry that CPU_ON already uses (SweetCPU.cpp),
++ * the core's own timer goes off with the core; the firmware is told that C2 is meant (CPU_INFORM, 1; it is 0 for WFI) and the
++ * power controller to follow (the two steps of Samsung's core*_off); then CPU_SUSPEND. An interrupt brings it back through the entry that CPU_ON already uses (SweetCPU.cpp),
 + * the reset vector and resume_idle_cpu(), Apple's own way back from a core that lost its power: arm_init_idle_cpu() calls
 + * s21_c2_woken(), and the idle thread goes on. If the call comes back instead, it was refused or an interrupt was waiting,
 + * and the core rests with WFI as before.
++ *
++ * Log 158, without CPU_INFORM: 21000 calls, every one came back at once with 0, no core lost its power.
 + *
 + * CPU 0 never goes. Nothing goes until s21_c2_set(), which first checks the timer and the entry. A core that is refused
 + * three times in a row stays with WFI. Numbers are facts of Samsung's device tree and kernel; no code was taken.
@@ -2011,6 +2013,7 @@ index 0000000..d040365
 +#define C2_ENTRY        0x80300000ULL   /* the low entry that startCPU() wrote */
 +#define C2_SPI          (32U + 0x3b3U)  /* MCT_L0; one per core after it */
 +#define C2_STATE        0x10000ULL
++#define C2_INFORM       0x860U          /* PMU_ALIVE CPU0_INFORM, one word per core: 0 C1, 1 C2 (Samsung's cal-if) */
 +
 +extern void sweet_secondary_entry(void);
 +extern void sweet_mali_log_str(const char *s);
@@ -2025,12 +2028,12 @@ index 0000000..d040365
 +
 +static struct c2_cpu {
 +	volatile uint64_t until;                /* mach time by which it should be back; 0: it is awake */
-+	uint64_t cntkctl, since, rested;
++	uint64_t cntkctl, since, rested, held;  /* held: spent in calls that came back */
 +	volatile uint32_t goes, back, cancelled, called;
 +	int32_t rc, refused;
 +} __attribute__((aligned(128))) c2[C2_CPUS];
 +static volatile uint32_t c2_mask;
-+static vm_offset_t c2_mct, c2_pig, c2_gicd, c2_low;
++static vm_offset_t c2_mct, c2_pig, c2_gicd, c2_low, c2_pmu;
 +static uint32_t c2_lock;
 +
 +static inline uint32_t
@@ -2083,7 +2086,7 @@ index 0000000..d040365
 +	mct_wr(cpu, 0x20, 3, 8);
 +}
 +
-+/* PMU_INTR_GEN: tell the power controller that this core's power may (not) go */
++/* tell the firmware (CPU_INFORM) and the power controller (PMU_INTR_GEN) that this core's power may (not) go */
 +static void
 +c2_power(unsigned cpu, bool off)
 +{
@@ -2092,6 +2095,7 @@ index 0000000..d040365
 +	while (os_atomic_xchg(&c2_lock, 1, acquire) != 0) {
 +		__builtin_arm_wfe();
 +	}
++	wr(c2_pmu + C2_INFORM + 4 * cpu, off ? 1 : 0);
 +	p = rd(c2_pig + 0x200);
 +	wr(c2_pig + 0x200, off ? p | bit : p & ~bit);
 +	if (off) {
@@ -2186,6 +2190,7 @@ index 0000000..d040365
 +
 +	int32_t rc = c2_suspend();
 +
++	c->held += mach_absolute_time() - now;
 +	os_atomic_store(&c->until, 0, release);
 +	c2_power(cpu, false);
 +	mct_stop(cpu);
@@ -2276,7 +2281,8 @@ index 0000000..d040365
 +		c2_pig = ml_io_map(0x15870000U, 0x1000);
 +		c2_gicd = ml_io_map(0x10200000U, 0x10000);
 +		c2_low = ml_io_map((vm_offset_t)C2_ENTRY, 0x4000);
-+		if (!c2_mct || !c2_pig || !c2_gicd || !c2_low || !c2_entry_ok()) {
++		c2_pmu = ml_io_map(0x15860000U, 0x4000);
++		if (!c2_pmu || !c2_mct || !c2_pig || !c2_gicd || !c2_low || !c2_entry_ok()) {
 +			state = -1;
 +		} else {
 +			/* the timers, with their interrupts off in the GIC: 2 ms must take 2 ms, twice in a row; three tries */
@@ -2314,20 +2320,25 @@ index 0000000..d040365
 +	return state == 1 ? 0 : state;
 +}
 +
-+/* per core: times gone and back, times it came back at once, the share of a second-long wait is left to the reader */
++/* per core: times gone and back, times the call came back, times an interrupt was there first, the last answer, ms without power, ms in calls that came back */
 +void
 +s21_c2_say(void)
 +{
 +	char ln[190];
-+	int m = snprintf(ln, sizeof(ln), "crash:cool c2 %x (back/went at-once called rc ms):", c2_mask);
++	int m = snprintf(ln, sizeof(ln), "crash:cool c2 %x (back/went returned called rc ms held):", c2_mask);
 +
-+	for (unsigned i = 1; i < C2_CPUS && m < (int)sizeof(ln) - 40; i++) {
-+		uint64_t ns = 0;
++	for (unsigned i = 1; i < C2_CPUS; i++) {
++		if (m > (int)sizeof(ln) - 70) {         /* log 158: the line ended before cores 6 and 7 */
++			sweet_mali_log_str(ln);
++			m = snprintf(ln, sizeof(ln), "crash:cool c2 more:");
++		}
++		uint64_t ns = 0, held = 0;
 +
 +		absolutetime_to_nanoseconds(c2[i].rested, &ns);
++		absolutetime_to_nanoseconds(c2[i].held, &held);
 +		if (c2[i].goes + c2[i].called != 0) {
-+			m += snprintf(ln + m, sizeof(ln) - (size_t)m, " %u:%u/%u %u %u %d %llu", i, c2[i].back, c2[i].goes, c2[i].cancelled,
-+			    c2[i].called, c2[i].rc, ns / 1000000);
++			m += snprintf(ln + m, sizeof(ln) - (size_t)m, " %u:%u/%u %u %u %d %llu %llu", i, c2[i].back, c2[i].goes, c2[i].cancelled,
++			    c2[i].called, c2[i].rc, ns / 1000000, held / 1000000);
 +		}
 +	}
 +	sweet_mali_log_str(ln);

@@ -1,14 +1,17 @@
 # iOS 16 on sweet (Redmi Note 10 Pro, SM7150) & Galaxy S21 Ultra (p3s, Exynos 2100) - working notes
 
-## Heat (2026-12-29, branch claude/calor-1 on top of claude/audio-mudo; kits 1 to 4 run, logs 154 to 157; kit 4's deep rest and kit 5 NOT run)
+## Heat (2026-12-29, branch claude/calor-1 on top of claude/audio-mudo; kits 1 to 4 run, logs 154 to 158; kit 5 NOT run)
 Full write-up, in Portuguese: `docs/calor.md`. Owner: the phone gets very hot every time iOS runs.
+- **Log 158, kit 4 with `s21c2=254` (observed).** Whole run, no core lost, no forced reset. But no core lost its power either: 21000 CPU_SUSPEND calls, all back at once
+  with 0. Cause in Samsung's code: `pmucal_cpu_disable()` writes CPU_INFORM (PMU_ALIVE 0x860 + 4 * cpu) = 1 (C2) before the call, 0 after; left at 0 (C1) here. Fixed in
+  `s21_c2.c`, not run. Idle 3333 mW, 3252 with coreduetd capped (58 C); the deep phases were touched; in use 5.5 W, 86 C at most, ~90 pictures/s.
 - **Log 157, kit 4 without deep rest (observed).** No hang, no stutter (owner). Lock screen, 0 pictures: 3273 mW, 61 C; with coreduetd capped 2954 and 3059 mW before
   a touch; idle Home Screen 3262 mW, 62 C, ~12 pictures/s; in use 4745 mW, 81 C, 86 at most (as kit 3). Memory at 676 MHz, big cores counted at 532 MHz.
 - **Kit 5** (not run). Found in code and logs: S-Boot leaves DECON0's hardware trigger unmasked, so 1440x3200 goes from memory to the panel on every TE (120.5/s) with
   nothing new to show; GLOBAL_CON was mid-transfer in 15 of 20 samples (taken right after a copy, so no average). Samsung masks it after each frame. `s21panel=1` (SweetMali.cpp `s21_panel_*`): open before a
   copy, masked 25 ms after it, open once a second anyway. `s21int=200000`: ACPM domain 1 (INT) was never set; now slow while the memory is at its floor. Phase
   `memory 421` for 30 s only. `pictures, N sent` reads DECON FRAME_COUNT (0x4); `buses MHz` and `gating` read CMU_TOP and the CMUs' CONTROLLER_OPTION. The size of the saving is a guess.
-  Built: run 52627587643 on 8d27205 (macos-15-intel), SUCCESS, every check; kernel `93ceba2d2280fa00…`, small artifact `kernel-52627587643`. Next: pack calor-5.zip.
+  Run 52627587643 (8d27205) built, but without the CPU_INFORM fix: do not pack it.
 - **Log 156, kit 3 (observed).** No hang, no flicker, Wi-Fi held (owner). as kit 2 4114 mW, cache follows 3703, memory low 3677, wifi rests 3657; idle after
   3.7 W at 69 C; in use 4.6 W, 80-84 C, 89 C at most; first minute 4.9 W, 82 C at most. The memory never went under 1352: coreduetd keeps one A55 over 85 %.
   The ACPM `get` answers the boot's value for dsu/cl0/cl1/cl2 (2075 MHz counted while it said 1040): only mif and g3d can be read back.

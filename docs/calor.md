@@ -2,6 +2,23 @@
 
 Estado em 29/12/2026: o kit 1 (log 154) quase não esfriou; o kit 2 (log 155) baixou de 5,5 para **4,1 W** e de 90 para 77 °C, parado; o kit 3 (log 156) chegou a **3,7 W** e **69 °C** parado, e a 4,6 W e 80 a 84 °C em uso. O kit 4 está montado (kernel `1b496f7495b031d7…`, run 52591797295) e ainda não rodou. Ramo `claude/calor-1`, sobre `claude/audio-mudo` (217db2f), patch `0280`.
 
+## Log 158: o repouso profundo no aparelho (29/12/2026)
+
+Observado. Rodou normal, sem travar nem voltar sozinho (dito por Romário). Nenhum núcleo perdido, e o log termina depois de 381 s.
+
+| Trecho | Potência média | Processador |
+|---|---|---|
+| `as kit 3` (Tela de Início, 10 imagens/s) | 3333 mW | 60 °C |
+| `coreduetd capped` | 3252 mW | 58 °C |
+| `X1 rests deep`, `A78s too`, `A55s too` | tocadas, não valem | |
+| Em uso, 200 a 371 s | 5503 mW | 78 °C, pico 86 |
+
+- **Nenhum núcleo perdeu a energia.** Foram mais de 21 mil pedidos, e todos voltaram na hora com resposta 0 (`0/9816 9816`). O repouso profundo não chegou a acontecer.
+- Causa, no código da Samsung: antes do `CPU_SUSPEND` ela escreve 1 (C2) no `CPU_INFORM` do núcleo (`pmucal_cpu_disable`, PMU `0x15860860` + 4 por núcleo). Eu tinha
+  deixado de fora. Com 0, que quer dizer só parar o relógio, o firmware devolve o pedido. Que isso baste é dedução, até rodar.
+- O limite do `coreduetd` poupou uns 0,1 W na Tela de Início.
+- O uso foi mais pesado que no log 157 (umas 90 imagens por segundo): os 5,5 W não se comparam com os 4,7 de lá.
+
 ## Log 157: o kit 4 no aparelho (29/12/2026, "Calor 4", sem repouso profundo)
 
 Observado. Não travou nem engasgou (dito por Romário).
@@ -29,6 +46,7 @@ de cada quadro (`decon_reg_set_trigger`). Quanto isso gasta ainda não foi medid
 |---|---|---|
 | A tela descansa | `s21panel=1` | O disparo abre antes de copiar uma imagem e fecha 25 ms depois (três sinais). Uma vez por segundo abre de qualquer jeito |
 | Barramento segue a memória | `s21int=200000` | Nunca era ajustado. 200 MHz quando a memória está no mínimo, a velocidade do bootloader quando algo pede mais. A Samsung pede 200 com a tela ligada, 400 a 1440 x 3200 e 120 Hz; a conta de banda dela dá 108 para uma camada |
+| Repouso profundo, corrigido | `s21c2=254`, só no segundo item | O aviso `CPU_INFORM` que faltava (log 158) |
 | Memória a 421 MHz | só na fase | O mínimo do Android. Medida por 30 s e desfeita |
 
 Fases a partir de 100 s: `as kit 4`, `panel rests`, `slow bus`, `memory 421` e, com `s21c2`, as do repouso profundo. Cada linha traz as imagens desenhadas e os
@@ -274,4 +292,4 @@ Kernel do kit 3 compilado em 29/12/2026 na run 52551319410 (947b94f): SHA-256 `b
 
 Pacote `calor-3.zip`: SHA-256 `2a1f95b04e29e6ecfa767a476ae3ff8a1abcc2e4214f718edf6c4034571d8b56`.
 
-Kernel do kit 5 compilado em 29/12/2026 na run 52627587643 (8d27205): SHA-256 `93ceba2d2280fa00ca974c087520a2a6cf48ded7c165cc520cf0503725c71fd2`.
+Kernel do kit 5 compilado em 29/12/2026 na run 52627587643 (8d27205), sem a correção do repouso profundo: não usar.
