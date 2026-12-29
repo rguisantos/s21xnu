@@ -81,7 +81,7 @@ static processor_t bound_to; static unsigned capped_at;
 static processor_t thread_bind(processor_t p) { bound_to = p; return p; }
 static int thread_block(int c) { return c; }
 static int proc_set_task_ruse_cpu(task_t t, uint16_t policy, uint8_t pct, uint64_t interval, uint64_t deadline, int ent) {
-	assert(policy == 1 && interval == 200000000 && deadline == 0 && ent == 0); capped_at = pct; return 0; }
+	assert(policy == 1 && interval == 50000000 && deadline == 0 && ent == 0); capped_at = pct; return 0; }
 static int s_processor_bound_count(processor_t p) { return p->bound; }
 static task_t get_threadtask(thread_t t) { return t->task; }
 static void sched_clutch_thread_run_bucket_incr(thread_t t, int b) { if (!t->bound_processor) bucket_count[b]++; }
@@ -231,8 +231,13 @@ def cut(text, start, end='\n}\n'):
     return text[i:text.index(end, i) + len(end)]
 
 
-setup = cut(gov, 'static int g2_quiet;', 'g2_dsu_on ? "follows" : "stays");\n}\n') + cut(gov, 'static int\ng2_follow(')
+setup = cut(gov, 'static int g2_quiet;', 'g2_dsu_on ? "follows" : "stays");\n}\n') + cut(gov, 'static int\ng2_heard(', '\twaits = dsu < g2_dsu || mif < g2_mif;\n\treturn up && bad ? -1 : waits || bad;\n}\n')
 dom = cut(gov, '#define G2_RUNGS 6', '\n};\n')
+i = gov.index('\tfor (unsigned i = 0; i < G2_N; i++) {\n\t\tstruct g2dom *d = &g2[i];\n\t\tint want = rungs[i]')
+APPLY = gov[i:gov.index('\tif (follow) {\n\t\twaits |=', i)]       # the clusters and the GPU are asked here
+gap = '\t\t\tchanged = 1;\n'      # the patch leaves out three unchanged lines before this one
+assert APPLY.count(gap) == 1
+APPLY = APPLY.replace(gap, '\t\t\t}\n\t\t\td->cur = want;\n\t\t\td->khz = khz;\n' + gap)
 GOV = r"""
 #include <assert.h>
 #include <stdint.h>
@@ -240,13 +245,23 @@ GOV = r"""
 #include <string.h>
 #define NSEC_PER_MSEC 1000000ULL
 static uint32_t arg_mif = 676000; static long mif = 3172000, dsu = 1586000; static int asked;
-static struct { int id; } D[2] = { { 0 }, { 6 } };
+static struct { int id; } D[6] = { { 0 }, { 6 }, { 2 }, { 3 }, { 4 }, { 5 } };
 static int PE_parse_boot_argn(const char *n, void *v, int s) { if (!strcmp(n, "s21mif")) *(uint32_t *)v = arg_mif; return 1; }
-static int64_t acd_xfer(uint32_t id, uint32_t w, uint32_t type, uint32_t ms) { assert(type == 0 && (id == 0 || id == 6)); asked++; if (id) dsu = w; else mif = w; return w; }
+static int dead; static uint32_t first;
+static int64_t acd_xfer(uint32_t id, uint32_t w, uint32_t type, uint32_t ms) { assert(type == 0 && (id == 0 || id == 6)); if (!asked++) first = id; if (dead) return -1; if (id) dsu = w; else mif = w; return w; }
 static void mali_log(const char *f, ...) { }
 static uint32_t cpu_measure_mhz(void) { return 533; }
 static void nanoseconds_to_absolutetime(uint64_t n, uint64_t *a) { *a = n; }
 """ + dom + '\n' + setup + r"""
+#define G2_N 4
+static unsigned g2_cool_said = 9; static long clk[8];
+static int apply(int hold, uint32_t to[4], const int rungs[4]) {
+	uint64_t now = 0, ms300 = 0; int waits = 0, changed = 0;
+#define acd_xfer(id, w, t, ms) (dead >> ((id) - 2) & 1 ? -1 : (clk[id] = (w), (int64_t)(w)))
+""" + APPLY + r"""
+#undef acd_xfer
+	return waits + 0 * changed;
+}
 static int pick(int i, int step, int busy_rung, int cap, int idle, int quiet) {
 	/* the last lines of gov2_run() for one domain, as patched */
 	struct g2dom *d = &g2[i]; int n = 0; while (n < G2_RUNGS && d->rung[n]) n++;
@@ -292,8 +307,31 @@ int main(void) {
 	g2_follow(1, low, 1, 0, 5000 * ms); assert(g2_follow(0, low, 0, 0, 5400 * ms) == 1 && mif == 2028000);   /* held from the last need */
 	/* phases: the cache at the old clock, the memory not under 1352 */
 	g2_dsu_on = 0; g2_mif_low = 1352000; g2_follow(0, low, 0, 0, 9000 * ms); assert(dsu == 1586000 && mif == 1352000);
-	/* s21mif=0: the memory is never asked */
-	mif = 7; g2_mif_low = 0; g2_dsu_on = 1; g2_follow(1, high, 1, 1, 20000 * ms); g2_follow(0, low, 0, 0, 30000 * ms); assert(mif == 7 && dsu == 650000);
+	/* the memory first on the way up, last on the way down */
+	g2_dsu_on = 1; g2_mif_low = 676000; g2_follow(0, low, 0, 0, 10000 * ms); assert(dsu == 650000 && mif == 676000);
+	asked = 0; g2_follow(1, high, 1, 1, 10100 * ms); assert(asked == 2 && first == 0);
+	asked = 0; g2_follow(0, low, 0, 0, 11000 * ms); assert(asked == 2 && first == 6);
+	/* no answer on the way up: it says so, remembers the low clock and asks again; after 50 in a row it gives up waiting */
+	dead = 1; assert(g2_follow(1, high, 0, 0, 12000 * ms) == -1 && g2_dsu == 650000 && g2_mif == 676000);
+	dead = 0; assert(g2_follow(1, high, 0, 0, 12100 * ms) == 0 && dsu == 1586000 && mif == 3172000 && g2_silent == 0);
+	dead = 1; assert(g2_follow(0, low, 0, 0, 13000 * ms) != 0 && g2_dsu == 650000 && g2_mif == 676000);     /* down: counted as low */
+	for (int i = 0; i < 40; i++) g2_follow(1, high, 0, 0, 14000 * ms);
+	assert(g2_follow(1, high, 0, 0, 14000 * ms) == 0 && g2_silent > 50); dead = 0;
+	/* the clusters: held while the cache or the memory did not answer; one that did not answer counts with the higher clock */
+	int rl[4] = { 0, 0, 0, 0 }, rh[4] = { 2, 4, 4, 3 }; uint32_t t[4]; g2_silent = 0;
+	for (int i = 0; i < 4; i++) g2[i].khz = 0, g2[i].cur = -1;
+	memcpy(t, low, 16); assert(!apply(0, t, rl) && clk[3] == 533000 && g2[1].khz == 533000);
+	memcpy(t, high, 16); assert(apply(1, t, rh) && clk[3] == 533000 && g2[1].khz == 533000 && clk[2] == 1066000);
+	assert(!apply(0, t, rh) && clk[3] == 2808000 && clk[4] == 2912000);
+	memcpy(t, low, 16); assert(!apply(1, t, rl) && clk[3] == 533000);       /* down is never held */
+	memcpy(t, high, 16); apply(0, t, rh); dead = 2;
+	memcpy(t, low, 16); assert(apply(0, t, rl) && t[1] == 2808000 && g2[1].khz == 2808000 && t[2] == 533000);
+	dead = 0; memcpy(t, low, 16); assert(!apply(0, t, rl) && clk[3] == 533000 && t[1] == 533000);
+	dead = 2; memcpy(t, high, 16); assert(apply(0, t, rh) && t[1] == 2808000);      /* up, no answer, then down again: it is asked */
+	dead = 0; clk[3] = 9; memcpy(t, low, 16); assert(!apply(0, t, rl) && clk[3] == 533000 && !g2_unsure);
+	/* s21mif=0: the memory goes back to the boot's clock once and is never asked again */
+	g2_mif = 676000; g2_mif_boot = 3172000; mif = 7; g2_mif_low = 0; g2_follow(1, high, 1, 1, 20000 * ms); assert(mif == 3172000);
+	mif = 7; g2_follow(0, low, 0, 0, 30000 * ms); assert(mif == 7 && dsu == 650000);
 	printf("governor ok: idle 533 MHz, untouched at most 1456 MHz, thermal steps as before, cache and memory follow\n");
 	return 0;
 }
@@ -302,7 +340,7 @@ run(GOV, 'governor')
 for want in ('want = sweet_thermal_cap && g2_quiet && d->cool ? 1 : 0;', 'while (quiet && g2_quiet_khz[i] && want > 0 && d->rung[want] > g2_quiet_khz[i])',
              'g2_cool_setup();', 'if (!idle || sweet_thermal_cap || waits) {'):
     assert want in gov, want
-assert gov.index('(void)g2_follow(1, after,') < gov.index('uint32_t khz = to[i];') < gov.index('waits = g2_follow(0, to,')
+assert gov.index('hold = g2_follow(1, after,') < gov.index('uint32_t khz = to[i];') < gov.index('waits |= g2_follow(0, to,')
 assert 's21_cool_step(cs);' in new_side('bsd/dev/sweet_tmu.c')
 
 # ---- 3. the phases: each adds one thing and leaves it on; the blocks go off before, in every mode ----
@@ -362,7 +400,7 @@ assert sysc.index('s21_cool_sc_pid') < sysc.index('s21_cool_sc(code, error,')
 
 # the deep rest (osfmk/arm64/s21_c2.c, whole file) against a made-up chip: what is set before a core goes and after it is back
 c2 = re.sub(r'^#include .*\n', '', new_side('osfmk/arm64/s21_c2.c'), flags=re.M)
-i, j = c2.index('static int32_t __attribute__((noinline))\nc2_suspend(void)'), c2.index('/*\n * From cpu_idle(), interrupts masked.')
+i, j = c2.index('static int32_t __attribute__((noinline))\nc2_suspend(void)'), c2.index('/* an interrupt or a signal is already there')
 asm = c2[i:j]
 assert '0xC4000001ULL' in asm and 'C2_STATE' in asm and 'C2_ENTRY' in asm and 'hvc #0' in asm
 c2 = c2[:i] + 'static int32_t c2_suspend(void);\n' + c2[j:]
@@ -375,7 +413,8 @@ DEEP = r"""
 #include <stdio.h>
 #include <string.h>
 typedef uintptr_t vm_offset_t; typedef size_t vm_size_t;
-typedef struct { unsigned cpu_number; uint64_t rtcPop; } cpu_data_t;
+typedef struct { unsigned cpu_number; uint64_t rtcPop; uint32_t cpu_signal; } cpu_data_t;
+#define SIGPdisabled 0x80000000U
 #define DSB_SY 0
 #define DSB_ISH 0
 #define ISB_SY 0
@@ -386,8 +425,8 @@ typedef struct { unsigned cpu_number; uint64_t rtcPop; } cpu_data_t;
 #define os_atomic_xchg(p, v, o) __atomic_exchange_n(p, v, __ATOMIC_SEQ_CST)
 #define os_atomic_store(p, v, o) __atomic_store_n(p, v, __ATOMIC_SEQ_CST)
 #define os_atomic_andnot(p, v, o) __atomic_fetch_and(p, ~(v), __ATOMIC_SEQ_CST)
-static uint64_t now = 1000, sys[3] = { 11, 22, 0 };
-static uint64_t *sysreg(const char *n) { return &sys[n[0] == 'T' ? 0 : n[0] == 'C' ? 1 : 2]; }
+static uint64_t now = 1000, sys[5] = { 11, 22, 0, 0, 1023 }, called_by;
+static uint64_t *sysreg(const char *n) { return &sys[n[0] == 'T' ? 0 : n[0] == 'C' ? 1 : n[0] == 'M' ? 2 : !strcmp(n, "ISR_EL1") ? 3 : 4]; }
 #define __builtin_arm_rsr64(n) (*sysreg(n))
 #define __builtin_arm_wsr64(n, v) (*sysreg(n) = (v))
 static uint32_t mct[0x400], pig[0x400], gicd[0x4000], low[0x1000]; static int mct_dead, gic_ups; static char last[300];
@@ -417,7 +456,7 @@ static int32_t c2_suspend(void) {
 	longjmp(reset, 1);
 }
 static bool idle(unsigned cpu, uint64_t in) {
-	cpu_data_t d = { cpu, now + in };
+	cpu_data_t d = { cpu, now + in, (uint32_t)called_by };
 	who = cpu; pig[0x108 / 4] = 0xffff; pig[0x208 / 4] = 0; pig[0x10c / 4] = 0;       /* everything pending: only its own may be cleared */
 	if (setjmp(reset)) { s21_c2_woken(&d); assert(pig[0x10c / 4] == (who < 6 ? 0x101u << who : 1u << who)); return true; }
 	return s21_c2_idle(&d);
@@ -456,11 +495,15 @@ int main(int argc, char **argv) {
 	assert(((mct[(0x300 + 0x700 + 8) / 4] & 0x7fffffff)) == (9000000 - 1000 - 200000) * 13ULL / 1000);
 	assert(idle(7, ~0ULL - now - 5) && c2[7].back == 2); still(7);                          /* no deadline: a second at most */
 	assert((mct[(0x300 + 0x700 + 8) / 4] & 0x7fffffff) == (1000000000ULL - 200000) * 13 / 1000);
-	answer = 0; assert(idle(7, 9000000) && c2[7].cancelled == 1 && gic_ups == 2); still(7);         /* an interrupt was waiting */
+	answer = 0; assert(idle(7, 9000000) && c2[7].cancelled == 1 && gic_ups == 3); still(7);         /* an interrupt was waiting */
+	int w = went;                                                   /* an interrupt or a signal there before the call: it does not go */
+	sys[3] = 0x80; assert(idle(7, 9000000)); still(7); sys[3] = 0;
+	sys[4] = 1; assert(idle(7, 9000000)); still(7); sys[4] = 1023;
+	called_by = 1; assert(idle(7, 9000000)); still(7); called_by = SIGPdisabled; assert(went == w && c2[7].called == 3 && c2[7].goes == 3);
 	answer = -3; s21_c2_set(0xfe);
 	for (int i = 0; i < 3; i++) { assert(idle(5, 9000000)); still(5); }
 	assert(!idle(5, 9000000) && c2_mask == 0xde);                    /* three refusals: this core stays with WFI */
-	s21_c2_say(); assert(strstr(last, " 7:2/3 1 0") && strstr(last, " 5:0/3 3 -3"));
+	s21_c2_say(); assert(strstr(last, " 7:2/3 1 3 0") && strstr(last, " 5:0/3 3 0 -3"));
 	assert(s21_c2_lost() == 0); c2[6].until = now; now += 4000000000ULL; assert(s21_c2_lost() == 6); c2[6].until = 0; assert(s21_c2_lost() == 0);
 	low[2] ^= 4; assert(!idle(7, 9000000));                         /* somebody wrote over the entry */
 	printf("deep rest ok\n");

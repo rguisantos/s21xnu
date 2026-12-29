@@ -43,6 +43,20 @@ Uma segunda leitura do código (29/12) achou, e foi corrigido antes de compilar:
 partilhado pelos núcleos 6 e 7 (a tabela da Samsung, lida de novo, não limpa nada ali), três corridas de memória, e um giro sem fim se o firmware
 respondesse sem dormir. Fica para depois: `pe_init_fiq()` inteiro a cada volta é mais do que o preciso.
 
+Uma terceira leitura (29/12, do mesmo revisor) confirmou as correções acima e trouxe oito achados. Conferidos no código:
+
+| Achado | O que foi feito |
+|---|---|
+| Interrupção que chega logo antes de dormir pode ter o aviso apagado no controlador de energia (espera de até 1 s) | Corrigido: o núcleo confere `cpu_signal`, `ISR_EL1` e `ICC_HPPIR1_EL1` depois do aviso, e desiste. O log conta as desistências (`called`) |
+| O firmware pode voltar sem dormir com o GIC do núcleo fechado (suposição) | Corrigido por garantia: `pe_init_fiq()` também nesse caminho |
+| O limite do `coreduetd` para todas as threads dele por até 160 ms, mesmo com alguém à espera | Janela de 200 para 50 ms: a pausa cai para uns 40 ms. Um engasgo da tela continua possível, e o teste mostra |
+| `cm_streams()` pedia o tamanho de todo arquivo aberto e podia atrasar um `close()` | Corrigido: solta o descritor logo, e só pergunta o tamanho dos arquivos do Biome |
+| Pedido de clock sem resposta contava como feito | Corrigido: sem resposta do cache ou da memória, nenhum núcleo sobe naquele tique; sem resposta de um núcleo, vale o clock mais alto dos dois, e o pedido se repete. Depois de 50 seguidas sem resposta, volta a valer como antes |
+| Memória presa em baixo com `s21mif=0` pedido depois | Corrigido (nenhum kit faz isso) |
+| Memória antes do cache na subida | Feito: sobe a memória, o cache, os núcleos; desce ao contrário |
+| `GICR_WAKER` com só um dos dois bits | Não se aplica: com dois estados de segurança, esse registro lê zero e ignora escrita do lado do iOS |
+| Cache para em 1586 MHz com `sweetgovturbo=1` | Fica: é o clock em que o bootloader deixa o cache, o mesmo de todos os kits anteriores, e o kit não sobe clock |
+
 **O que veio do port do Pixel 5** (NamiOS, github.com/DenialOfGravity/NamiOS, commit acc6719, licença MIT; só leitura, nenhum código copiado). Lá, no iOS 27:
 - Os serviços da Apple giravam depois de ligar porque o kernel respondia errado ou não respondia: 23.544 erros `ENOTTY` do `nsurlsessiond` num `fsctl` do APFS,
   2.510 do `dasd` pela falta de `VirtualTemperature` na bateria (tarefa `USR-18`). Corrigido o kernel, `nsurlsessiond` caiu 72 %. Se o `coreduetd` daqui gira

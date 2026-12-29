@@ -130,10 +130,10 @@ index 55e0ec8..ab4ea67 100644
  iovar(bool set, const char *name, void *data, uint32_t len)
 diff --git a/bsd/dev/s21_cool_mon.c b/bsd/dev/s21_cool_mon.c
 new file mode 100644
-index 0000000..de64212
+index 0000000..ee02c5f
 --- /dev/null
 +++ b/bsd/dev/s21_cool_mon.c
-@@ -0,0 +1,770 @@
+@@ -0,0 +1,771 @@
 +/*
 + * 0280 (S21COOL1), the measuring half: a kernel thread that says every 10 s where the heat comes from, and that tells
 + * osfmk/kern/s21_cool.c which processes are background daemons. Boot-args:
@@ -475,7 +475,7 @@ index 0000000..de64212
 +			continue;
 +		}
 +		cm_disk(p, w);
-+		for (int fd = 0; fd < p->p_fd.fd_nfiles && fd < 256; fd++) {
++		for (int fd = 0; fd < 256; fd++) {
 +			struct fileproc *fp = NULL;
 +			struct vnode *vp = NULL;
 +			int len = sizeof(path);
@@ -487,17 +487,18 @@ index 0000000..de64212
 +			if (fp_getfvp(p, fd, &fp, &vp) != 0) {
 +				continue;
 +			}
-+			if (vnode_getwithref(vp) == 0) {
-+				if (vn_getpath(vp, path, &len) != 0 || vnode_size(vp, &size, vfs_context_kernel()) != 0) {
-+					path[0] = 0;
-+				}
-+				(void)vnode_put(vp);
-+			} else {
-+				path[0] = 0;
++			int got = vnode_getwithref(vp);
++
++			(void)fp_drop(p, fd, fp, 0);            /* its close() need not wait for us */
++			if (got != 0) {
++				continue;
 +			}
-+			(void)fp_drop(p, fd, fp, 0);
-+			tail = strnstr(path, "/streams/", sizeof(path));
-+			if (path[0] == 0 || tail == NULL) {
++			tail = vnode_isreg(vp) && vn_getpath(vp, path, &len) == 0 ? strnstr(path, "/streams/", sizeof(path)) : NULL;
++			if (tail != NULL && vnode_size(vp, &size, vfs_context_kernel()) != 0) {
++				tail = NULL;
++			}
++			(void)vnode_put(vp);
++			if (tail == NULL) {
 +				continue;
 +			}
 +			for (const char *s = tail; *s; s++) {
@@ -1122,7 +1123,7 @@ index 0000000..4b4a417
 +}
 +#endif /* ARM64_BOARD_CONFIG_SWEET */
 diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
-index 4b1cf8f..b8c120f 100644
+index 4b1cf8f..a1e476d 100644
 --- a/bsd/dev/sweet_mali.c
 +++ b/bsd/dev/sweet_mali.c
 @@ -1074,6 +1074,29 @@ sweet_hard_reset_at(uint32_t secs)
@@ -1176,7 +1177,7 @@ index 4b1cf8f..b8c120f 100644
  	{ "g3d", 5, 0, 0, { 130000, 312000, 494000, 676000, 858000 }, 50, 75, 2, 1, -1, 0, 0, 0 },
  };
  #define G2_N (sizeof(g2) / sizeof(g2[0]))
-@@ -1121,6 +1144,153 @@ static uint32_t g2_ticks[8][2];
+@@ -1121,6 +1144,186 @@ static uint32_t g2_ticks[8][2];
   * reopen hitch (run212 gap samples) is SpringBoard's main thread computing ~130 ms after the finger lifts. */
  static int g2_turbo;
  static unsigned g2_cool_said;
@@ -1195,7 +1196,10 @@ index 4b1cf8f..b8c120f 100644
 +static int g2_quiet;
 +static const uint32_t g2_quiet_khz[] = { 1378000, 1456000, 1456000, 0 };
 +static volatile uint32_t g2_mif_low, g2_dsu_on;     /* what s21_cool_phase() may change */
-+static uint32_t g2_mif, g2_dsu;                     /* kHz asked last; 0 = never */
++static uint32_t g2_mif, g2_dsu;                     /* kHz asked last; 0 = never. With no answer: the lower of the two */
++static uint32_t g2_mif_boot;                        /* what the memory stands at when s21mif leaves it alone */
++static uint32_t g2_unsure;                          /* bit per domain: no answer came, ask again */
++static uint32_t g2_silent;                          /* times in a row; after 50 it is taken as done, as it was before */
 +static uint64_t g2_dsu_ok, g2_mif_ok;               /* not down before this: 500 ms after the last need */
 +static volatile int g2_say;                         /* read the real clocks back once */
 +#define G2_DSU_TOP 1586000
@@ -1280,15 +1284,44 @@ index 4b1cf8f..b8c120f 100644
 +
 +/*
 + * The clocks that follow. up: before the clusters move, with khz[] as they are about to be; else after they moved. What is
-+ * asked is the greatest need of all; it goes up at once and down after 500 ms. Says if a way down still waits.
++ * asked is the greatest need of all; it goes up at once (the memory first) and down after 500 ms (the memory last). Says if a
++ * way down still waits; -1: a way up got no answer, so no cluster may go up now.
 + */
++static int
++g2_heard(int64_t r, const char *what, uint32_t khz)
++{
++	static uint32_t said;
++
++	if (r >= 0) {
++		g2_silent = 0;
++		return 1;
++	}
++	if (said++ < 8) {
++		mali_log("crash:cool no answer: %s %u MHz", what, khz / 1000);
++	}
++	return ++g2_silent > 50;
++}
++
++static int
++g2_ask(unsigned di, uint32_t khz, uint32_t *is)
++{
++	int64_t r = acd_xfer(D[di].id, khz, 0, 20);
++
++	if (g2_heard(r, di ? "cache" : "memory", khz)) {
++		*is = khz;
++		return 0;
++	}
++	*is = khz < *is ? khz : *is;
++	return -1;
++}
++
 +static int
 +g2_follow(int up, const uint32_t khz[4], int touch, int busy, uint64_t now)
 +{
 +	uint32_t big = khz[1] > khz[2] ? khz[1] : khz[2], dsu = g2_need(g2_dsu_a55, khz[0]), mif = g2_need(g2_mif_big, big);
 +	uint32_t v = g2_need(g2_dsu_big, big);
 +	uint64_t ms500 = 0;
-+	int waits = 0;
++	int waits = 0, bad = 0;
 +
 +	nanoseconds_to_absolutetime(500ULL * NSEC_PER_MSEC, &ms500);
 +	dsu = !g2_dsu_on ? G2_DSU_TOP : v > dsu ? v : dsu;
@@ -1296,23 +1329,24 @@ index 4b1cf8f..b8c120f 100644
 +	mif = v > mif ? v : mif;
 +	v = touch ? 2028000 : busy ? 1352000 : 0;
 +	mif = v > mif ? v : mif;
-+	mif = mif > g2_mif_low ? mif : g2_mif_low;
++	mif = !g2_mif_low ? g2_mif_boot : mif > g2_mif_low ? mif : g2_mif_low;
 +	if (dsu >= g2_dsu) {
 +		g2_dsu_ok = now + ms500;
 +	}
 +	if (mif >= g2_mif) {
 +		g2_mif_ok = now + ms500;
 +	}
++	if (mif > g2_mif) {
++		bad |= g2_ask(0, mif, &g2_mif);
++	}
 +	if (dsu > g2_dsu || (!up && dsu < g2_dsu && now >= g2_dsu_ok)) {
-+		(void)acd_xfer(D[1].id, dsu, 0, 20);
-+		g2_dsu = dsu;
++		bad |= g2_ask(1, dsu, &g2_dsu);
 +	}
-+	if (g2_mif_low && (mif > g2_mif || (!up && mif < g2_mif && now >= g2_mif_ok))) {
-+		(void)acd_xfer(D[0].id, mif, 0, 20);
-+		g2_mif = mif;
++	if (!up && mif < g2_mif && now >= g2_mif_ok) {
++		bad |= g2_ask(0, mif, &g2_mif);
 +	}
-+	waits = dsu < g2_dsu || (g2_mif_low && mif < g2_mif);
-+	return waits;
++	waits = dsu < g2_dsu || mif < g2_mif;
++	return up && bad ? -1 : waits || bad;
 +}
 +
 +/* what the power controller says the clocks are, not what was asked */
@@ -1330,7 +1364,7 @@ index 4b1cf8f..b8c120f 100644
  static uint64_t g2_busy_last, g2_tick_last, g2_touch_abs, g2_changes;
  
  void sweet_gov_touch(void);
-@@ -1190,6 +1360,11 @@ gov2_run(void)
+@@ -1190,6 +1393,11 @@ gov2_run(void)
  	int touching_head = g2_touch_abs && now - g2_touch_abs < head;
  	int touching_tail = g2_touch_abs && now - g2_touch_abs < tail;
  	int maxbusy = 0, busy[G2_N], changed = 0;
@@ -1338,11 +1372,11 @@ index 4b1cf8f..b8c120f 100644
 +	nanoseconds_to_absolutetime(3ULL * NSEC_PER_SEC, &s3);
 +	int quiet = g2_quiet && !(g2_touch_abs && now - g2_touch_abs < s3);     /* 0280 */
 +	uint32_t to[G2_N], after[G2_N];
-+	int rungs[G2_N], follow, waits = 0;
++	int rungs[G2_N], follow, waits = 0, hold = 0;
  	for (unsigned i = 0; i < G2_N; i++) {
  		busy[i] = g2_busy(&g2[i], tick);
  		if (busy[i] > maxbusy && g2[i].ncpu) {
-@@ -1204,7 +1379,8 @@ gov2_run(void)
+@@ -1204,7 +1412,8 @@ gov2_run(void)
  		int nload = turbo_rung >= 0 ? n - 1 : n;   /* rungs the load path may use */
  		int cur = d->cur < 0 ? nload - 1 : d->cur;
  		if (sweet_thermal_cap || idle) {
@@ -1352,7 +1386,7 @@ index 4b1cf8f..b8c120f 100644
  		} else if (busy[i] >= (int)d->jump) {
  			want = touching_head && turbo_rung >= 0 ? turbo_rung : nload - 1;
  		} else {
-@@ -1235,8 +1411,30 @@ gov2_run(void)
+@@ -1235,15 +1444,48 @@ gov2_run(void)
  			if (want > top) {
  				want = top;
  			}
@@ -1361,6 +1395,7 @@ index 4b1cf8f..b8c120f 100644
 +			}
  		}
 -		uint32_t khz = sweet_tstep_cpu >= 5 && d->cool ? d->cool : d->rung[want];
+-		if (want != d->cur || khz != d->khz) {
 +		to[i] = sweet_tstep_cpu >= 5 && d->cool ? d->cool : d->rung[want];
 +		rungs[i] = want;
 +		after[i] = to[i] > d->khz ? to[i] : d->khz;
@@ -1373,23 +1408,42 @@ index 4b1cf8f..b8c120f 100644
 +	if (follow) {
 +		if (g2_dsu == 0) {
 +			g2_dsu = dvfs_hi[1] ? dvfs_hi[1] : G2_DSU_TOP;
-+			g2_mif = G2_MIF_TOP;
++			g2_mif = g2_mif_boot = dvfs_hi[0] ? dvfs_hi[0] : G2_MIF_TOP;
 +		}
-+		(void)g2_follow(1, after, finger, bigbusy >= 85, now);
++		hold = g2_follow(1, after, finger, bigbusy >= 85, now) < 0;
 +	}
 +	for (unsigned i = 0; i < G2_N; i++) {
 +		struct g2dom *d = &g2[i];
 +		int want = rungs[i], cur = d->cur < 0 ? 0 : d->cur;
 +		uint32_t khz = to[i];
- 		if (want != d->cur || khz != d->khz) {
++		if (hold && khz > d->khz) {
++			waits = 1;
++			continue;               /* the cache or the memory did not answer: up at the next tick */
++		}
++		if (want != d->cur || khz != d->khz || (g2_unsure & (1U << i)) != 0) {
  			if (want > cur || d->cur < 0) {
  				d->down_ok = now + ms300;
-@@ -1253,6 +1451,13 @@ gov2_run(void)
+ 			} else {
+ 				d->down_ok = now + ms300;
+ 			}
+-			(void)acd_xfer(D[d->di].id, khz, 0, 20);
++			if (g2_heard(acd_xfer(D[d->di].id, khz, 0, 20), d->name, khz)) {
++				g2_unsure &= ~(1U << i);
++			} else {                /* it may stand at either: count with the higher, ask again */
++				g2_unsure |= 1U << i;
++				khz = khz > d->khz ? khz : d->khz;
++				to[i] = khz;
++				waits = 1;
++			}
+ 			if (d->cool && khz == d->cool && g2_cool_said++ < 6) {
+ 				mali_log("dvfs: S21HOT126 %s asked %u MHz, now %lld MHz", d->name, khz / 1000,
+ 				    (long long)acd_xfer(D[d->di].id, 0, 1, 20) / 1000);
+@@ -1253,6 +1495,13 @@ gov2_run(void)
  			changed = 1;
  		}
  	}
 +	if (follow) {
-+		waits = g2_follow(0, to, finger, bigbusy >= 85, now);
++		waits |= g2_follow(0, to, finger, bigbusy >= 85, now);
 +	}
 +	if (g2_say) {
 +		g2_say = 0;
@@ -1398,7 +1452,7 @@ index 4b1cf8f..b8c120f 100644
  	if (changed && (++g2_changes <= 40 || (g2_changes % 500) == 0)) {
  		char steps[24] = "";
  		if (sweet_tstep_cpu || sweet_tstep_gpu) {
-@@ -1262,13 +1467,41 @@ gov2_run(void)
+@@ -1262,13 +1511,41 @@ gov2_run(void)
  		    g2[1].khz / 1000, g2[2].khz / 1000, g2[3].khz / 1000, busy[0], busy[1], busy[2], busy[3],
  		    touching_head ? " touch" : "", idle ? " idle" : "", sweet_thermal_cap ? " CAP" : "", steps, g2_changes);
  	}
@@ -1441,7 +1495,7 @@ index 4b1cf8f..b8c120f 100644
  static void
  gov_run(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
  {
-@@ -1364,6 +1597,9 @@ gov_start(void)
+@@ -1364,6 +1641,9 @@ gov_start(void)
  			g2[1].rung[4] = 2808000;
  			g2[2].rung[4] = 2912000;
  		}
@@ -1451,7 +1505,7 @@ index 4b1cf8f..b8c120f 100644
  	}
  	PE_parse_boot_argn("sweetgov_gpu_ms", &gov_gpu_ms, sizeof(gov_gpu_ms));
  	PE_parse_boot_argn("sweetgov_cpu_ms", &gov_cpu_ms, sizeof(gov_cpu_ms));
-@@ -1471,9 +1707,11 @@ sweet_mali_boot(void)
+@@ -1471,9 +1751,11 @@ sweet_mali_boot(void)
  	{
  		extern int sweet_tmu_start(void);   /* 0140 */
  		extern int sweet_cputop_start(void);   /* 0141 */
@@ -1632,10 +1686,10 @@ index b082a10..2917d47 100644
  		platform_cache_idle_enter();
 diff --git a/osfmk/arm64/s21_c2.c b/osfmk/arm64/s21_c2.c
 new file mode 100644
-index 0000000..6418075
+index 0000000..770e6ae
 --- /dev/null
 +++ b/osfmk/arm64/s21_c2.c
-@@ -0,0 +1,357 @@
+@@ -0,0 +1,374 @@
 +/*
 + * 0280 (S21C2): deep rest for a core with nothing to do (S21 Ultra). XNU here only knew WFI, which stops a core's clock and
 + * leaves its power on; Samsung's kernel turns the core off instead ("c2", PSCI CPU_SUSPEND 0x10000 in the device tree).
@@ -1657,6 +1711,7 @@ index 0000000..6418075
 +#include <kern/cpu_number.h>
 +#include <arm/cpu_data.h>
 +#include <arm/cpu_data_internal.h>
++#include <arm/cpu_internal.h>
 +#include <arm/machine_routines.h>
 +#include <arm/rtclock.h>
 +#include <arm64/proc_reg.h>
@@ -1685,7 +1740,7 @@ index 0000000..6418075
 +static struct c2_cpu {
 +	volatile uint64_t until;                /* mach time by which it should be back; 0: it is awake */
 +	uint64_t cntkctl, since, rested;
-+	volatile uint32_t goes, back, cancelled;
++	volatile uint32_t goes, back, cancelled, called;
 +	int32_t rc, refused;
 +} __attribute__((aligned(128))) c2[C2_CPUS];
 +static volatile uint32_t c2_mask;
@@ -1793,6 +1848,14 @@ index 0000000..6418075
 +	return (int32_t)x0;
 +}
 +
++/* an interrupt or a signal is already there: no use in going, and what the controller had latched of it was just cleared */
++static bool
++c2_called(cpu_data_t *cdp)
++{
++	return (os_atomic_load(&cdp->cpu_signal, acquire) & ~SIGPdisabled) != 0 || (__builtin_arm_rsr64("ISR_EL1") & 0xc0) != 0 ||
++	       (__builtin_arm_rsr64("ICC_HPPIR1_EL1") & 0xffffff) < 1020;
++}
++
 +/*
 + * From cpu_idle(), interrupts masked. A core that loses its power does not return here. False: it did not try. True: it did,
 + * and is back at once. The caller goes on to WFI either way: that ends at once if an interrupt waits, and cannot spin.
@@ -1823,6 +1886,13 @@ index 0000000..6418075
 +	nanoseconds_to_absolutetime(left, &until);
 +	mct_start(cpu, left - 200000);          /* it takes about 0.2 ms to come back */
 +	c2_power(cpu, true);
++	__builtin_arm_isb(ISB_SY);
++	if (c2_called(cdp)) {
++		c2_power(cpu, false);
++		mct_stop(cpu);
++		c->called++;
++		return true;
++	}
 +	c->goes++;
 +	os_atomic_store(&c->until, now + until, release);
 +	__builtin_arm_dsb(DSB_SY);
@@ -1833,6 +1903,7 @@ index 0000000..6418075
 +	os_atomic_store(&c->until, 0, release);
 +	c2_power(cpu, false);
 +	mct_stop(cpu);
++	pe_init_fiq();                          /* the firmware may have shut the GIC's CPU interface on its way */
 +	c->cancelled++;
 +	c->rc = rc;
 +	c->refused = rc < 0 ? c->refused + 1 : 0;
@@ -1962,15 +2033,15 @@ index 0000000..6418075
 +s21_c2_say(void)
 +{
 +	char ln[190];
-+	int m = snprintf(ln, sizeof(ln), "crash:cool c2 %x (back/went at-once rc ms):", c2_mask);
++	int m = snprintf(ln, sizeof(ln), "crash:cool c2 %x (back/went at-once called rc ms):", c2_mask);
 +
 +	for (unsigned i = 1; i < C2_CPUS && m < (int)sizeof(ln) - 40; i++) {
 +		uint64_t ns = 0;
 +
 +		absolutetime_to_nanoseconds(c2[i].rested, &ns);
-+		if (c2[i].goes != 0) {
-+			m += snprintf(ln + m, sizeof(ln) - (size_t)m, " %u:%u/%u %u %d %llu", i, c2[i].back, c2[i].goes, c2[i].cancelled,
-+			    c2[i].rc, ns / 1000000);
++		if (c2[i].goes + c2[i].called != 0) {
++			m += snprintf(ln + m, sizeof(ln) - (size_t)m, " %u:%u/%u %u %u %d %llu", i, c2[i].back, c2[i].goes, c2[i].cancelled,
++			    c2[i].called, c2[i].rc, ns / 1000000);
 +		}
 +	}
 +	sweet_mali_log_str(ln);
@@ -2058,7 +2129,7 @@ index fc77b97..2887dab 100644
  		check_reason |= AST_URGENT;
 diff --git a/osfmk/kern/s21_cool.c b/osfmk/kern/s21_cool.c
 new file mode 100644
-index 0000000..ba1fe51
+index 0000000..d8a0419
 --- /dev/null
 +++ b/osfmk/kern/s21_cool.c
 @@ -0,0 +1,363 @@
@@ -2131,7 +2202,7 @@ index 0000000..ba1fe51
 +s21_cool_cap(task_t task, unsigned pct)
 +{
 +	return proc_set_task_ruse_cpu(task, TASK_POLICY_RESOURCE_ATTRIBUTE_THROTTLE, (uint8_t)(pct > 100 ? 100 : pct),
-+	           200 * NSEC_PER_MSEC, 0, 0);
++	           50 * NSEC_PER_MSEC, 0, 0);
 +}
 +
 +/* the calling kernel thread goes to this core and stays; a number past the last core lets it go */
