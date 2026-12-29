@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="pt-BR">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; base-uri 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline' https://itunes.apple.com; frame-src 'self' about:; form-action 'none'">
+<title>Catálogo público · S21 Ultra</title>
+<style>
+* {box-sizing:border-box}
+:root {font:16px/1.45 -apple-system, BlinkMacSystemFont, system-ui, sans-serif;
+  background:#f3f6fa;color:#172843;--blue:#1048b2;--muted:#445a71;--border:#d7e0ea}
+body {max-width:660px;margin:auto;padding:28px 18px 48px}
+header,.row,form,.links {display:flex;align-items:center;gap:10px}
+header,.row {justify-content:space-between}
+header {color:var(--muted);font-size:13px;font-weight:600}
+header b {font:700 12px ui-monospace,monospace;letter-spacing:.06em;color:#125553}
+h1 {font-size:32px;letter-spacing:-.9px;line-height:1.1;margin:26px 0 9px}
+p {margin:0;color:var(--muted)}
+h2,label {font-weight:680;font-size:17px;display:block;margin:0 0 12px}
+section {background:#fff;border:1px solid var(--border);border-radius:18px;padding:18px;margin-top:18px}
+a {color:var(--blue);font-weight:650;text-decoration:none}
+button,input {border-radius:11px;font:inherit;min-height:48px;padding:10px 13px}
+button {background:var(--blue);color:white;border:none;font-weight:650;cursor:pointer}
+button:disabled {opacity:.7}
+input {border:1px solid #9badbf;min-width:0;width:100%;color:inherit;background:#fff}
+input:focus,button:focus-visible,a:focus-visible {outline:3px solid #729ee7;outline-offset:2px}
+.links {flex-wrap:wrap;margin:14px 0 0;gap:8px}
+.links a,.open {display:inline-flex;justify-content:center;align-items:center;min-height:44px;background:#eaf1ff;border-radius:10px;padding:8px 12px;font-size:15px}
+.links a {flex:1 0 auto}
+small,.note,#state {display:block;font-size:14px;color:var(--muted);line-height:1.45}
+#state {margin-top:12px}
+#state[data-state=ok] {color:#066755}
+#state[data-state=error] {color:#963f1a}
+#rows:empty {display:none}
+.row {padding-top:13px;margin-top:13px;border-top:1px solid var(--border);overflow-wrap:anywhere}
+.row b {display:block;line-height:1.28;margin-bottom:4px}
+.open {flex-shrink:0}
+.requires {display:block;color:#943811;font-size:13px;font-weight:600}
+aside {margin:22px 4px}
+time {display:block;font-variant-numeric:tabular-nums;font-weight:640;margin-bottom:4px}
+</style>
+<header><b>S21 ULTRA / XNU</b><span>iOS 16.7.16 · Brasil</span></header>
+<main>
+<h1>Catálogo público</h1>
+<p>Compare a busca no Safari com a tela da App Store. O teste funciona sem iniciar sessão.</p>
+<section>
+<label for="term">Buscar um app no Brasil</label>
+<form id="form">
+  <input id="term" type="search" required maxlength="70" value="VLC" autocomplete="off" autocapitalize="none" spellcheck="false" aria-label="Nome do app">
+  <button id="go" type="submit">Buscar</button>
+</form>
+<p id="state" role="status">Ao tocar em Buscar, o navegador envia o termo à API pública da Apple.</p>
+<div id="rows"></div>
+</section>
+<section>
+<h2>Abrir direto na Apple</h2>
+<p class="note">Teste a capa e depois a ficha do VLC. Confira se cada uma abriu no Safari ou na loja e se apareceu conteúdo.</p>
+<div class="links">
+<a href="https://apps.apple.com/br/iphone">Capa da loja ↗︎</a>
+<a href="https://apps.apple.com/br/app/id650377962">Ficha do VLC ↗︎</a>
+</div>
+</section>
+<aside>
+<time id="clock"></time>
+<p class="note">Confira a hora nos Ajustes. Os resultados da busca mostram o requisito de iOS publicado pela Apple. A compra e a instalação continuam a cargo da App Store.</p>
+</aside>
+<noscript>Ative JavaScript para a busca. Os dois links diretos continuam disponíveis.</noscript>
+</main>
+<script>
+'use strict';
+const el = id => document.getElementById(id);
+function clock() {
+  el('clock').textContent = 'Relógio do aparelho · ' + new Date().toLocaleString('pt-BR', {
+    day:'2-digit', month:'2-digit', year:'numeric', hour:'2-digit', minute:'2-digit'
+  });
+}
+clock();
+window.addEventListener('pageshow', clock);
+document.addEventListener('visibilitychange', clock);
+
+function statusText(kind, message) {
+  el('state').dataset.state = kind;
+  el('state').textContent = message;
+}
+function newerThanPort(minimum) {
+  const target = [16, 7, 16];
+  const parts = minimum.split('.').map(Number);
+  for (let i = 0; i < target.length; i++) {
+    const part = parts[i] || 0;
+    if (part !== target[i]) return part > target[i];
+  }
+  return false;
+}
+function render(data) {
+  if (!data || !Array.isArray(data.results) || data.resultCount !== data.results.length) {
+    statusText('error','A resposta não contém uma lista válida. Teste os links diretos.');
+    return;
+  }
+  if (data.resultCount === 0) {
+    statusText('empty','A Apple respondeu sem resultados. Tente outro nome.');
+    return;
+  }
+  const ids = new Set();
+  for (const item of data.results.slice(0,10)) {
+    if (!item || !Number.isSafeInteger(item.trackId) || item.trackId <= 0 || ids.has(item.trackId) ||
+        typeof item.trackName !== 'string' || !item.trackName.trim()) continue;
+    ids.add(item.trackId);
+    const row = document.createElement('div');
+    row.className = 'row';
+    const body = document.createElement('div');
+    const title = document.createElement('b');
+    title.textContent = item.trackName.slice(0,150);
+    const meta = document.createElement('small');
+    const hasVersion = typeof item.minimumOsVersion === 'string' && /^\d{1,3}(\.\d{1,3}){0,2}$/.test(item.minimumOsVersion);
+    const version = hasVersion ? 'iOS ' + item.minimumOsVersion + '+' : 'Versão mínima desconhecida';
+    const artist = typeof item.artistName === 'string' ? item.artistName.slice(0,90) : '';
+    meta.textContent = [artist,version].filter(Boolean).join(' · ');
+    const link = document.createElement('a');
+    link.className = 'open';
+    link.href = 'https://apps.apple.com/br/app/id' + item.trackId;
+    link.textContent = 'Ver ficha ↗︎';
+    body.append(title,meta);
+    if (hasVersion && newerThanPort(item.minimumOsVersion)) {
+      const warning = document.createElement('span');
+      warning.className = 'requires';
+      warning.textContent = 'Exige iOS acima de 16.7.16';
+      body.append(warning);
+    }
+    row.append(body,link);
+    el('rows').append(row);
+  }
+  statusText(ids.size ? 'ok' : 'error', ids.size ?
+    'A busca pública respondeu. Confira a ficha na loja.' :
+    'A resposta veio sem fichas reconhecíveis. Use os links diretos.');
+}
+
+// Apple's cross-site callback runs in a separate opaque origin. It cannot
+// read this page. Only accept a reply from the current, short-lived frame.
+el('form').addEventListener('submit', event => {
+  event.preventDefault();
+  if (el('go').disabled) return;
+  const term = el('term').value.trim();
+  el('rows').replaceChildren();
+  if (!term) return statusText('error','Digite o nome do app.');
+  const url = new URL('https://itunes.apple.com/search');
+  url.search = new URLSearchParams({term,country:'br',media:'software',entity:'software',limit:'10',callback:'catalog'});
+  el('go').disabled = el('term').disabled = true;
+  statusText('pending','Consultando o catálogo da Apple…');
+  const frame = document.createElement('iframe');
+  frame.hidden = true;
+  frame.sandbox = 'allow-scripts';
+  function finish() {
+    window.removeEventListener('message', receive);
+    clearTimeout(timer);
+    frame.remove();
+    el('go').disabled = el('term').disabled = false;
+  }
+  function receive(event) {
+    if (event.source !== frame.contentWindow || event.origin !== 'null') return;
+    finish();
+    if (!event.data) return statusText('error','O navegador não conseguiu carregar a busca. Compare com os links diretos.');
+    render(event.data);
+  }
+  const timer = setTimeout(() => {
+    finish();
+    statusText('error','Sem resposta em 12 segundos. Confira a hora e teste os links diretos.');
+  },12000);
+  window.addEventListener('message',receive);
+  // URLSearchParams encodes the term. Never insert raw query text into HTML.
+  frame.srcdoc = '<meta name="referrer" content="no-referrer"><script>' +
+    'function catalog(data){parent.postMessage(data,"*")}<\/script>' +
+    '<script src="' + url.href.replace(/&/g,'&amp;') + '" onerror="catalog(null)"><\/script>';
+  document.body.append(frame);
+});
+</script>
+</html>
