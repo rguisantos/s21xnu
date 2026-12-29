@@ -40,6 +40,18 @@ class StoreReport(unittest.TestCase):
         self.assertIn('Erro TCP', text)
         self.assertIn('Houve tentativa', report(frame(ui='3 0 0 0 0')))
 
+    def test_legacy_replay_and_other_apps(self):
+        rows = ['dvfs cputop: 20s total 100% | PRIVATE 71 AppStore 17',
+                'fb scaler xfer 3 AppStore: 1 -> 2 done (PRIVATE)',
+                'fb scaler xfer 4 AppStore: 4 -> 2 FAILED (PRIVATE)',
+                'fb scaler xfer 5 SpringBoard: 5 -> 6 done (PRIVATE)']
+        text = report(rows + rows)
+        self.assertIn('monitor de CPU', text)
+        self.assertIn('concluídas 1 · falhas 1', text)
+        self.assertIn('Sem amostra', text)
+        self.assertNotIn('PRIVATE', text)
+        self.assertNotIn('concluídas', report(rows + ['S21STORE1 enabled interval=5']))
+
     def test_new_boot(self):
         rows = list(frame(9,ui='5 3 1 0 51')) + ['S21STORE1 enabled interval=5'] + list(frame(1,visible=0))
         self.assertIn('não apareceu', report(rows))

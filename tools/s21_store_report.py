@@ -22,12 +22,27 @@ ERRORS = {13: 'acesso negado', 50: 'rede indisponível', 51: 'rede inacessível'
           65: 'destino inacessível'}
 
 
+# A previous kernel can identify compositor work, but cannot tell us which
+# request it came from. The log replays lines on the way to recovery.
+XFER = re.compile(r'\bfb scaler xfer ([0-9]{1,10}) AppStore: [0-9]+ -> [0-9]+ (done|FAILED) \(')
+CPU = re.compile(r'\bdvfs cputop: [0-9]+s total [0-9]+% \| .*?\bAppStore [0-9]+\b')
+
+
 def report(lines):
     """Read a single boot. Never add samples or fill a partial frame from another tick."""
     frames = {}
+    graphics = set()
+    observed_cpu = False
     for line in lines:
         if 'S21STORE1 enabled interval=' in line:
             frames.clear()
+            graphics.clear()
+            observed_cpu = False
+        transfer = XFER.search(line)
+        if transfer:
+            graphics.add(transfer.groups())
+        if CPU.search(line):
+            observed_cpu = True
         m = LINE.search(line)
         if not m:
             continue
@@ -36,12 +51,20 @@ def report(lines):
         if max(int(tick), *values) > 0xffffffff:
             continue
         frames.setdefault((int(tick), phase == 'final'), {})[role] = values
+    out = []
+    if observed_cpu:
+        out.append('O monitor de CPU registrou o processo AppStore.')
+    if graphics:
+        done = sum(result == 'done' for _, result in graphics)
+        out.append(f'AppStore · conversões gráficas distintas concluídas {done} · falhas {len(graphics) - done}. '
+                   'Esses dados não identificam a imagem nem comprovam que o catálogo carregou.')
     if not frames:
-        return 'Sem amostra S21STORE1 válida. Confira o kernel, s21store=1 e sweetcputop diferente de zero.'
+        out.append('Sem amostra S21STORE1 válida. Confira o kernel, s21store=1 e sweetcputop diferente de zero.')
+        return '\n'.join(out)
     complete = [k for k, v in frames.items() if len(v) == len(ROLES)]
     tick, final = key = max(complete or frames)
     frame = frames[key]
-    out = ['S21STORE1 · leitura %d · %s' % (tick, 'recuperação' if final else 'amostra periódica')]
+    out.append('S21STORE1 · leitura %d · %s' % (tick, 'recuperação' if final else 'amostra periódica'))
     if not complete or key < max(frames):
         out.append('Registro incompleto. Cada linha abaixo pertence à mesma leitura.')
     for role, label in ROLES.items():

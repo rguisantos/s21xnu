@@ -1,0 +1,41 @@
+name: S21 Store checks
+on:
+  pull_request:
+    paths:
+      - 'tools/*store*.py'
+      - 'tools/store-catalog/**'
+      - 'xnu/patches/0145-s21-store-catalog.patch'
+      - '.github/workflows/store-catalog.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  host:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Exercise the actual patched sampler
+        run: |
+          CC=clang python3 tools/test_store_catalog.py
+          python3 tools/test_store_report.py
+      - name: Check the TCP changes against Apple's matching XNU revision
+        run: |
+          git init -q "$RUNNER_TEMP/xnu"
+          cd "$RUNNER_TEMP/xnu"
+          git fetch -q --depth=1 https://github.com/apple-oss-distributions/xnu.git 1b191cb58250d0705d8a51287127505aa4bc0789
+          git checkout -q FETCH_HEAD
+          patches="$GITHUB_WORKSPACE/xnu/patches"
+          MACHINE_CONFIG=SWEET bash "$patches/0111-s21-mali-core.sh"
+          MACHINE_CONFIG=SWEET bash "$patches/0141-s21-cputop.sh"
+          git apply --check "$patches/0145-s21-store-catalog.patch"
+      - name: Exercise local catalog controls in WebKit with simulated responses
+        run: |
+          python3 -m venv "$RUNNER_TEMP/store-test"
+          source "$RUNNER_TEMP/store-test/bin/activate"
+          python -m pip install playwright==1.62.0
+          python -m playwright install --with-deps webkit
+          python tools/test_store_web.py
