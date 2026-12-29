@@ -239,7 +239,7 @@ jobs:
           grep -q 's21_cool_step(cs);' dxb/xnu/bsd/dev/sweet_tmu.c
           grep -q 'sweet_bl_lab ? 1 : dbv;' dxb/xnu/iokit/Kernel/arm/SweetFramebuffer.cpp
           grep -q 's21_cool_gauge(int' dxb/xnu/bsd/dev/sweet_max77705.c
-          for s in 'S21COOL1 clocks' 'dvfs cool: %us %d mW' 'dvfs cool: phase %s' 'dvfs cool: blocks %s'; do LC_ALL=C grep -aqF "$s" $K; done
+          for s in 'S21COOL1 clocks' 'crash:cool %us %d mW' 'crash:cool phase %s' 'crash:cool blocks %s'; do LC_ALL=C grep -aqF "$s" $K; done
           xcrun nm $K | grep '_s21_cool_setrun' > /dev/null
 
       - name: Verify Kit 77 extended GPU pool

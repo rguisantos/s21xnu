@@ -8,7 +8,7 @@ S21 Ultra (p3s): heat (S21COOL1). What logs 133-152 showed, and what this does a
    now their idle clock. With no touch for 3 s, load alone takes them no further than 1456 MHz.
 3) The memory stays at 3172 MHz from the bootloader on, where Samsung goes down to 421. s21mif=1352000 asks for a lower
    clock once, 45 s after the start. Off by default: never tried on this phone.
-4) "dvfs cool:" lines every 10 s (power, load of each core, clocks, temperatures), where a busy process is, and which
+4) "crash:cool" lines (that log room is the one still free late in a run) every 10 s (power, load of each core, clocks, temperatures), where a busy process is, and which
    blocks of the chip have power (read only).
 5) s21coolab=1: from 150 s on, unplugged and untouched, phases of 30 s with the mean battery power of each: before,
    fixed, the panel at its least level, fixed again, and with s21mif the memory at its lower clock. Off by default.
@@ -32,10 +32,10 @@ index 9628704..e011234 100644
  bsd/dev/redwood_sta.c		standard
 diff --git a/bsd/dev/s21_cool_mon.c b/bsd/dev/s21_cool_mon.c
 new file mode 100644
-index 0000000..6162796
+index 0000000..89475c0
 --- /dev/null
 +++ b/bsd/dev/s21_cool_mon.c
-@@ -0,0 +1,406 @@
+@@ -0,0 +1,408 @@
 +/*
 + * 0280 (S21COOL1), the measuring half: a kernel thread that says every 10 s where the heat comes from, and that tells
 + * osfmk/kern/s21_cool.c which processes are background daemons. Boot-args:
@@ -43,6 +43,8 @@ index 0000000..6162796
 + *   s21cool=N      bit 0 background threads on the A55s, bit 1 the X1 rests from thermal step 2 on; 1 (default) = both
 + *   s21coolmon=0   no lines, no samples
 + *   s21coolab=1    from 150 s on, unplugged and untouched, phases of 30 s that size each part (cl_thread below)
++ * The lines begin with "crash:cool" and "fb   cool:" on purpose: sweet_mali.c keeps lines for the end of the run by their
++ * first word, the room of "dvfs" is full of Wi-Fi lines 20 s after the start (logs 143, 147), and the other two have some.
 + * One line: battery power (negative current = out of it), the busy share of each core, the clocks, the four SoC zones
 + * and the hops to and from the A55s. A process over 30 % of a core is sampled (image+offset), at most 4 times each.
 + */
@@ -260,7 +262,7 @@ index 0000000..6162796
 +	}
 +	uint32_t m = 0, k = 0;
 +	s21_cool_counts(&m, &k);
-+	snprintf(ln, sizeof(ln), "dvfs cool: %us %d mW %d mA%s | A55 %d %d %d %d A78 %d %d %d X1 %d | %u %u %u %u mif %u | %d %d %d %d C | "
++	snprintf(ln, sizeof(ln), "crash:cool %us %d mW %d mA%s | A55 %d %d %d %d A78 %d %d %d X1 %d | %u %u %u %u mif %u | %d %d %d %d C | "
 +	    "on %x to %u back %u", secs, (int)((int64_t)b.mv * b.ma / 1000), b.ma, b.valid ? "" : "?", busy[0], busy[1], busy[2], busy[3],
 +	    busy[4], busy[5], busy[6], busy[7], mhz[0], mhz[1], mhz[2], mhz[3], mhz[4], c[0], c[1], c[2], c[3], bits, m - moved, k - back);
 +	moved = m;
@@ -291,7 +293,7 @@ index 0000000..6162796
 +		return;
 +	}
 +	for (int want = 1; want >= 0; want--) {
-+		int m = snprintf(ln, sizeof(ln), "dvfs cool: blocks %s:", want ? "on" : "off");
++		int m = snprintf(ln, sizeof(ln), "crash:cool blocks %s:", want ? "on" : "off");
 +
 +		for (unsigned i = 0; i < sizeof(cl_pd) / sizeof(cl_pd[0]) && m < (int)sizeof(ln) - 8; i++) {
 +			if ((int)(*(volatile uint32_t *)(pmu + cl_pd[i].off) & 1U) == want) {
@@ -332,7 +334,7 @@ index 0000000..6162796
 +		}
 +		cm_wait(1000);
 +	}
-+	snprintf(ln, sizeof(ln), "dvfs cool: phase %s: %lld mW (%d..%d, %d readings) big %lld C, most %d%s%s", what,
++	snprintf(ln, sizeof(ln), "crash:cool phase %s: %lld mW (%d..%d, %d readings) big %lld C, most %d%s%s", what,
 +	    n ? (long long)(mw / n) : 0LL, low, high, n, (long long)(core / 22), most, touched ? " TOUCHED" : "", plugged ? " PLUGGED" : "");
 +	sweet_mali_log_str(ln);
 +}
@@ -359,7 +361,7 @@ index 0000000..6162796
 +		}
 +		cm_wait(2000);
 +	}
-+	sweet_mali_log_str("dvfs cool: phases start, 30 s each: before, fixed, dark, fixed, memory");
++	sweet_mali_log_str("crash:cool phases start, 30 s each: before, fixed, dark, fixed, memory");
 +	s21_cool_set_bits(0);
 +	(void)s21_cool_phase(1, 0);
 +	cl_phase("before");
@@ -375,7 +377,7 @@ index 0000000..6162796
 +		cl_phase("memory");             /* and it stays there */
 +	}
 +	(void)s21_cool_phase(0, 1);
-+	sweet_mali_log_str("dvfs cool: phases over");
++	sweet_mali_log_str("crash:cool phases over");
 +}
 +
 +static void
@@ -443,7 +445,7 @@ index 0000000..6162796
 +}
 +#endif /* ARM64_BOARD_CONFIG_SWEET */
 diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
-index 4b1cf8f..a671134 100644
+index 4b1cf8f..787ce26 100644
 --- a/bsd/dev/sweet_mali.c
 +++ b/bsd/dev/sweet_mali.c
 @@ -1102,16 +1102,16 @@ gov_set(int gpu, int lo)
@@ -505,7 +507,7 @@ index 4b1cf8f..a671134 100644
 +	PE_parse_boot_argn("s21coolab", &lab, sizeof(lab));
 +	g2_lab = lab == 1 ? 2 : 0;
 +	if (g2_mif_ask && (g2_mif_ask < 1352000 || g2_mif_ask > 3172000)) {
-+		mali_log("dvfs cool: S21COOL1 s21mif=%u refused", g2_mif_ask);
++		mali_log("crash:cool S21COOL1 s21mif=%u refused", g2_mif_ask);
 +		g2_mif_ask = 0;
 +	}
 +	g2_mif_now = acd_xfer(D[0].id, 0, 1, 20);
@@ -520,7 +522,7 @@ index 4b1cf8f..a671134 100644
 +			g2[i].tail++;
 +		}
 +	}
-+	mali_log("dvfs cool: S21COOL1 clocks %s, memory %lld MHz, asked %u", on ? "on" : "off", (long long)g2_mif_now / 1000,
++	mali_log("crash:cool S21COOL1 clocks %s, memory %lld MHz, asked %u", on ? "on" : "off", (long long)g2_mif_now / 1000,
 +	    g2_mif_ask / 1000);
 +}
 +
@@ -541,11 +543,11 @@ index 4b1cf8f..a671134 100644
 +	}
 +	uint32_t khz = g2_mif_ask;
 +	g2_mif_ask = 0;
-+	mali_log("dvfs cool: S21COOL1 memory %lld -> %u MHz", (long long)g2_mif_now / 1000, khz / 1000);
++	mali_log("crash:cool S21COOL1 memory %lld -> %u MHz", (long long)g2_mif_now / 1000, khz / 1000);
 +	int64_t r = acd_xfer(D[0].id, khz, 0, 20);
 +	us(1000);
 +	g2_mif_now = acd_xfer(D[0].id, 0, 1, 20);
-+	mali_log("dvfs cool: S21COOL1 memory now %lld MHz (reply %lld)", (long long)g2_mif_now / 1000, (long long)r);
++	mali_log("crash:cool S21COOL1 memory now %lld MHz (reply %lld)", (long long)g2_mif_now / 1000, (long long)r);
 +}
  static uint64_t g2_busy_last, g2_tick_last, g2_touch_abs, g2_changes;
  
@@ -793,7 +795,7 @@ index fc77b97..2887dab 100644
  		check_reason |= AST_URGENT;
 diff --git a/osfmk/kern/s21_cool.c b/osfmk/kern/s21_cool.c
 new file mode 100644
-index 0000000..7c88287
+index 0000000..a7bb75d
 --- /dev/null
 +++ b/osfmk/kern/s21_cool.c
 @@ -0,0 +1,342 @@
@@ -1108,7 +1110,7 @@ index 0000000..7c88287
 +	task_unlock(task);
 +	for (unsigned i = 0; i < n; i++) {
 +		char ln[188];
-+		size_t m = (size_t)scnprintf(ln, sizeof(ln), "dvfs cool: busy %s %u%% t%llx pri %d/%d cpu %d:", name, pct, t[i].tid & 0xffffff,
++		size_t m = (size_t)scnprintf(ln, sizeof(ln), "fb   cool: busy %s %u%% t%llx pri %d/%d cpu %d:", name, pct, t[i].tid & 0xffffff,
 +		    t[i].pri, t[i].base, t[i].cpu);
 +		uint64_t fp = t[i].fp & 0x0000007fffffffffULL;
 +
@@ -1122,7 +1124,7 @@ index 0000000..7c88287
 +			}
 +			if (m > sizeof(ln) - 40) {
 +				sweet_mali_log_str(ln);
-+				m = (size_t)scnprintf(ln, sizeof(ln), "dvfs cool: busy+ t%llx:", t[i].tid & 0xffffff);
++				m = (size_t)scnprintf(ln, sizeof(ln), "fb   cool: busy+ t%llx:", t[i].tid & 0xffffff);
 +			}
 +			m += cool_where(map, im, cnt, fr[1], ln + m, sizeof(ln) - m);
 +			fr[0] &= 0x0000007fffffffffULL;

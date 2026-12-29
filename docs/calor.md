@@ -33,7 +33,7 @@ A temperatura da bateria nos logs é a última que o Android gravou e não muda 
    Voltam aos grandes assim que a prioridade sobe. Pela tabela da Samsung, na mesma velocidade e tensão o A55 gasta 89, o A78 513 e o X1 757.
 2. **533 MHz como piso dos núcleos grandes** (era 1040), e no máximo 1456 MHz sem toque há 3 s. Com toque, as velocidades são as de antes.
 3. **O X1 descansa** do passo 2 (82 °C) em diante.
-4. **Medição**: linhas `dvfs cool:` a cada 10 s, onde está um serviço que não para, e quais blocos do chip estão ligados (só leitura).
+4. **Medição**: linhas `crash:cool` a cada 10 s, onde está um serviço que não para, e quais blocos do chip estão ligados (só leitura).
 5. **Memória mais lenta**, só com `s21mif=1352000`.
 
 Nenhuma tensão é escrita e nenhuma velocidade sobe. Os passos de temperatura, os limites de 90 e 95 °C e o reinício em 105 °C não mudaram.
@@ -78,3 +78,9 @@ Tela a 60 Hz, repouso profundo dos núcleos, GPU desligada quando parada, blocos
 e a ordem das fases. Diz que o código faz o que está escrito aqui, não que o aparelho concorda.
 
 Kernel compilado em 29/12/2026 na run 52456454017 (e3ed11a): SHA-256 `77e3e3b81853adafe7c08ee548f3043660503f2c36e4d1972f00d6bd45faa167`.
+
+**Troca de texto no pacote.** Esse kernel começava as linhas com `dvfs cool:`. Nos logs 143 e 147, o espaço das linhas `dvfs` enche com as do Wi-Fi nos
+primeiros 20 a 30 s, e as fases só começam aos 150 s: a medição se perderia. As linhas passaram a começar com `crash:cool` (sobram uns 14 KB) e `fb   cool:`.
+O `0280` já traz isso, e o `tools/pack_calor.py` faz a mesma troca, de igual tamanho, no kernel da run 52456454017, sem mudar código.
+
+Pacote `calor-1.zip`: SHA-256 `fc271dae34e84f03aa7f2ed0be70c03cb264f649a0a82026115e0cfffbbdb7cf`, com o kernel `e4788e35b3db15c5088c7a97cccb1aa397372d05ca0940dd6d5b511a00b4c938`.

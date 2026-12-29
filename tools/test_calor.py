@@ -283,7 +283,7 @@ assert 's21_cool_step(cs);' in new_side('bsd/dev/sweet_tmu.c')
 
 # ---- 3. the phases: one thing changes at a time, and all of it is put back ----
 mon = new_side('bsd/dev/s21_cool_mon.c')
-body = mon[mon.index('sweet_mali_log_str("dvfs cool: phases start'):mon.index('dvfs cool: phases over')]
+body = mon[mon.index('sweet_mali_log_str("crash:cool phases start'):mon.index('crash:cool phases over')]
 order = ['set_bits(0)', 's21_cool_phase(1, 0)', 'cl_phase("before")', 'set_bits(bits)', 's21_cool_phase(2, 0)', 'cl_phase("fixed")', 's21_cool_dark(1)',
          'cl_phase("dark")', 's21_cool_dark(0)', 'cl_phase("fixed again")', 's21_cool_phase(2, 1)', 'cl_phase("memory")', 's21_cool_phase(0, 1)']
 at = [body.index(o) for o in order]
@@ -293,3 +293,7 @@ assert '= sweet_bl_lab ? 1 : dbv;' in new_side('iokit/Kernel/arm/SweetFramebuffe
 pd = mon[mon.index('cl_domains(void)'):mon.index('/* one phase')]
 assert pd.count('volatile') == 1 and '= *' not in pd.replace('== want', '')
 print('phases ok')
+# sweet_mali.c keeps a line by its first word; the "dvfs" room is full before the phases begin
+for f in ('bsd/dev/s21_cool_mon.c', 'osfmk/kern/s21_cool.c', 'bsd/dev/sweet_mali.c'):
+    assert '"dvfs cool' not in new_side(f), f
+print('kept lines ok')

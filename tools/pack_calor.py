@@ -21,7 +21,11 @@ import swap_kernel as sk  # noqa: E402
 from pack_audio import BACK, BOOT_SIZE, KIT128, extra  # noqa: E402
 
 DIR = 'calor-1/'
-MARKS = (b'S21COOL1 clocks', b'dvfs cool: phase %s', b'dvfs cool: blocks %s', b'S21AUD1 installed', b'S21BT128', b'S21HOT126')
+MARKS = (b'S21COOL1 clocks', b'crash:cool phase %s', b'crash:cool blocks %s', b'fb   cool: busy %s', b'S21AUD1 installed', b'S21BT128', b'S21HOT126')
+# The first build says "dvfs cool:", and the log's room for "dvfs" lines is full before the phases begin (logs 143, 147), so the test would
+# have come back without its figures. The words are changed here, same length, only text: the rest of that kernel is as CI built it.
+FIRST = '77e3e3b81853adafe7c08ee548f3043660503f2c36e4d1972f00d6bd45faa167'
+FIRST_LINES, FIRST_BUSY = 9, 2
 TESTS = (       # image, arguments, name, warning
     ('calor1-boot.img.gz', 's21cool=1 s21coolab=1', 'Calor, teste 1',
      'Mudanças para o iOS esquentar menos, com medição. Aparelho frio e sem cabo. No iOS, deixe parado 6 minutos com a tela acesa: ela '
@@ -73,7 +77,7 @@ VOLTAR
 O QUE ESTE KIT NÃO TEM
   O som no alto-falante e o vídeo decodificado pelo chip. Entram depois, se este passar.
 
-NO LOG, procure "dvfs cool:"
+NO LOG, procure "cool"
   phase before / fixed / dark / memory     potência média de cada fase
   NNNs ... mW ... A55 ... A78 ... X1       potência, uso e velocidade dos núcleos, a cada 10 s
   busy coreduetd ...                       onde está um serviço que não para
@@ -81,7 +85,18 @@ NO LOG, procure "dvfs cool:"
 
 Origem: github.com/rguisantos/s21xnu, ramo claude/calor-1. Explicação em docs/calor.md.
 Kernel SHA-256: KERNEL_HASH
+Compilado na run 52456454017 como KERNEL_BUILT;
+só o começo de 11 linhas de log foi trocado, para a medição não se perder no log.
 '''
+
+
+def words(k):
+    size, was = len(k), k
+    sk.need(k.count(b'dvfs cool: busy') == FIRST_BUSY and k.count(b'dvfs cool:') == FIRST_BUSY + FIRST_LINES, 'not the first kernel\'s lines')
+    k = k.replace(b'dvfs cool: busy', b'fb   cool: busy').replace(b'\0dvfs cool:', b'\0crash:cool')
+    sk.need(len(k) == size and b'dvfs cool:' not in k, 'a line was left')
+    sk.need(sum(a != b for a, b in zip(was, k)) <= 10 * (FIRST_BUSY + FIRST_LINES), 'more than the lines changed')
+    return k
 
 
 def pack(kit128, kernel, out, want=None):
@@ -92,6 +107,9 @@ def pack(kit128, kernel, out, want=None):
         with open(kernel, 'rb') as f:
             k = f.read()
     sk.need(want in (None, sk.sha(k)), 'the kernel is not the one that was asked for')
+    built = sk.sha(k)
+    if built == FIRST:
+        k = words(k)
     for m in MARKS:
         sk.need(m in k, 'the kernel has no "%s"' % m.decode())
     with zipfile.ZipFile(kit128) as z:
@@ -114,7 +132,7 @@ def pack(kit128, kernel, out, want=None):
             kits.append({'nome': name, 'imagem': image, 'sha256': sk.sha(new), 'aviso': warning})
     kits.append({'nome': 'Kit 128 (voltar)', 'imagem': BACK, 'sha256': KIT128, 'aviso': 'Volta à BOOT do kit 128. Nada do teste de calor fica no iOS.'})
     body['kit.json'] = (json.dumps({'kits': kits}, ensure_ascii=False, indent=1) + '\n').encode()
-    body['LEIA-ME.txt'] = README.replace('KERNEL_HASH', sk.sha(k)).encode()
+    body['LEIA-ME.txt'] = README.replace('KERNEL_HASH', sk.sha(k)).replace('KERNEL_BUILT', built).encode()
     body['SHA256SUMS'] = ''.join('%s  %s\n' % (sk.sha(b), n) for n, b in sorted(body.items())).encode()
     with zipfile.ZipFile(out, 'x', zipfile.ZIP_DEFLATED) as z:
         for n in sorted(body):
