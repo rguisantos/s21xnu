@@ -3,10 +3,9 @@ Requires the C sources staged by 0111 and 0141 before patch application.
 
 diff --git a/bsd/dev/s21_store.h b/bsd/dev/s21_store.h
 new file mode 100644
-index 0000000..b033558
 --- /dev/null
 +++ b/bsd/dev/s21_store.h
-@@ -0,0 +1,14 @@
+@@ -0,0 +1,15 @@
 +/* Passive, aggregate S21 catalog diagnostics. No network data leaves TCP. */
 +#ifndef _S21_STORE_H_
 +#define _S21_STORE_H_
@@ -19,18 +18,20 @@ index 0000000..b033558
 +
 +void s21_store_tcp(const char *owner, enum s21_store_event event, int error);
 +void s21_store_dump(void);
++void s21_store_signal(const char *sender, const char *target, int sig);
 +
 +#endif
 diff --git a/bsd/dev/sweet_cputop.c b/bsd/dev/sweet_cputop.c
 --- a/bsd/dev/sweet_cputop.c
 +++ b/bsd/dev/sweet_cputop.c
-@@ -12,11 +12,120 @@
+@@ -12,11 +12,154 @@
  #include <kern/clock.h>
  #include <kern/thread_call.h>
  #include <pexpert/pexpert.h>
 +#include <dev/s21_store.h>
 +#include <os/atomic_private.h>
 +#include <sys/errno.h>
++#include <sys/signal.h>
 
  extern kern_return_t task_info(task_t task, task_flavor_t flavor, task_info_t task_info_out, mach_msg_type_number_t *count);
  extern void sweet_mali_log_str(const char *s);
@@ -111,6 +112,32 @@ diff --git a/bsd/dev/sweet_cputop.c b/bsd/dev/sweet_cputop.c
 +	os_atomic_store(&store_counts[role].last_errno, (uint32_t)error, relaxed);
 +}
 +
++/* Directed, permission-checked kill(2) submissions to ProductPageExtension.
++ * No sender PID/name export; use a fixed set of categories. The syscall
++ * result does not identify which signal ultimately terminated the process. */
++enum store_sender { SK_RUNNINGBOARD, SK_LAUNCHD, SK_SPRINGBOARD, SK_BACKBOARD, SK_OTHER, SK_COUNT };
++static const char *const store_sender_names[SK_COUNT] = {
++	"runningboard", "launchd", "springboard", "backboard", "other"
++};
++static struct { uint32_t kill, term; } store_signal_counts[SK_COUNT];
++
++void
++s21_store_signal(const char *sender, const char *target, int sig)
++{
++	if (!os_atomic_load(&store_enabled, relaxed) ||
++	    (sig != SIGKILL && sig != SIGTERM) ||
++	    (strcmp(target, "ProductPageExtension") && strcmp(target, "ProductPageExten"))) {
++		return;
++	}
++	enum store_sender group = SK_OTHER;
++	if (!strcmp(sender, "runningboardd")) group = SK_RUNNINGBOARD;
++	else if (!strcmp(sender, "launchd")) group = SK_LAUNCHD;
++	else if (!strcmp(sender, "SpringBoard")) group = SK_SPRINGBOARD;
++	else if (!strcmp(sender, "backboardd")) group = SK_BACKBOARD;
++	if (sig == SIGKILL) os_atomic_inc(&store_signal_counts[group].kill, relaxed);
++	else os_atomic_inc(&store_signal_counts[group].term, relaxed);
++}
++
 +extern void s21_plog(const char *line);
 +
 +/* Each field is a cumulative sample, not a transaction or a URL trace. */
@@ -139,13 +166,20 @@ diff --git a/bsd/dev/sweet_cputop.c b/bsd/dev/sweet_cputop.c
 +{
 +	if (os_atomic_load(&store_enabled, relaxed)) {
 +		store_report("final");
++		char line[112];
++		for (unsigned int r = 0; r < SK_COUNT; r++) {
++			snprintf(line, sizeof(line), "S21STOREK final from=%s kill=%u term=%u",
++			    store_sender_names[r], os_atomic_load(&store_signal_counts[r].kill, relaxed),
++			    os_atomic_load(&store_signal_counts[r].term, relaxed));
++			s21_plog(line);
++		}
 +	}
 +}
 +
  #define CT_N 384
  static struct { int pid; uint64_t last, delta; uint32_t gen; char name[17]; } ct[CT_N];
  static uint32_t ct_gen, ct_lines;
-@@ -25,8 +134,14 @@ static thread_call_t ct_tc;
+@@ -25,8 +168,14 @@ static thread_call_t ct_tc;
  static uint64_t ct_t0;
 
  static int
@@ -161,7 +195,7 @@ diff --git a/bsd/dev/sweet_cputop.c b/bsd/dev/sweet_cputop.c
  	task_t t = proc_task(p);
  	int pid = proc_pid(p);
  	if (t == TASK_NULL) {
-@@ -65,7 +180,18 @@ ct_run(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
+@@ -65,7 +214,18 @@ ct_run(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
  {
  	uint64_t now = mach_absolute_time(), win_ns = 0, dl = 0;
  	ct_gen++;
@@ -181,7 +215,7 @@ diff --git a/bsd/dev/sweet_cputop.c b/bsd/dev/sweet_cputop.c
  	absolutetime_to_nanoseconds(now - ct_t0, &win_ns);
  	ct_t0 = now;
  	if (ct_gen > 1 && win_ns > 0 && ct_lines < 60) {
-@@ -121,6 +247,14 @@ sweet_cputop_start(void)
+@@ -121,6 +281,14 @@ sweet_cputop_start(void)
  	if (!ct_tc) {
  		return -1;
  	}
@@ -290,3 +324,28 @@ index 917e523..7d2b5ec 100644
  	TCP_LOG_CONNECT(tp, true, error);
  	if (error == EAFNOSUPPORT) {
  		tcp_log_address_error(error, nam, p);
+diff --git a/bsd/kern/kern_sig.c b/bsd/kern/kern_sig.c
+--- a/bsd/kern/kern_sig.c
++++ b/bsd/kern/kern_sig.c
+@@ -89,6 +89,9 @@
+ #include <sys/lock.h>
+ #include <sys/kdebug.h>
+ #include <sys/reason.h>
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++#include <dev/s21_store.h>
++#endif
+ 
+ #include <sys/mount.h>
+ #include <sys/sysproto.h>
+@@ -1394,6 +1397,11 @@
+ 			return EPERM;
+ 		}
+ 		if (uap->signum) {
++#if defined(ARM64_BOARD_CONFIG_SWEET)
++			if (uap->signum == SIGKILL || uap->signum == SIGTERM) {
++				s21_store_signal(proc_best_name(cp), proc_best_name(p), uap->signum);
++			}
++#endif
+ 			psignal(p, uap->signum);
+ 		}
+ 		proc_rele(p);

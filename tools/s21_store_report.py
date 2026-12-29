@@ -36,6 +36,9 @@ PRODUCT_EXIT = re.compile(r'\bcrash: ProductPageExten\[([0-9]+)\] #([0-9]+) sig 
 SAFARI_FORMAT = re.compile(r'\bfb scaler xfer ([0-9]{1,10}) MobileSafari: [0-9]+ -> [0-9]+ FAILED \(format BGRA\([^)]*\) -> 422f\([^)]*\) not handled\)')
 WIFI_JOIN = re.compile(r'\bwifi: [0-9.]+ W6 PASS: joined \(')
 
+SIGNAL = re.compile(r'\bS21STOREK final from=(runningboard|launchd|springboard|backboard|other) kill=([0-9]{1,10}) term=([0-9]{1,10})\s*$')
+SIGNAL_GROUPS = ('runningboard', 'launchd', 'springboard', 'backboard', 'other')
+
 
 def report(lines):
     """Read a single boot. Never add samples or fill a partial frame from another tick."""
@@ -44,6 +47,7 @@ def report(lines):
     graphics = set()
     observed_cpu = product_cpu = media_cpu = wifi_join = False
     product_ui, product_exits, safari_formats = set(), set(), set()
+    senders = {}
     for line in lines:
         if re.search(r'\bS21STORE[12] enabled interval=', line):
             version = None
@@ -53,6 +57,7 @@ def report(lines):
             product_ui.clear()
             product_exits.clear()
             safari_formats.clear()
+            senders.clear()
         transfer = XFER.search(line)
         if transfer:
             graphics.add(transfer.groups())
@@ -70,6 +75,12 @@ def report(lines):
         signal = SAFARI_FORMAT.search(line)
         if signal:
             safari_formats.add(signal.group(1))
+        sent = SIGNAL.search(line)
+        if sent:
+            sender, killed, terminated = sent.groups()
+            values = (int(killed), int(terminated))
+            if max(values) <= 0xffffffff:
+                senders[sender] = values
         m = LINE.search(line)
         if not m:
             continue
@@ -99,6 +110,15 @@ def report(lines):
         out.append(f'ProductPageExtension · saídas anormais distintas {len(product_exits)} · '
                    f'SIGKILL com namespace de sinal {killed}. '
                    'Sem identificação do emissor ou motivo; encerramento pode ser normal no ciclo da interface.')
+    if senders:
+        out.append('S21STOREK · solicitações kill(2) direcionadas à ProductPageExtension, após autorização:')
+        for group in SIGNAL_GROUPS:
+            if group in senders:
+                k, t = senders[group]
+                out.append(f'{group} · SIGKILL {k} · SIGTERM {t}')
+        if len(senders) != len(SIGNAL_GROUPS):
+            out.append('S21STOREK incompleto; grupos ausentes são desconhecidos.')
+        out.append('Não identifica qual sinal causou a saída; sinais de grupo, encerramento pelo kernel e outras APIs não são cobertos.')
     if wifi_join:
         out.append('Wi-Fi associou ao ponto de acesso. Não comprova DNS, TLS ou Internet.')
     if safari_formats:

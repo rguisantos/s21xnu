@@ -15,6 +15,11 @@ on:
       keep_going:
         description: make -k (collect all compile errors in one run)
         default: "true"
+      store_runner:
+        description: Runner for the isolated Store branch
+        type: choice
+        options: [macos-15, macos-15-intel]
+        default: macos-15
   push:
     branches: [main, codex/ci-battery-0211, codex/ci-kit65, codex/ci-kit66, codex/ci-kit67, codex/ci-kit77, codex/ci-kit84, codex/ci-kit85, codex/ci-kit86, codex/p3s-store-catalog]
     paths:
@@ -39,7 +44,7 @@ jobs:
     # Xcode 16.0 is still selected below, preserving the known-good toolchain.
     # On the store branch use the Apple silicon pool. The Intel job
     # ended in the queue without a single step, and brew needs bottles.
-    runs-on: ${{ github.ref_name == 'codex/p3s-store-catalog' && 'macos-15' || 'macos-15-intel' }}
+    runs-on: ${{ github.ref_name == 'codex/p3s-store-catalog' && (inputs.store_runner || 'macos-15') || 'macos-15-intel' }}
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
@@ -124,6 +129,7 @@ jobs:
         run: |
           grep -q 's21_store_dump();' dxb/xnu/bsd/dev/sweet_mali.c
           LC_ALL=C grep -aqF 'S21STORE2' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
+          LC_ALL=C grep -aqF 'S21STOREK' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
 
       - name: Verify battery 0211 and Metal 0210 patches applied
         run: |

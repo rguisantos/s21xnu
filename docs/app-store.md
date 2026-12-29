@@ -91,6 +91,44 @@ com consultas a um host público por getaddrinfo e NSURLSession, mantendo a
 validação TLS normal. Compare com a abertura da ficha via Safari e a busca da
 App Store, para separar DNS, reachability, serviço indisponível e renderização.
 
+## Teste nativo de rede separado do kernel
+
+O código próprio `tools/store-netprobe/storeprobe.m` usa APIs públicas de
+Foundation, SystemConfiguration e libc. Compila para arm64 / iOS 16.0+
+pelo fluxo [S21 native network probe](../.github/workflows/store-netprobe.yml),
+sem KDK e sem recompilar o kernel. O artefato, quando o build tiver êxito,
+contém o executável e o SHA-256. A assinatura ad hoc usada no laboratório
+não é uma autorização para instalar ou executar em aparelhos que a recusem.
+Não há serviço automático ou alteração de imagem/root. Execute somente com
+um meio autorizado já disponível no userland do iOS; não rode no Android,
+pois o resultado mediria outra pilha. Se o port ainda não tiver um meio
+autorizado de iniciar esse binário, mantenha a etapa pendente.
+
+Na sessão de teste, execute o binário próprio manualmente e guarde sua saída.
+O envio à rede só acontece durante essa execução. Cada alvo tem três
+medições limitadas em tempo: resolução libc (8 s), flags da rota (3 s) e
+HTTPS (15 s de espera), em sequência. Três alvos permitem separar um
+controle público, a ficha pública e a API de pesquisa sem login. O primeiro
+e o segundo usam HEAD; uma resposta 3xx/4xx já pode indicar comunicação,
+mas não conteúdo válido. A pesquisa recupera até 64 KiB, rejeita excesso
+e reporta somente a contagem JSON, sem salvar ou exibir o corpo.
+A sessão é efêmera e não segue redirecionamentos. A validação TLS continua
+normal. Nenhum IP, URL, cookie, credencial ou conteúdo é gravado pelo probe.
+
+```sh
+# No iOS, apenas se já houver um caminho autorizado para executar o binário:
+./storeprobe > storeprobe.txt
+# No computador:
+python3 tools/s21_net_report.py storeprobe.txt
+```
+
+| Resultado | Interpretação |
+| --- | --- |
+| DNS libc falha e HTTPS responde | Os caminhos de DNS divergem, como no relato iDroid #210. |
+| Erro TLS | Investigar relógio e cadeia de confiança legítima; não desativar validação. |
+| API pública retorna resultados | A pilha desse processo consegue consultar o catálogo público; investigar serviços nativos, IPC e apresentação. |
+| Falha em todos os alvos | Priorizar rede/rota/DNS antes de atribuir à loja. |
+
 ## Resultado do log 157 (29/12/2026)
 
 O proprietário confirmou que a ficha aberta pelo Safari apresentou uma
@@ -109,6 +147,16 @@ teste da ficha direta e da loja nativa em boots separados, com a janela
 aberta durante dois intervalos. Se a janela fechar antes, registre o
 resultado visual e volte pela recuperação normal para guardar os totais.
 Não alterar a política de encerramento de processos com base nesse SIGKILL.
+
+O diagnóstico adicional `S21STOREK` conta apenas solicitações diretas de
+`kill(2)` com PID positivo e SIGKILL/SIGTERM para ProductPageExtension, depois
+da decisão existente de permissão e antes do envio do sinal. Preserva a
+decisão e o envio originais. Os totais de recuperação têm categorias de
+emissor fixas (runningboard, launchd, springboard, backboard, other).
+Sem registro de PID ou nome arbitrário, sem mudança no tratamento de sinais.
+Uma contagem positiva não demonstra que aquele sinal causou a saída;
+contagens zero não excluem sinais do kernel, grupo de processos ou outras
+APIs. O log 158 é do Calor 4 e ainda não contém este diagnóstico.
 
 ## Coleta opcional do XNU
 
@@ -178,6 +226,7 @@ visto na tela permite decidir onde investigar em seguida.
 python3 tools/test_store_catalog.py
 python3 tools/test_store_report.py
 python3 tools/test_store_jobs.py
+python3 tools/test_store_netprobe.py
 # O teste abaixo usa Playwright com WebKit e respostas simuladas.
 python3 tools/test_store_web.py
 ```

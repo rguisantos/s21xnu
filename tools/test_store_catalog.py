@@ -17,6 +17,7 @@ HOST = r'''
 #include <stdlib.h>
 #include <string.h>
 #include <pthread.h>
+#include <signal.h>
 #include <dev/s21_store.h>
 #define ARM64_BOARD_CONFIG_SWEET 1
 #define os_atomic_load(p,m) __atomic_load_n(p,__ATOMIC_RELAXED)
@@ -91,9 +92,10 @@ int main(int argc, char **argv) {
     assert(sweet_cputop_start() == (step ? 0 : -1));
     if (requested != 1 || !step) {
         start(&app,1); connected(&app); closed(&app,&reset);
+        s21_store_signal("runningboardd","ProductPageExtension",SIGKILL);
         if (step) ct_run(NULL,NULL);
         s21_store_dump();
-        assert(nlog == 0 && store_counts[ST_UI].tries == 0);
+        assert(nlog == 0 && store_counts[ST_UI].tries == 0 && store_signal_counts[SK_RUNNINGBOARD].kill == 0);
         return 0;
     }
     assert(nlog == 1 && !strcmp(lines[0],"S21STORE2 enabled interval=5"));
@@ -127,8 +129,17 @@ int main(int argc, char **argv) {
     pthread_t threads[4];
     for (int i=0;i<4;i++) assert(!pthread_create(&threads[i],NULL,work,NULL));
     for (int i=0;i<4;i++) assert(!pthread_join(threads[i],NULL));
+    s21_store_signal("runningboardd","ProductPageExtension",SIGKILL);
+    s21_store_signal("launchd","ProductPageExten",SIGTERM);
+    s21_store_signal("OTHER-PRIVATE","ProductPageExten",SIGKILL);
+    s21_store_signal("runningboardd","AppStore",SIGKILL);
+    s21_store_signal("runningboardd","ProductPageExtensionFake",SIGKILL);
+    s21_store_signal("runningboardd","ProductPageExtension",SIGINT);
     s21_store_dump();
-    assert(strstr(lines[nlog-6],"final n=75 ui live=1 seen=1 try=20002 up=20001 reject=0 closeerr=1 errno=54"));
+    assert(strstr(lines[nlog-5],"from=runningboard kill=1 term=0"));
+    assert(strstr(lines[nlog-4],"from=launchd kill=0 term=1"));
+    assert(strstr(lines[nlog-1],"from=other kill=1 term=0"));
+    assert(strstr(lines[nlog-11],"final n=75 ui live=1 seen=1 try=20002 up=20001 reject=0 closeerr=1 errno=54"));
     return 0;
 }
 '''
@@ -154,6 +165,12 @@ def main():
             hook = ''.join(l[1:] for l in section.splitlines(True) if l.startswith('+\t'))
             assert 's21_store_tcp(' in hook
             code += '\nstatic void ' + func + ' {\n' + hook + '}\n'
+        # Validate placement of the actual hook in the positive-PID kill path,
+        # before psignal but after the permission rejection and only two signals.
+        sigpatch = patch.split('+++ b/bsd/kern/kern_sig.c\n')[1]
+        assert 'uap->signum == SIGKILL || uap->signum == SIGTERM' in sigpatch
+        assert 's21_store_signal(proc_best_name(cp), proc_best_name(p), uap->signum);' in sigpatch
+        assert sigpatch.index('s21_store_signal(') < sigpatch.index('psignal(p, uap->signum)')
         src = d / 'check.c'
         src.write_text(HOST + code + CHECKS)
         # Host uint64_t may be unsigned long instead of XNU's unsigned long long.
@@ -162,7 +179,7 @@ def main():
                        cwd=d, check=True)
         for flag, step in [('0','5'), ('2','5'), ('1','0'), ('1','5')]:
             subprocess.run([d / 'check', flag, step], cwd=d, check=True)
-        print('S21STORE2 OK: opt-in, inactive sampler, idle UI, owner separation, TCP errors, concurrent counts, recovery')
+        print('S21STORE2 OK: opt-in, inactive sampler, idle UI, owner separation, TCP errors, concurrent counts, directed signal counters, recovery')
 
 
 if __name__ == '__main__':

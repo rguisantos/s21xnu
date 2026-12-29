@@ -4,6 +4,8 @@ on:
     paths:
       - 'tools/*store*.py'
       - 'tools/store-catalog/**'
+      - 'tools/store-netprobe/**'
+      - 'tools/s21_net_report.py'
       - 'xnu/patches/0145-s21-store-catalog.patch'
       - '.github/workflows/store-catalog.yml'
 
@@ -23,7 +25,8 @@ jobs:
           CC=clang python3 tools/test_store_catalog.py
           python3 tools/test_store_report.py
           python3 tools/test_store_jobs.py
-      - name: Check the TCP changes against Apple's matching XNU revision
+          python3 tools/test_store_netprobe.py
+      - name: Check TCP and directed-signal changes against Apple's matching XNU revision
         run: |
           git init -q "$RUNNER_TEMP/xnu"
           cd "$RUNNER_TEMP/xnu"
@@ -33,6 +36,13 @@ jobs:
           MACHINE_CONFIG=SWEET bash "$patches/0111-s21-mali-core.sh"
           MACHINE_CONFIG=SWEET bash "$patches/0141-s21-cputop.sh"
           git apply --check "$patches/0145-s21-store-catalog.patch"
+          git apply "$patches/0145-s21-store-catalog.patch"
+          python3 - <<'PY'
+          from pathlib import Path
+          t = Path("bsd/kern/kern_sig.c").read_text()
+          i = t.index("s21_store_signal(")
+          assert t.rindex("!cansignal(cp, uc, p, uap->signum)", 0, i) < i < t.index("psignal(p, uap->signum)", i)
+          PY
       - name: Exercise local catalog controls in WebKit with simulated responses
         run: |
           python3 -m venv "$RUNNER_TEMP/store-test"

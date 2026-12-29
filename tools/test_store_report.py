@@ -100,6 +100,20 @@ class StoreReport(unittest.TestCase):
         self.assertIn('Amostra insuficiente', report(later))
         self.assertIn('Amostra insuficiente', report(list(frame(2)) + later))
 
+    def test_sender_counters_replayed_and_incomplete(self):
+        rows = ["S21STOREK final from=runningboard kill=1 term=2",
+                "S21STOREK final from=other kill=0 term=1",
+                "S21STOREK final from=PRIVATE kill=99 term=99"]
+        result = report(rows + rows)
+        self.assertIn("runningboard · SIGKILL 1 · SIGTERM 2", result)
+        self.assertEqual(result.count("runningboard · SIGKILL"), 1)
+        self.assertIn("S21STOREK incompleto", result)
+        self.assertNotIn("PRIVATE", result)
+        self.assertNotIn("S21STOREK", report(rows + ["S21STORE2 enabled interval=20"]))
+        all_rows = [f"S21STOREK final from={g} kill=0 term=0" for g in ("runningboard","launchd","springboard","backboard","other")]
+        self.assertNotIn("S21STOREK incompleto", report(all_rows))
+        self.assertIn("Não identifica qual sinal causou a saída", report(all_rows))
+
     def test_new_boot(self):
         rows = list(frame(9,ui='5 3 1 0 51')) + ['S21STORE1 enabled interval=5'] + list(frame(1,visible=0))
         self.assertIn('não apareceu', report(rows))

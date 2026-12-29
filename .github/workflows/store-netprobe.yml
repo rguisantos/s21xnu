@@ -1,0 +1,38 @@
+name: S21 native network probe
+on:
+  pull_request:
+    paths:
+      - 'tools/store-netprobe/**'
+      - '.github/workflows/store-netprobe.yml'
+  workflow_dispatch:
+    inputs:
+      runner:
+        description: macOS runner
+        type: choice
+        options: [macos-15-intel, macos-15]
+        default: macos-15-intel
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build owned probe against public iOS SDK
+        run: |
+          mkdir -p out
+          xcrun --sdk iphoneos clang -arch arm64 -miphoneos-version-min=16.0 -O2 -fobjc-arc -Wall -Werror -Wno-deprecated-declarations \
+            -framework Foundation -framework SystemConfiguration tools/store-netprobe/storeprobe.m -o out/storeprobe
+          codesign -s - out/storeprobe
+          codesign --verify --verbose out/storeprobe
+          lipo -archs out/storeprobe | grep -x arm64
+          xcrun vtool -show-build out/storeprobe
+          shasum -a 256 out/storeprobe > out/storeprobe.sha256
+      - uses: actions/upload-artifact@v4
+        with:
+          name: s21-storeprobe-arm64
+          path: out/
+          retention-days: 14
