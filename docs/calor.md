@@ -292,4 +292,7 @@ Kernel do kit 3 compilado em 29/12/2026 na run 52551319410 (947b94f): SHA-256 `b
 
 Pacote `calor-3.zip`: SHA-256 `2a1f95b04e29e6ecfa767a476ae3ff8a1abcc2e4214f718edf6c4034571d8b56`.
 
-Kernel do kit 5 compilado em 29/12/2026 na run 52627587643 (8d27205), sem a correção do repouso profundo: não usar.
+Kernel do kit 5 compilado em 29/12/2026 na run 52631673507 (7404a3a): SHA-256 `dc40acd1c111b0e009abf1352fc2bbf6695d1f1d267b46b9bdd28e5248dab674`. O da run 52627587643 não tem a correção do
+repouso profundo e não foi usado.
+
+Pacote `calor-5.zip`: SHA-256 `412af6fd13db10b820a634ef442db9f62323a0ec11fe47a63963fc330cd9b325`.

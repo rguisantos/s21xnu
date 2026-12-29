@@ -11,7 +11,8 @@ Full write-up, in Portuguese: `docs/calor.md`. Owner: the phone gets very hot ev
   nothing new to show; GLOBAL_CON was mid-transfer in 15 of 20 samples (taken right after a copy, so no average). Samsung masks it after each frame. `s21panel=1` (SweetMali.cpp `s21_panel_*`): open before a
   copy, masked 25 ms after it, open once a second anyway. `s21int=200000`: ACPM domain 1 (INT) was never set; now slow while the memory is at its floor. Phase
   `memory 421` for 30 s only. `pictures, N sent` reads DECON FRAME_COUNT (0x4); `buses MHz` and `gating` read CMU_TOP and the CMUs' CONTROLLER_OPTION. The size of the saving is a guess.
-  Run 52627587643 (8d27205) built, but without the CPU_INFORM fix: do not pack it.
+  Run 52627587643 (8d27205) built, but without the CPU_INFORM fix: not used. Built: run 52631673507 on 7404a3a, SUCCESS, kernel `dc40acd1c111b0e0…`. Packed as
+  calor-5.zip (`412af6fd13db10b8…`): "Calor 5" `b6534f01aeeafe69…`, "repouso profundo" (`s21c2=254`) `8c8211acefd89e35…`. Next: read the log of "Calor 5".
 - **Log 156, kit 3 (observed).** No hang, no flicker, Wi-Fi held (owner). as kit 2 4114 mW, cache follows 3703, memory low 3677, wifi rests 3657; idle after
   3.7 W at 69 C; in use 4.6 W, 80-84 C, 89 C at most; first minute 4.9 W, 82 C at most. The memory never went under 1352: coreduetd keeps one A55 over 85 %.
   The ACPM `get` answers the boot's value for dsu/cl0/cl1/cl2 (2075 MHz counted while it said 1040): only mif and g3d can be read back.
