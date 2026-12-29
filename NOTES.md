@@ -1,6 +1,6 @@
 # iOS 16 on sweet (Redmi Note 10 Pro, SM7150) & Galaxy S21 Ultra (p3s, Exynos 2100) - working notes
 
-## Safari's 422f pictures (2026-12-29, branch claude/conversor-422 on top of claude/audio-mudo; NOT run on the phone)
+## Safari's 422f pictures (2026-12-29, branch claude/conversor-422 on top of claude/audio-mudo; PASSED on the phone, log 159)
 Full write-up, in Portuguese: `docs/conversor-422.md`. Independent of the heat kits and of PR 12.
 - **Logs (observed).** 10 of 10 MobileSafari transfers in log 157 refused, `BGRA -> 422f`; same in 139, 142, 144; no other format refused in any log.
   The `dst 787x1705` on the req line is the size of the transfer BEFORE it (stale `sc_last_dw/dh`; log 139 says 94x203). The real size was never logged.
@@ -12,6 +12,8 @@ Full write-up, in Portuguese: `docs/conversor-422.md`. Independent of the heat k
 - **Not known:** how CoreAnimation draws a `422f` surface on our GL layer. It has never been given one before. Nothing ties this to the empty App Store sheet.
 - Built: run 52629111427 on c53f51e, kernel `f93ac34e5d91ee0a…`, every check passed.
   Packed as conversor-1.zip (`683d4f62828cc48a…`), image `85794827c6d1f85c…`.
+- Log 159 (2026-12-29 19:17, kit "Conversor do Safari (422f)"): 1125x2436 BGRA -> 422f, #1 to #6 and #8 logged, all `caller told (0)`, 30.6 to 31.6 ms each on the CPU, 0 failed transfers, backboardd and MobileSafari never died. The user saw the previous page with the right colours.
+  Two com.apple.WebKit processes ended: 323 by SIGKILL (ns 2 rc 9), 312 by its own memory limit (jetsam 7). The conversions run in MobileSafari, so no link was found; not in the earlier logs, so look again if a page reloads by itself.
 - Next: his test, then read `S21CONV1` in the log (159 or later). Log 158 (heat kit 4, deep rest) has two more refusals, as expected.
 
 ## Silent audio output for iOS (2026-12-28, branch claude/audio-mudo on top of claude/kit128-duet; WORKS on the phone, log 142)

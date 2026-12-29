@@ -85,3 +85,11 @@ Página certa por baixo: resolvido. Em branco com `caller told`: a foto chega ao
 
 É a primeira vez que o CoreAnimation daqui recebe uma superfície `422f`. O `backboardd` pode cair (a tela volta ao bloqueio) ou desenhar errado. Android, recovery, modem
 e a raiz do iOS não são tocados. A volta é "Kit 128 (voltar)", no mesmo zip.
+
+## Resultado no aparelho (log 159, 29/12/2026, 19:17): passou
+
+- Oito conversões ou mais (o log mostra da 1 à 6 e a 8), todas 1125x2436, BGRA para 422f, todas com `caller told (0)`. Nenhuma transferência falhou.
+- Romário viu a página de trás com as cores certas ao arrastar para voltar.
+- 30,6 a 31,6 ms por conversão, na CPU, com o aparelho quente e os núcleos limitados.
+- `backboardd` e o Safari não caíram. Dois processos do WebKit foram encerrados: o 323 por SIGKILL e o 312 por passar do seu limite de memória. As conversões rodam no MobileSafari, não neles; não há ligação provada, e isso não aparece nos logs anteriores.
+- Sem as correções de calor, o aparelho chegou a 95 C e o limite de segurança dos núcleos entrou.
