@@ -1,7 +1,10 @@
 # iOS 16 on sweet (Redmi Note 10 Pro, SM7150) & Galaxy S21 Ultra (p3s, Exynos 2100) - working notes
 
-## Heat (2026-12-29, branch claude/calor-1 on top of claude/audio-mudo; kits 1 to 4 run, logs 154 to 158; kit 5 NOT run)
+## Heat (2026-12-29, branch claude/calor-1 on top of claude/audio-mudo; kits 1 to 5 run, logs 154 to 160; kit 5 not measured yet)
 Full write-up, in Portuguese: `docs/calor.md`. Owner: the phone gets very hot every time iOS runs.
+- **Log 160, kit 5 (observed), plugged in the whole run.** 501 s, no hang, screen fine (owner), battery 14 %. No phases, no power figures; everything of kit 5 on from 240 s.
+  Idle 54 C (before it), in use 72 C, 81 at most: 6-8 C under logs 157/158 in both, so no proof of a gain. TE counter fell to 106-119/s at times, never seen before
+  (the panel at rest: a guess). Gating bits all set on 11 CMUs (ruled out). bus0/bus1 400 MHz, dpub/dpuf 663. Next: "Calor 5, repouso profundo", unplugged.
 - **Log 158, kit 4 with `s21c2=254` (observed).** Whole run, no core lost, no forced reset. But no core lost its power either: 21000 CPU_SUSPEND calls, all back at once
   with 0. Cause in Samsung's code: `pmucal_cpu_disable()` writes CPU_INFORM (PMU_ALIVE 0x860 + 4 * cpu) = 1 (C2) before the call, 0 after; left at 0 (C1) here. Fixed in
   `s21_c2.c`, not run. Idle 3333 mW, 3252 with coreduetd capped (58 C); the deep phases were touched; in use 5.5 W, 86 C at most, ~90 pictures/s.

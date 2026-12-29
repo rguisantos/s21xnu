@@ -2,6 +2,17 @@
 
 Estado em 29/12/2026: o kit 1 (log 154) quase não esfriou; o kit 2 (log 155) baixou de 5,5 para **4,1 W** e de 90 para 77 °C, parado; o kit 3 (log 156) chegou a **3,7 W** e **69 °C** parado, e a 4,6 W e 80 a 84 °C em uso. O kit 4 está montado (kernel `1b496f7495b031d7…`, run 52591797295) e ainda não rodou. Ramo `claude/calor-1`, sobre `claude/audio-mudo` (217db2f), patch `0280`.
 
+## Log 160: o kit 5 no aparelho, com o cabo ligado (29/12/2026, "Calor 5")
+
+Observado. Rodou 501 s sem travar, com a tela normal (dito por Romário). **Mas o cabo ficou ligado o tempo todo** (entrada de energia desde os 17 s, bateria em 14 %).
+
+- As fases não rodaram (`no phases: touched or plugged`), e a potência não se mede com o carregador. As mudanças do kit 5 ligaram juntas aos 240 s.
+- Parado, 60 a 165 s, antes das mudanças: 54 °C. Em uso, 281 a 505 s, depois delas: média de 72 °C, pico de 81. Os logs 157 e 158 deram 60 a 62 °C e 78 °C, pico de 86.
+  A diferença de 6 a 8 °C já existia antes das mudanças, e o uso foi mais leve. **Não prova ganho.**
+- O contador de sinais do painel caiu até 106 por segundo em alguns trechos; nos logs 157 e 158 nunca saiu de 120,3 a 120,7. Que seja a tela descansando é dedução.
+- `gating`: as onze partes lidas já param o próprio relógio quando paradas. Essa hipótese sai da lista.
+- `buses MHz`: barramento em 400 MHz e controlador de tela em 663, deixados pelo bootloader.
+
 ## Log 158: o repouso profundo no aparelho (29/12/2026)
 
 Observado. Rodou normal, sem travar nem voltar sozinho (dito por Romário). Nenhum núcleo perdido, e o log termina depois de 381 s.
