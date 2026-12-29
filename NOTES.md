@@ -66,7 +66,14 @@ A kit of its own on purpose: it may hang the phone. Kit 126 has been merged into
   497a645ab3347f55..., artifact `kernel-52422357458` (6.7 MB).
 - **Test kit `alto-falante-ios-1.zip`** (SHA256 1773e482bd3560c3b9962bd15f4a0d1cace4e6b1552b26399e7b78572d6b1604, in the project's files), on kit 128's BOOT.
   `preparar.sh` and `preparar.sh volta` tried with stand-in paths and a made-up firmware file. Not run on the phone.
-- Left: the top speaker and stereo, more volume with a protection model, merging with the other kits (0260/0261 are also the video kit's numbers).
+- **Kit 1 on the phone (log 153, 2026-12-29 01:13): YouTube's sound came out of the bottom speaker, clean (owner); the volume keys worked; the loudest was too
+  quiet.** One session, ended by the recovery reboot, so no closing line. The amplifier took 64953 us to come on. The device's volume stayed 1.0 (iOS turns its samples
+  down itself). No other sound before the video. CPU peak 90 C.
+- **Kit 2 (branch claude/alto-falante-som-2, NOT run on the phone):** `s21sndamp=3` both speakers in stereo (left = 0x41, top); both power up at once; a first
+  sound the amplifiers are late for is held back, not cut; off after 10 s; a line every 15 s. Level: t2s's `docs/AUDIO_STATUS.md` gives One UI's levels on the same
+  amplifiers as digital 790 (-3.4 dB) and analog code 14, both speakers; kit 1 was 22.6 dB below, kit 2 (`s21sndtop=6 s21sndgain=4`) is 12.6 dB below;
+  the arguments cannot ask for more than 6.6 dB below. No protection firmware runs here.
+- Left: levels near One UI's with a protection model (VI sense), merging with the other kits (0260/0261 are also the video kit's numbers).
 
 ## Silent audio output for iOS (2026-12-28, branch claude/audio-mudo on top of claude/kit128-duet; WORKS on the phone, log 142)
 Full write-up, in Portuguese: `docs/audio-mudo.md`. YouTube in Safari stands at its first picture (owner, boot of log 139): no audio device, no clock.

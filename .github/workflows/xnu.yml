@@ -203,7 +203,7 @@ jobs:
           grep -q '"snd:"' dxb/xnu/bsd/dev/sweet_mali.c
           LC_ALL=C grep -aqF 'S21SND' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
           LC_ALL=C grep -aqF 's21-calliope' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
-          LC_ALL=C grep -aqF '5: ready for iOS' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
+          LC_ALL=C grep -aqF '5: ready for iOS: speakers' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
           LC_ALL=C grep -aqF 'S21SPK1 the speaker is the kernel' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
           grep -q 's21_sound_quiet();' dxb/xnu/bsd/dev/sweet_mali.c
           grep -q 's21_sound_quiet();' dxb/xnu/iokit/Kernel/arm/SweetFramebuffer.cpp

@@ -19,7 +19,7 @@ from pack_sound import member  # noqa: E402
 
 BASE = 'e5c642605c85832b7f69a1d790d41ceaba4896c8e1c8d4d1bbf3d175c6879d28'
 DOCS = os.path.join(HERE, '..', 'docs', 'kit-alto-falante-ios')
-MARKS = (b'5: ready for iOS', b'S21SPK1 the speaker is the kernel', b's21-sound', b'S21AUD1 installed', b'S21BT128', b'S21HOT126')
+MARKS = (b'5: ready for iOS: speakers %d of %d', b'S21SPK1 the speaker is the kernel', b's21-sound', b'S21AUD1 installed', b'S21BT128', b'S21HOT126')
 need, sha = swap_kernel.need, swap_kernel.sha
 
 
@@ -42,7 +42,7 @@ def main():
     with tempfile.TemporaryDirectory() as d:
         p = os.path.join(d, 'kernel')
         open(p, 'wb').write(kernel)
-        new, _ = swap_kernel.swap(boot, p, 's21snd=5 s21audio=1', None, os.urandom(83968))
+        new, _ = swap_kernel.swap(boot, p, 's21snd=5 s21audio=1 s21sndamp=3 s21sndtop=6 s21sndgain=4', None, os.urandom(83968))
     need(swap_kernel.avb_ok(new), 'the image does not verify')
     x, y = swap_kernel.split(boot), swap_kernel.split(new)
     need(x[1] == y[1] and swap_kernel.read_payload(x[3])['cmdline'] == swap_kernel.read_payload(y[3])['cmdline'], 'more than the kernel changed')

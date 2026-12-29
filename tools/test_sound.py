@@ -19,14 +19,15 @@ PHONE = r'''
 #include <assert.h>
 #include <math.h>
 typedef uintptr_t vm_offset_t;
-static int sn_amp = 1, sn_top = 12;
+static int sn_amp = 1, sn_top = 12, sn_gain;
 static uint8_t *sn_blob; static uint32_t sn_blob_size;
 static uint64_t now_us;
 static const char *T;
 static void sn_log(const char *f, ...) { va_list a; va_start(a, f); vprintf(f, a); va_end(a); putchar('\n'); }
 static void tick(void);
 static void delay(int us) { now_us += (uint64_t)us; tick(); }
-static void sn_wait(unsigned ms) { while (ms--) { now_us += 1000; tick(); } }
+static int hiccup;
+static void sn_wait(unsigned ms) { if (hiccup && !--hiccup) { ms += 150; } while (ms--) { now_us += 1000; tick(); } }
 static uint64_t sp_now_ns(void) { return now_us * 1000; }
 static int locked, woken;
 static void sp_lock(void) { assert(!locked); locked = 1; }
@@ -48,6 +49,8 @@ static uint64_t dma_t0;
 /* ---- two CS35L41 ---- */
 struct chip { uint32_t reg[0x6000]; int bit, n, state, rw, ack, drive0, mine; uint32_t sh, addr; } chip[2];
 #define REG(c, a) (c)->reg[((a) & 0x17FFF) / 4]
+static int slow_us;                             /* the amplifiers take this long to come on */
+static uint64_t up_at[2];
 static int loudest = -10000, tones, wires_scl = 2;
 static int in_reset(int i) { return !(p1[(SN_GPB1 + 4) / 4] >> (i ? 3 : 0) & 1); }
 static void amp_write(int i, uint32_t a, uint32_t v)
@@ -58,10 +61,10 @@ static void amp_write(int i, uint32_t a, uint32_t v)
 	if (a == SA_PWR1 && ((v ^ REG(c, a)) & 1)) {
 		if (v & 1) {
 			assert((REG(c, SA_VOL) >> 3 & 0x7FF) == SA_MUTE);       /* never powered up loud */
-			assert((REG(c, SA_GAIN) >> 5 & 31) == 0 && (REG(c, SA_BST_PEAK) & 0x7F) == 0x10);
+			assert((int)(REG(c, SA_GAIN) >> 5 & 31) == sn_gain && (REG(c, SA_BST_PEAK) & 0x7F) == 0x10);
 			assert(REG(c, 0x2084) == 0x002F1AA0U);
 		}
-		REG(c, SA_IRQ1) |= v & 1 ? SA_PUP : SA_PDN;
+		if ((v & 1) && slow_us) { up_at[i] = now_us + (uint64_t)slow_us; } else { REG(c, SA_IRQ1) |= v & 1 ? SA_PUP : SA_PDN; }
 	}
 	REG(c, a) = v;
 	if (a == SA_VOL && (v >> 3 & 0x7FF) != SA_MUTE) {
@@ -98,10 +101,11 @@ static void i2c_edge(void)
 			if (c->bit == 8) {
 				if (c->n == 0) {
 					c->rw = c->sh & 1;
-					if ((c->sh & 0xFF) >> 1 != (uint32_t)(0x40 + i) || !strcmp(T, "silent")) { c->mine = 0; continue; }
+					if ((c->sh & 0xFF) >> 1 != (uint32_t)(0x40 + i) || !strcmp(T, "silent") || (i && !strcmp(T, "loner"))) { c->mine = 0; continue; }
 				}
 				if (!(c->rw && c->n)) { c->drive0 = 1; }
 			} else if (c->rw && c->n) {
+				if (up_at[i] && now_us >= up_at[i]) { up_at[i] = 0; REG(c, SA_IRQ1) |= SA_PUP; }
 				uint32_t v = REG(c, c->addr);
 				if (!strcmp(T, "flip") && c->addr == SA_OTP + 40 && c->n == 1 && c->bit == 0) { flips++; }
 				if (c->addr == SA_OTP + 40 && flips == 2) { v ^= 0x100; }
@@ -128,7 +132,7 @@ static uint64_t frames(void)
 #define HEARD 960000
 static int playing, lead_us = 3000, freq = 1000, level_in = 32767, gain_in = 65536, no_write;
 static uint64_t hal_t0, hal_n, heard_from, heard_n, sound_ends = 48000;
-static int32_t heard_v[HEARD];
+static int32_t heard_v[HEARD], heard_r[HEARD];
 static void hal(void)
 {
 	static int16_t b[1024];
@@ -136,7 +140,7 @@ static void hal(void)
 	if (now_us + (uint64_t)lead_us < due || no_write) { return; }
 	for (int i = 0; i < 512; i++) {
 		double v = hal_n + (unsigned)i < sound_ends ? level_in * sin(2 * M_PI * freq * (double)(hal_n + (unsigned)i) / 48000) : 0;
-		b[2 * i] = b[2 * i + 1] = (int16_t)v;
+		b[2 * i] = (int16_t)v; b[2 * i + 1] = (int16_t)(sn_amp == 3 ? v / 4 : v);
 	}
 	struct sp_head h = { SP_MAGIC, 512, due, (uint32_t)gain_in, 0 };
 	hal_n += 512;
@@ -152,8 +156,9 @@ static void tick(void)
 	if (!locked) { hal(); }
 	for (uint64_t f = frames(); heard_n < f; heard_n++) {
 		int32_t v = (int32_t)ring[heard_n % (SN_FRAMES * SN_PERIODS) * 2];
-		assert(v == (int32_t)ring[heard_n % (SN_FRAMES * SN_PERIODS) * 2 + 1]);
-		if (heard_n >= heard_from && heard_n - heard_from < HEARD) { heard_v[heard_n - heard_from] = v; }
+		int32_t r = (int32_t)ring[heard_n % (SN_FRAMES * SN_PERIODS) * 2 + 1];
+		assert(sn_amp == 3 || v == r);
+		if (heard_n >= heard_from && heard_n - heard_from < HEARD) { heard_v[heard_n - heard_from] = v; heard_r[heard_n - heard_from] = r; }
 	}
 	in = 0;
 }
@@ -240,6 +245,7 @@ int main(int argc, char **argv)
 	if (!strcmp(T, "swapped")) { wires_scl = 3; }
 	if (!strcmp(T, "ldo")) { ldo2 = 0x6C; }
 	if (!strcmp(T, "top")) { sn_amp = 2; }
+	if (!strcmp(T, "both") || !strcmp(T, "bothfault") || !strcmp(T, "loner") || !strcmp(T, "slow")) { sn_amp = 3; sn_top = 6; sn_gain = 4; }
 	for (int i = 0; i < 2; i++) {
 		REG(&chip[i], 0) = 0x35A40; REG(&chip[i], 4) = 0xA0; REG(&chip[i], SA_OTPID) = !strcmp(T, "otp8") ? 8 : !strcmp(T, "otp6") ? 6 : !strcmp(T, "otp5") ? 5 : 2; REG(&chip[i], SA_IRQ4) = 2;
 		REG(&chip[i], SA_OTP + 4) = 0x1500; for (int k = 2; k < 32; k++) { REG(&chip[i], SA_OTP + 4 * k) = 0x9E3779B9U * (uint32_t)k; }
@@ -252,10 +258,14 @@ int main(int argc, char **argv)
 	int done = sn_run(level);
 	struct chip *c = &chip[sn_amp == 2];
 	if (level == 5 && done == 5) {
-		assert(enabled_at && !in_reset(sn_amp == 2) && in_reset(sn_amp != 2) && !(REG(c, SA_PWR1) & 1) && tones == 0);
+		assert(enabled_at && (sn_amp == 3 ? sp_on == 3 ? !in_reset(0) && !in_reset(1) : in_reset(1) && !in_reset(0) :
+		    !in_reset(sn_amp == 2) && in_reset(sn_amp != 2)) && !(REG(c, SA_PWR1) & 1) && tones == 0);
+		if (!strcmp(T, "slow")) { slow_us = 40000; lead_us = -20000; }
+		if (sn_amp == 3) { assert((REG(&chip[0], SA_SP_RX_SLOT) & 63) == 1 && (sp_on != 3 || (REG(&chip[1], SA_SP_RX_SLOT) & 63) == 0)); }
 		if (!strcmp(T, "low")) { freq = 40; }
 		if (!strcmp(T, "quiet")) { level_in = 1000; gain_in = 6554; }
 		if (!strcmp(T, "mute")) { gain_in = 0; }
+		if (!strcmp(T, "hiccup")) { hiccup = 20; }
 		if (!strcmp(T, "drift")) { skew = 0.0005; sound_ends = 480000; }
 		if (!strcmp(T, "lazy")) { lead_us = -30000; }
 		if (!strcmp(T, "playfault")) { REG(c, SA_IRQ1) = 0; }
@@ -265,7 +275,8 @@ int main(int argc, char **argv)
 		int r = 0, sessions = 0;
 		while (!sp_awake) { sn_wait(1); }
 		assert(woken == 1);
-		if (!strcmp(T, "playfault")) {
+		if (!strcmp(T, "bothfault")) { c = &chip[1]; }
+		if (!strcmp(T, "playfault") || !strcmp(T, "bothfault")) {
 			for (; sessions < 5 && !r; sessions++) {
 				sp_awake = 1; T = "fault"; tones = 1; REG(c, SA_IRQ1) = 0;
 				r = sp_session();
@@ -281,11 +292,13 @@ int main(int argc, char **argv)
 		if (r) { printf("PLAY r %d awake %d\n", r, sp_awake); return 0; }
 		/* the first frame of the sound was due at start: it must be heard SP_LATENCY later */
 		uint64_t first = (uint64_t)((double)(start - dma_t0) * (1 + skew) * 48000 / 1e6) - heard_from + SP_LATENCY;
-		int peak = 0, jump = 0, before = 0, after = 0, dead = 0;
+		int peak = 0, jump = 0, before = 0, after = 0, dead = 0, right = 0, start_at = -1;
 		double re = 0, im = 0;
 		for (uint64_t i = 0; i < heard_n - heard_from && i < HEARD; i++) {
 			int v = abs(heard_v[i] >> 16), d = i ? abs((heard_v[i] >> 16) - (heard_v[i - 1] >> 16)) : 0;
 			peak = v > peak ? v : peak; jump = d > jump ? d : jump;
+			if (i > first + 4800) { int w = abs(heard_r[i] >> 16); right = w > right ? w : right; }
+			if (start_at < 0 && v > 20) { start_at = (int)((int64_t)i - (int64_t)first); }
 			if (i + 3 < first && v > before) { before = v; }
 			if (i > first + sound_ends + 4800 && v > after) { after = v; }
 			if (i >= first + 24000 && i < first + 28800) {
@@ -298,9 +311,9 @@ int main(int argc, char **argv)
 			for (int k = 0; k < 24; k++) { int v = abs(heard_v[i + (unsigned)k] >> 16); m = v > m ? v : m; }
 			dead += m == 0;
 		}
-		for (unsigned i = 0; i < SP_WAIT; i++) { assert(sp_wait_ring[i] == 0); }
-		printf("PLAY r 0 took %llu peak %d jump %d before %d after %d dead %d slips %d late %u tone %d phase %d\n", (unsigned long long)took / 1000, peak,
-		    jump, before, after, dead, sp_slips, sp_late, (int)(hypot(re, im) / 2400), (int)(atan2(re, im) * 180 / M_PI));
+		for (unsigned i = 0; i < SP_WAIT; i++) { assert(sp_wait_ring[i][0] == 0 && sp_wait_ring[i][1] == 0); }
+		printf("PLAY r 0 took %llu peak %d jump %d before %d after %d dead %d slips %d late %u tone %d phase %d right %d begins %d on %d\n", (unsigned long long)took / 1000, peak,
+		    jump, before, after, dead, sp_slips, sp_late, (int)(hypot(re, im) / 2400), (int)(atan2(re, im) * 180 / M_PI), right, start_at, sp_on);
 		return 0;
 	}
 	assert(!enabled_at && !(abox[SN_UAIF / 4] & 1));                /* whatever happened: DMA and port stopped, */
@@ -372,9 +385,10 @@ with tempfile.TemporaryDirectory() as d:
 
     g, text = play('good')
     print(text[text.index('5: ready'):])
-    # a full scale 1 kHz tone: at the ceiling (-12 dB), whole, at its place on the timeline, and gone 3 s after it ended
+    # a full scale 1 kHz tone: at the ceiling (-12 dB), whole, at its place on the timeline, and gone 10 s after it ended
     assert 8000 <= g['tone'] <= 8240 and g['peak'] <= 8240 and g['jump'] < 1200, g
-    assert g['after'] <= 1 and (g['before'], g['dead'], g['slips'], g['late']) == (0, 0, 0, 0) and 3900 < g['took'] < 4300, g
+    assert g['after'] <= 1 and (g['before'], g['dead'], g['slips'], g['late']) == (0, 0, 0, 0) and 10900 < g['took'] < 11300, g
+    assert 0 <= g['begins'] <= 3 and g['on'] == 1, g
     assert 0 <= g['phase'] < 60, g                              # the filter's own lead at 1 kHz, no frame lost or added
     q = play('quiet')[0]
     assert 22 <= q['tone'] <= 27, q                             # 1000 x 0.1 x 0.25
@@ -384,6 +398,15 @@ with tempfile.TemporaryDirectory() as d:
     assert d['slips'] >= 1 and d['dead'] <= d['slips'] * 2 and d['tone'] > 7000, d
     z = play('lazy')[0]
     assert z['late'] > 0 and z['peak'] <= 8240, z               # writes that come too late are dropped, nothing breaks
+    b = play('both')[0]                                         # two speakers, 6 dB up: each its own channel
+    assert b['on'] == 3 and 16200 <= b['tone'] <= 16500 and b['peak'] <= 16500 and 4000 <= b['right'] <= 4200 and b['late'] == 0, b
+    h = play('hiccup')[0]                                       # the pump held up for 150 ms: a gap, then on at the same place
+    assert abs(h['phase'] - g['phase']) <= 8 and h['tone'] == g['tone'] and h['dead'] < 400, h
+    w = play('slow')[0]                                         # they come on 60 ms after the sound is due: late, but whole
+    assert w['late'] == 0 and w['dead'] == 0 and 0 < w['begins'] < 9600 and w['before'] == 0, w
+    n = play('loner')[0]                                        # the top one does not answer: the bottom one gets both channels
+    assert n['on'] == 1 and abs(n['right'] - n['tone']) <= 2, n
+    assert play('bothfault')[0] == {'sessions': 3, 'r': -1}
     assert play('playfault')[0] == {'sessions': 3, 'r': -1}
     assert play('playstall')[0]['r'] == -1
     assert run('silent', 5)[0] == 0 and run('flip', 5)[0] == 3

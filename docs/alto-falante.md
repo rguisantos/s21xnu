@@ -126,7 +126,17 @@ aparelho. O que o log deve dizer:
 - **Provado:** o DMA andou na primeira tentativa e leu a nossa memória com a tradução de endereços desligada. Era a rota errada que o parava no kit 3.
 - O amplificador não acusou defeito. O primeiro bipe, 40 dB abaixo do máximo, já se ouve: o aparelho toca mais alto do que se esperava.
 
-## O som do iOS (etapa 5, ramo `claude/alto-falante-som`; ainda não rodou no aparelho)
+## Resultado no aparelho: o som do iOS (log 153, 29/12/2026, 01:13, `alto-falante-ios-1.zip`)
+
+**O vídeo do YouTube saiu limpo pelo alto-falante de baixo, e o volume mudou com os botões** (Romário). Não travou, com máxima de 90 °C.
+
+- O amplificador levou 65 ms para ligar, quase todos os 70 ms de espera. No computador simulado eram 7.
+- O volume do dispositivo ficou em 1,0 o tempo todo: quem atenua é o próprio iOS, antes de entregar o som.
+- Antes do vídeo, nenhum outro som chegou ao driver. Durante o vídeo o log não os separa.
+- A sessão só terminou no reinício, e por isso o log não tem a contagem de atrasos.
+- No máximo ficou baixo (Romário).
+
+## O som do iOS (etapa 5, ramos `claude/alto-falante-som` e `claude/alto-falante-som-2`)
 
 O caminho: app > `mediaserverd` > `SweetAudio.driver` > `/dev/s21-sound` > driver do kernel > alto-falante de baixo. Com `s21snd=5` o kernel faz as etapas
 1 a 3, prepara o amplificador, mudo e desligado, e cria `/dev/s21-sound`, uns 40 s depois de ligar.
@@ -147,6 +157,17 @@ O pacote `alto-falante-ios-1.zip` (kernel da run 52422357458) foi montado e conf
 - As falhas que o amplificador avisa (curto, calor, reforço) são lidas 5 vezes por segundo; na terceira, o som acaba até o próximo boot.
 - Só fica ligado enquanto há som, mais 3 s. Antes de reiniciar ou desligar, os dois amplificadores voltam ao reset (`0268`).
 
+### Teste 2: dois alto-falantes e mais volume (ramo `claude/alto-falante-som-2`; ainda não rodou no aparelho)
+
+- `s21sndamp=3`: o canal esquerdo vai para o alto-falante de cima e o direito para o de baixo. Se o de cima não responder, o de baixo toca os dois canais.
+- Os dois amplificadores ligam ao mesmo tempo. Se ligarem depois da hora do primeiro som, o som todo espera a diferença, em vez de sair cortado, e volta à
+  hora certa na primeira pausa de meio segundo.
+- Eles ficam ligados 10 s depois do último som, e não 3. A cada 15 s o log diz atrasos, acertos e picos.
+- **Quanto o volume pode subir.** O projeto do S21+ (`t2s-mainline-linux`, `docs/AUDIO_STATUS.md`) toca nos dois alto-falantes, com estes amplificadores, nos
+  níveis da One UI: -3,4 dB digitais e ganho analógico no passo 14. O teste 1 usou -12 dB e o passo 0, ou seja, 22,6 dB abaixo. O teste 2 usa -6 dB e o passo
+  4: sobe 10 dB e ainda fica 12,6 dB abaixo. O máximo que os argumentos aceitam (`s21sndtop=4 s21sndgain=8`) fica 6,6 dB abaixo.
+- É outro aparelho da mesma linha, e a One UI mede temperatura e movimento do alto-falante, o que aqui não existe. Por isso a folga.
+
 ### O que o log deve dizer
 
 | Linha | Quer dizer |
@@ -159,10 +180,9 @@ O pacote `alto-falante-ios-1.zip` (kernel da run 52422357458) foi montado e conf
 
 ## O que falta depois
 
-1. Ouvir o som do iOS no aparelho, e acertar volume e atraso pelo log.
-2. O alto-falante de cima, e então o estéreo.
-3. Mais volume, com o ganho do amplificador e um modelo de proteção.
-4. Juntar com os outros kits. Os números `0260` e `0261` também são do kit de vídeo.
+1. O teste 2: dois alto-falantes, mais volume e sons curtos.
+2. Volume perto do da One UI, que pede medir a corrente e a tensão do alto-falante, como ela faz.
+3. Juntar com os outros kits. Os números `0260` e `0261` também são do kit de vídeo.
 
 ## Origem
 

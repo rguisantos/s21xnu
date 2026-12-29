@@ -1,8 +1,8 @@
-Som do iOS no alto-falante do S21 Ultra, teste 1
+Som do iOS nos dois alto-falantes do S21 Ultra, teste 2
 
-ESTE PACOTE AINDA NÃO RODOU NO APARELHO. O caminho até o alto-falante já rodou: são os
-quatro bipes do kit 4 (log 149). O que é novo é o som do iOS passar por ele.
-É a BOOT do kit 128 com outro kernel.
+ESTE PACOTE AINDA NÃO RODOU NO APARELHO. No teste 1 o vídeo do YouTube saiu limpo pelo
+alto-falante de baixo (log 153). O que é novo: o alto-falante de cima, que nunca tocou por
+este driver, e o volume, 10 dB mais alto. É a BOOT do kit 128 com outro kernel.
 
 ANTES
   Bateria acima de 50%, aparelho frio e SEM cabo USB.
@@ -15,20 +15,23 @@ TESTE (só no Termux, dentro da pasta deste kit)
   O script pega o calliope_sram.bin do seu próprio aparelho e o põe na BOOT.
   Não compartilhe a BOOT montada: ela leva firmware da Samsung.
   1. Espere 2 minutos depois de o iOS aparecer.
-  2. Abra um vídeo no YouTube, pelo Safari, por 1 minuto.
-  3. No meio do vídeo, aperte Volume - e Volume + algumas vezes.
-  4. Volte pela Fox: Volume + e Volume - por 3 segundos. Depois envie o log.
-  Só toca o alto-falante de BAIXO, e baixo de propósito: o volume máximo é o do último
-  bipe. Se sair chiado, estalo forte ou cheiro de quente, desligue.
+  2. Digite algo no teclado e veja se ele faz clique.
+  3. Abra um vídeo do YouTube no Safari, com o volume pela metade, por 1 minuto.
+  4. Aumente aos poucos até o máximo. NÃO encoste o alto-falante de cima no ouvido.
+  5. Volte pela Fox: Volume + e Volume - por 3 segundos. Depois envie o log.
+  Se sair chiado, estalo forte ou cheiro de quente, baixe o volume ou desligue.
+  No volume do teste 1: bash preparar.sh baixo
 
 O QUE ELE MUDA
-  O iOS ganha uma versão nova da saída de áudio que o audio-mudo-1.zip pôs lá. Ela fica
-  no iOS. Com os outros kits não há alto-falante, e ela continua muda, como hoje.
+  Nada além do que o teste 1 já mudou: a saída de áudio do iOS é a mesma.
 
-PROTEÇÃO DO ALTO-FALANTE
-  Os graves abaixo de 300 Hz são cortados, nenhuma amostra passa de -12 dB, e o
-  amplificador fica no ganho mais baixo. Três avisos de defeito dele desligam o som até o
-  próximo boot. Sem som por 3 segundos, ele desliga sozinho.
+VOLUME E PROTEÇÃO
+  O nível máximo fica 12,6 dB abaixo do que a One UI usa nos mesmos amplificadores do S21+.
+  Os graves abaixo de 300 Hz são cortados e nenhuma amostra passa de -6 dB. O amplificador
+  usa a menor corrente. Três avisos de defeito dele desligam o som até o próximo boot.
+  Sem som por 10 segundos, ele desliga sozinho.
+  O que não existe aqui é o programa da Samsung que mede a temperatura e o movimento de
+  cada alto-falante. É por isso que o volume sobe em degraus.
 
 SE TRAVAR
   Segure Volume para baixo e o botão de ligar até reiniciar.

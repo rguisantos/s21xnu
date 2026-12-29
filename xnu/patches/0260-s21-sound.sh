@@ -22,9 +22,11 @@ cat > bsd/dev/s21_sound.c <<'EOF_SWEET_SRC'
  *   3  + clocks, routing and a DMA of silence, its speed measured; the amplifiers stay in reset
  *   4  + four short 1 kHz tones, each louder, on one speaker (heard on this phone, log 149)
  *   5  steps 1-3, then what iOS plays: SweetAudio.driver (audio/SweetAudio.c) writes it to /dev/s21-sound. No tones
- * s21sndamp=1 (default, bottom speaker) or 2 (top speaker, which is also the earpiece). s21sndwait=S: seconds before the
+ * s21sndamp=1 (default, bottom speaker), 2 (top speaker, which is also the earpiece) or, with step 5, 3 (both, in stereo). s21sndwait=S: seconds before the
  * start (default 40, 5-600), so that iOS is up and the log is running. s21sndtop=D: with step 5 no sample leaves for the
- * amplifier above D dB under full scale (default 12, the loudest of step 4's tones; 6-40).
+ * amplifier above D dB under full scale (default 12, the loudest of step 4's tones; 4-40). s21sndgain=G: G dB more of analog
+ * gain (default 0, 0-8). The S21+ port (t2s) plays both speakers at One UI's own levels, 3.4 dB under full scale and 14 dB of this
+ * gain; the loudest that can be asked for here, 4 and 8, is 6.6 dB below that.
  *
  * Every access that could hang the bus is announced first ("S21SND > ..."): if the phone stops, the last such line in the
  * log says where. Every wait ends. After any failure the DMA is stopped and both amplifiers are put back in reset.
@@ -59,7 +61,7 @@ extern int s21_pmic_rd(unsigned speedy, unsigned type, unsigned reg, uint8_t *va
 void s21_sound_start(void);
 void s21_sound_quiet(void);
 
-static int sn_level, sn_amp = 1, sn_wait_s = 40, sn_top = 12;
+static int sn_level, sn_amp = 1, sn_wait_s = 40, sn_top = 12, sn_gain;
 static uint8_t *sn_blob;
 static uint32_t sn_blob_size;
 static int sn_chan;
@@ -533,17 +535,24 @@ sa_prepare(uint8_t a, uint32_t slot)
 	return 0;
 }
 
+/* the power switch, and then what came of it: two calls, so that both amplifiers can start at once */
 static int
-sa_power(uint8_t a, int on)
+sa_power_ask(uint8_t a, int on)
 {
-	uint32_t st = 0, done = on ? SA_PUP : SA_PDN;
 	int bad = 0;
 
 	if (on) {
 		bad |= sn_amp_wr(a, SA_IRQ1, SA_PUP | SA_PDN | SA_FAULTS);      /* old news out */
 		bad |= sa_unlock(a, 1) || sn_amp_wr(a, 0x2084, 0x002F1AA0U) || sa_unlock(a, 0);
 	}
-	bad |= sn_amp_set(a, SA_PWR1, 1, on ? 1 : 0);
+	return bad | sn_amp_set(a, SA_PWR1, 1, on ? 1 : 0);
+}
+
+static int
+sa_power_see(uint8_t a, int on, int bad)
+{
+	uint32_t st = 0, done = on ? SA_PUP : SA_PDN;
+
 	for (int i = 0; !bad && i < 50 && !(st & (done | SA_FAULTS)); i++) {
 		sn_wait(1);
 		bad |= sn_amp_rd(a, SA_IRQ1, &st);
@@ -557,6 +566,12 @@ sa_power(uint8_t a, int on)
 		return -1;
 	}
 	return 0;
+}
+
+static int
+sa_power(uint8_t a, int on)
+{
+	return sa_power_see(a, on, sa_power_ask(a, on));
 }
 
 /* gpb1-0 = the bottom amplifier (0x40), gpb1-3 = the top one (0x41); low = reset */
@@ -653,6 +668,9 @@ sn_look(void)
 		}
 		sn_log("1: amp %02x OTP map %u%s header %08x %08x, irq4 %08x irq1 %08x pwr2 %08x", a, v[0],
 		    sa_otp_known(v[0]) ? "" : " (UNKNOWN)", v[1], v[2], v[3], v[5], v[4]);
+	}
+	if (sn_amp == 3 && !r[1] && id[1] == SA_ID) {   /* either of the two will do */
+		return 0;
 	}
 	return !r[sn_amp == 2] && id[sn_amp == 2] == SA_ID ? 0 : -1;     /* the speaker asked for */
 }
@@ -991,23 +1009,29 @@ off:
 
 /*
  * SweetAudio.driver writes what the HAL gives it, with the host time at which its first frame is due. One timeline counts frames
- * of 48 kHz since the clock's zero; a sample waits in sp_wait_ring at its place on it, both channels already made one. The pump
+ * of 48 kHz since the clock's zero; a sample waits in sp_wait_ring at its place on it. The pump
  * runs every 10 ms: it carries samples through the filter, the volume and the limiter into the DMA's ring, SP_LEAD frames ahead
  * of the DMA, so that a frame is heard SP_LATENCY after it was due (the plug-in tells iOS that number). The DMA's clock and the
  * CPU's come from the same crystal; if they still drift 5 ms apart the pump takes its place on the timeline anew.
  *
- * The amplifier is on only while there is sound, and goes off 3 s after the last of it. The ring behind the DMA is zeroed.
+ * The amplifiers are on only while there is sound, and go off 10 s after the last of it. They take 65 ms to come on (log 153).
+ * If that is longer than the first sound can wait, all of the sound is held back by the difference (sp_extra) rather than cut,
+ * until the next pause of half a second. The ring behind the DMA is zeroed.
+ *
+ * With both speakers, left is the top one and right the bottom one, as on an iPhone. With one, it gets the two channels' mean.
  *
  * What protects the speaker: a 300 Hz high-pass filter (24 dB an octave) keeps the cone from being pushed far, no sample passes
- * sn_top dB under full scale, the amplifier stays at its lowest analog gain and boost current, and its own fault flags (short,
- * heat, boost) are read five times a second; three faults end it until the next boot.
+ * sn_top dB under full scale, the amplifier stays at its lowest boost current and at sn_gain dB over its lowest analog gain, and
+ * its own fault flags (short, heat, boost) are read five times a second; three faults end it until the next boot.
  */
 #define SP_MAGIC        0x50313253U             /* "S21P" */
 #define SP_WAIT         32768U                  /* frames that can wait, 0.68 s */
 #define SP_LEAD         2400U                   /* 50 ms */
 #define SP_LATENCY      3360U                   /* 70 ms; LATENCY in audio/SweetAudio.c */
 #define SP_RING         (SN_FRAMES * SN_PERIODS)
-#define SP_HANG         144000U                 /* 3 s */
+#define SP_HANG         480000U                 /* 10 s */
+#define SP_HOLD         9600                    /* sp_extra at most: 0.2 s */
+#define SP_PAUSE        24000U
 #define SP_SLIP         240
 
 struct sp_head {                                /* before the 16-bit stereo samples of one write; audio/SweetAudio.c has the same */
@@ -1017,16 +1041,20 @@ struct sp_head {                                /* before the 16-bit stereo samp
 	uint32_t zero;
 };
 
-static int16_t sp_wait_ring[SP_WAIT];
+static int16_t sp_wait_ring[SP_WAIT][2];
 static uint64_t sp_next, sp_read, sp_loud;      /* the frame after the last write; the first not taken yet; the last with sound */
+static uint64_t sp_first;                       /* the frame that woke the pump */
 static uint32_t sp_gain;
-static int sp_awake, sp_dead, sp_faults, sp_shown;
+static int sp_awake, sp_dead, sp_faults, sp_shown, sp_told;
 static uint32_t sp_late, sp_given;
 static int sp_peak_in;
 /* only the pump's: */
 static uint64_t sp_pos, sp_put, sp_zeroed;      /* frames the DMA has played, been given, and that are zero again */
 static int64_t sp_base;                         /* timeline = DMA frame + sp_base */
-static int sp_last, sp_synced, sp_off_by, sp_slips, sp_lost, sp_peak_out;
+static int sp_last, sp_synced, sp_off_by, sp_slips, sp_lost, sp_peak_out[2];
+static int sp_on;                               /* the amplifiers that are set up: bit 0 = 0x40, bottom; bit 1 = 0x41, top */
+static int64_t sp_extra;
+static int sp_fresh;                            /* the session has yet to place its first sound */
 static uint64_t sp_tick_us;
 static int32_t sp_gain_now, sp_ceiling;
 
@@ -1035,7 +1063,7 @@ static const int32_t sp_coef[2][5] = {          /* b0 b1 b2 a1 a2 */
 	{ 258939882, -517879765, 258939882, -517680055, 249644019 },
 	{ 264360210, -528720420, 264360210, -528516529, 260488854 },
 };
-static int64_t sp_x[2][2], sp_y[2][2], sp_env;
+static int64_t sp_x[2][2][2], sp_y[2][2][2], sp_env[2];        /* by channel, section, age */
 
 static uint64_t
 sp_index(uint64_t ns)
@@ -1043,33 +1071,42 @@ sp_index(uint64_t ns)
 	return ns / 125000U * 6U + ns % 125000U * 6U / 125000U;         /* x 48000 / 10^9 */
 }
 
-/* one sample, 16 bits in, 32 bits out */
+/* one sample of channel ch, 16 bits in, 32 bits out */
 static int32_t
-sp_dsp(int32_t in)
+sp_dsp(int ch, int32_t in)
 {
-	int64_t v = (int64_t)in << 12, a;
+	int64_t v = (int64_t)in * 4096, a;
 
 	for (int k = 0; k < 2; k++) {
 		const int32_t *c = sp_coef[k];
-		int64_t y = (c[0] * v + c[1] * sp_x[k][0] + c[2] * sp_x[k][1] - c[3] * sp_y[k][0] - c[4] * sp_y[k][1]) >> 28;
+		int64_t *x = sp_x[ch][k], *o = sp_y[ch][k];
+		int64_t y = (c[0] * v + c[1] * x[0] + c[2] * x[1] - c[3] * o[0] - c[4] * o[1]) >> 28;
 
-		sp_x[k][1] = sp_x[k][0];
-		sp_x[k][0] = v;
-		sp_y[k][1] = sp_y[k][0];
-		sp_y[k][0] = y;
+		x[1] = x[0];
+		x[0] = v;
+		o[1] = o[0];
+		o[0] = y;
 		v = y;
 	}
-	/* the volume moves to its new place within about 20 ms */
-	a = (int64_t)sp_gain - sp_gain_now;
-	sp_gain_now += (int32_t)(a / 256 + (a > 0) - (a < 0));
 	v = v * sp_gain_now / 65536 * sp_ceiling / 65536;
 	/* the limiter: at once down, slowly back */
 	a = v < 0 ? -v : v;
-	sp_env = a > sp_env ? a : sp_env - (sp_env >> 13);
-	if (sp_env > (int64_t)sp_ceiling << 11) {
-		v = v * ((int64_t)sp_ceiling << 11) / sp_env;
+	sp_env[ch] = a > sp_env[ch] ? a : sp_env[ch] - (sp_env[ch] >> 13);
+	if (sp_env[ch] > (int64_t)sp_ceiling << 11) {
+		v = v * ((int64_t)sp_ceiling << 11) / sp_env[ch];
 	}
+	a = (v < 0 ? -v : v) >> 12;
+	sp_peak_out[ch] = a > sp_peak_out[ch] ? (int)a : sp_peak_out[ch];
 	return (int32_t)(v * 16);
+}
+
+/* the volume moves to its new place within about 20 ms */
+static void
+sp_gain_step(void)
+{
+	int64_t a = (int64_t)sp_gain - sp_gain_now;
+
+	sp_gain_now += (int32_t)(a / 256 + (a > 0) - (a < 0));
 }
 
 /* what lies on the timeline before to will not be played. With the lock held */
@@ -1080,7 +1117,7 @@ sp_skip(uint64_t to)
 		return;
 	}
 	for (uint64_t i = to - sp_read > SP_WAIT ? to - SP_WAIT : sp_read; i < to; i++) {
-		sp_wait_ring[i % SP_WAIT] = 0;
+		sp_wait_ring[i % SP_WAIT][0] = sp_wait_ring[i % SP_WAIT][1] = 0;
 	}
 	sp_read = to;
 }
@@ -1118,8 +1155,9 @@ sp_put_samples(uint64_t at, const int16_t *s, uint32_t frames)
 
 	sp_lock();
 	for (uint32_t i = 0; i < frames; i++, at++) {
-		int l = s[2 * i], r = s[2 * i + 1], m = (l + r) / 2;
+		int l = s[2 * i], r = s[2 * i + 1], m;
 
+		m = (l < 0 ? -l : l) > (r < 0 ? -r : r) ? (l < 0 ? -l : l) : (r < 0 ? -r : r);
 		if (at < sp_read) {
 			sp_late += m != 0;
 			continue;
@@ -1127,13 +1165,15 @@ sp_put_samples(uint64_t at, const int16_t *s, uint32_t frames)
 		if (at - sp_read >= SP_WAIT) {
 			break;
 		}
-		sp_wait_ring[at % SP_WAIT] = (int16_t)m;
-		if (m > 1 || m < -1) {
+		sp_wait_ring[at % SP_WAIT][0] = (int16_t)l;
+		sp_wait_ring[at % SP_WAIT][1] = (int16_t)r;
+		if (m > 1) {
 			sp_loud = at;
-			m = m < 0 ? -m : m;
 			sp_peak_in = m > sp_peak_in ? m : sp_peak_in;
-			wake |= !sp_awake;
-			sp_awake = 1;
+			if (!sp_awake) {
+				sp_awake = wake = 1;
+				sp_first = at;
+			}
 		}
 	}
 	sp_unlock();
@@ -1142,13 +1182,7 @@ sp_put_samples(uint64_t at, const int16_t *s, uint32_t frames)
 	}
 }
 
-static uint8_t
-sp_amp(void)
-{
-	return sn_amp == 2 ? 0x41 : 0x40;
-}
-
-/* the amplifier set up once, off and muted, out of reset */
+/* the amplifiers set up once, off and muted, out of reset */
 static int
 sp_ready(void)
 {
@@ -1158,22 +1192,40 @@ sp_ready(void)
 		v = v * 58409U >> 16;                   /* 1 dB */
 	}
 	sp_ceiling = (int32_t)v;
-	sn_reset(sn_amp == 2 ? 3 : 0, 1);
+	sp_on = 0;
+	for (int i = 0; i < 2; i++) {
+		if (sn_amp >> i & 1) {
+			sn_reset(i ? 3 : 0, 1);
+		}
+	}
 	sn_wait(10);
-	if (sa_prepare(sp_amp(), sn_amp == 2 ? 0 : 1)) {
+	for (int i = 0; i < 2; i++) {                   /* slot 0, left, is the top one's */
+		uint8_t a = (uint8_t)(0x40 + i);
+
+		if (!(sn_amp >> i & 1)) {
+			continue;
+		}
+		if (!sa_prepare(a, i ? 0 : 1) && !sn_amp_set(a, SA_GAIN, 0x1FU << 5, (uint32_t)sn_gain << 5)) {
+			sp_on |= 1 << i;
+		} else {
+			sn_reset(i ? 3 : 0, 0);
+		}
+	}
+	if (!sp_on) {
 		return -1;
 	}
-	sn_log("5: ready for iOS: speaker %d, %d dB under full scale at most, high-pass 300 Hz", sn_amp, sn_top);
+	sn_log("5: ready for iOS: speakers %d of %d, %d dB under full scale at most, gain +%d dB, high-pass 300 Hz", sp_on, sn_amp, sn_top,
+	    sn_gain);
 	return 0;
 }
 
 static void
-sp_ring_set(uint64_t at, int32_t v)
+sp_ring_set(uint64_t at, int32_t l, int32_t r)
 {
 	uint32_t o = (uint32_t)(at % SP_RING) * 8U;
 
-	*(volatile uint32_t *)(sn_ring + o) = (uint32_t)v;
-	*(volatile uint32_t *)(sn_ring + o + 4) = (uint32_t)v;
+	*(volatile uint32_t *)(sn_ring + o) = (uint32_t)l;
+	*(volatile uint32_t *)(sn_ring + o + 4) = (uint32_t)r;
 }
 
 /* the pump once. -1 = the DMA is gone */
@@ -1190,7 +1242,7 @@ sp_pump(uint64_t now_ns)
 	sp_lost = 0;
 	if (sp_last < 0 || us - sp_tick_us > 120000U) { /* the first time, or so late that the ring may have gone round */
 		for (uint32_t i = 0; i < SP_RING; i++) {
-			sp_ring_set(i, 0);
+			sp_ring_set(i, 0, 0);
 		}
 		sp_pos = SP_RING + (uint32_t)pos;
 		sp_put = sp_zeroed = sp_pos;
@@ -1200,6 +1252,17 @@ sp_pump(uint64_t now_ns)
 	}
 	sp_last = pos;
 	sp_tick_us = us;
+	sp_lock();
+	if (sp_fresh) {
+		sp_fresh = 0;
+		sp_extra = want - (int64_t)sp_first;    /* the amplifiers came on too late for the first sound */
+		sp_extra = sp_extra < 0 ? 0 : sp_extra > SP_HOLD ? SP_HOLD : sp_extra;
+	} else if (sp_extra != 0 && want > (int64_t)(sp_loud + SP_PAUSE)) {
+		sp_extra = 0;                           /* nobody hears the place change in a pause */
+		sp_synced = 0;
+	}
+	sp_unlock();
+	want -= sp_extra;
 	off = (int64_t)sp_pos + sp_base - want;
 	sp_off_by = off > SP_SLIP || off < -SP_SLIP ? sp_off_by + 1 : 0;
 	if (!sp_synced || sp_off_by >= 8) {
@@ -1214,60 +1277,99 @@ sp_pump(uint64_t now_ns)
 	sp_lock();
 	for (; sp_put < sp_pos + SP_LEAD; sp_put++) {
 		uint64_t t = (uint64_t)((int64_t)sp_put + sp_base);
-		int32_t v = 0;
+		int32_t l = 0, r = 0;
 
 		if (t >= sp_read) {
 			sp_skip(t);
-			v = sp_wait_ring[t % SP_WAIT];
-			sp_wait_ring[t % SP_WAIT] = 0;
+			l = sp_wait_ring[t % SP_WAIT][0];
+			r = sp_wait_ring[t % SP_WAIT][1];
+			sp_wait_ring[t % SP_WAIT][0] = sp_wait_ring[t % SP_WAIT][1] = 0;
 			sp_read = t + 1;
 		}
-		v = sp_dsp(v);
-		sp_ring_set(sp_put, v);
-		v = (v < 0 ? -v : v) >> 16;
-		sp_peak_out = v > sp_peak_out ? v : sp_peak_out;
+		sp_gain_step();
+		if (sp_on == 3) {
+			l = sp_dsp(0, l);
+			r = sp_dsp(1, r);
+		} else {
+			l = r = sp_dsp(0, (l + r) / 2);
+		}
+		sp_ring_set(sp_put, l, r);
 	}
 	sp_unlock();
 	for (; sp_zeroed + 64 < sp_pos; sp_zeroed++) {  /* so that a pump that stops does not leave old sound going round */
-		sp_ring_set(sp_zeroed, 0);
+		sp_ring_set(sp_zeroed, 0, 0);
 	}
 	__asm__ volatile ("dsb sy" ::: "memory");
 	return 0;
 }
 
-static void
-sp_amp_off(void)
+/* the amplifiers on, at full digital volume, or muted and off */
+static int
+sp_amps(int on)
 {
-	(void)sa_volume(sp_amp(), SA_MUTE);
-	(void)sa_power(sp_amp(), 0);
+	int asked[2] = { 0, 0 }, bad = 0;
+
+	for (int i = 0; i < 2; i++) {
+		if (sp_on >> i & 1) {
+			if (!on) {
+				(void)sa_volume((uint8_t)(0x40 + i), SA_MUTE);
+			}
+			asked[i] = sa_power_ask((uint8_t)(0x40 + i), on);
+		}
+	}
+	for (int i = 0; i < 2; i++) {
+		if (sp_on >> i & 1) {
+			bad |= sa_power_see((uint8_t)(0x40 + i), on, asked[i]);
+		}
+	}
+	for (int i = 0; on && !bad && i < 2; i++) {
+		if (sp_on >> i & 1) {
+			bad |= sa_volume((uint8_t)(0x40 + i), 0);
+		}
+	}
+	return bad;
 }
 
-/* from the first sound to 3 s after the last. -1 = not again in this boot */
+/* the fault flags of the amplifiers; -1 = one does not answer */
+static int
+sp_faulty(uint32_t st[2])
+{
+	int bad = 0;
+
+	for (int i = 0; i < 2; i++) {
+		if (sp_on >> i & 1) {
+			bad |= sn_amp_rd((uint8_t)(0x40 + i), SA_IRQ1, &st[i]) || (st[i] & SA_FAULTS);
+		}
+	}
+	return bad ? -1 : 0;
+}
+
+/* from the first sound to 10 s after the last. -1 = not again in this boot */
 static int
 sp_session(void)
 {
-	uint64_t t0 = sn_now_us();
-	uint32_t st = 0, given = sp_given, late = sp_late, ticks = 0;
+	uint64_t t0 = sn_now_us(), told = t0;
+	uint32_t st[2] = { 0, 0 }, given = sp_given, late = sp_late, ticks = 0, on_us;
 	int slips = sp_slips, r = 0, why = 0, show = sp_shown < 24;
 
 	sp_shown++;
 	sp_last = -1;
 	sp_lost = 0;
-	sp_peak_out = 0;
+	sp_extra = 0;
+	sp_fresh = 1;
+	sp_peak_out[0] = sp_peak_out[1] = 0;
 	memset(sp_x, 0, sizeof(sp_x));
 	memset(sp_y, 0, sizeof(sp_y));
-	sp_env = 0;
-	sp_gain_now = 0;
-	if (sa_power(sp_amp(), 1) || sa_volume(sp_amp(), 0)) {
+	sp_env[0] = sp_env[1] = 0;
+	sp_gain_now = (int32_t)sp_gain;
+	if (sp_amps(1)) {
 		why = 1;
 	}
-	if (show) {
-		sn_log("5: sound begins, amplifier on in %u us, volume %u of 65536", (uint32_t)(sn_now_us() - t0), sp_gain);
-	}
+	on_us = (uint32_t)(sn_now_us() - t0);
 	while (!why && !sn_quiet) {
 		if (sp_pump(sp_now_ns())) {
 			why = 2;
-		} else if (++ticks % 20 == 0 && (sn_amp_rd(sp_amp(), SA_IRQ1, &st) || (st & SA_FAULTS))) {
+		} else if (++ticks % 20 == 0 && sp_faulty(st)) {
 			why = 1;
 		} else {
 			sp_lock();
@@ -1277,6 +1379,15 @@ sp_session(void)
 			}
 			sp_unlock();
 		}
+		if (ticks == 1 && show) {
+			sn_log("5: sound begins, amplifiers on in %u us, held back %d ms, volume %u of 65536", on_us, (int)(sp_extra / 48), sp_gain);
+		}
+		if (!why && sn_now_us() - told > 15000000U && sp_told < 30) {   /* how it goes: a recovery reboot leaves no last line */
+			told = sn_now_us();
+			sp_told++;
+			sn_log("5: %u s: %u late, %d slips, peak %d in, %d %d out, held back %d ms", (uint32_t)((told - t0) / 1000000U), sp_late - late,
+			    sp_slips - slips, sp_peak_in, sp_peak_out[0], sp_peak_out[1], (int)(sp_extra / 48));
+		}
 		if (!why) {
 			sn_wait(10);
 		}
@@ -1284,9 +1395,9 @@ sp_session(void)
 	if (sn_quiet) {
 		return -1;
 	}
-	sp_amp_off();
+	(void)sp_amps(0);
 	if (why == 1 || why == 2) {
-		sn_log("5: %s, amplifier status %08x, DMA %08x", why == 1 ? "amplifier fault" : "the DMA stopped", st,
+		sn_log("5: %s, amplifiers %08x %08x, DMA %08x", why == 1 ? "amplifier fault" : "the DMA stopped", st[0], st[1],
 		    sn_rd(sn_abox, SN_RDMA + 0x30));
 		r = why == 2 || ++sp_faults >= 3 ? -1 : 0;
 		sp_lock();
@@ -1295,8 +1406,9 @@ sp_session(void)
 		sn_wait(1000);
 	}
 	if (show || why != 3) {
-		sn_log("5: sound ends after %u ms: %u frames given, %u late, %d slips, peak %d in, %d out", (uint32_t)((sn_now_us() - t0) / 1000),
-		    sp_given - given, sp_late - late, sp_slips - slips, sp_peak_in, sp_peak_out);
+		sn_log("5: sound ends after %u ms: %u frames given, %u late, %d slips, peak %d in, %d %d out",
+		    (uint32_t)((sn_now_us() - t0) / 1000), sp_given - given, sp_late - late, sp_slips - slips, sp_peak_in, sp_peak_out[0],
+		    sp_peak_out[1]);
 	}
 	sp_peak_in = 0;
 	return r;
@@ -1525,8 +1637,15 @@ s21_sound_start(void)
 		return;
 	}
 	PE_parse_boot_argn("s21sndtop", &sn_top, sizeof(sn_top));
-	if (sn_top < 6 || sn_top > 40) {
+	if (sn_top < 4 || sn_top > 40) {
 		sn_top = 12;
+	}
+	PE_parse_boot_argn("s21sndgain", &sn_gain, sizeof(sn_gain));
+	if (sn_gain < 0 || sn_gain > 8) {
+		sn_gain = 0;
+	}
+	if (sn_amp < 1 || sn_amp > (sn_level == 5 ? 3 : 2)) {
+		sn_amp = 1;
 	}
 	PE_parse_boot_argn("s21sndamp", &sn_amp, sizeof(sn_amp));
 	PE_parse_boot_argn("s21sndwait", &sn_wait_s, sizeof(sn_wait_s));
