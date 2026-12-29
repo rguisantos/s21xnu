@@ -5,9 +5,10 @@ Full write-up, in Portuguese: `docs/calor.md`. Owner: the phone gets very hot ev
 - **Log 157, kit 4 without deep rest (observed).** No hang, no stutter (owner). Lock screen, 0 pictures: 3273 mW, 61 C; with coreduetd capped 2954 and 3059 mW before
   a touch; idle Home Screen 3262 mW, 62 C, ~12 pictures/s; in use 4745 mW, 81 C, 86 at most (as kit 3). Memory at 676 MHz, big cores counted at 532 MHz.
 - **Kit 5** (not run). Found in code and logs: S-Boot leaves DECON0's hardware trigger unmasked, so 1440x3200 goes from memory to the panel on every TE (120.5/s) with
-  nothing new to show; GLOBAL_CON was mid-transfer in 15 of 20 samples. Samsung masks it after each frame. `s21panel=1` (SweetMali.cpp `s21_panel_*`): open before a
+  nothing new to show; GLOBAL_CON was mid-transfer in 15 of 20 samples (taken right after a copy, so no average). Samsung masks it after each frame. `s21panel=1` (SweetMali.cpp `s21_panel_*`): open before a
   copy, masked 25 ms after it, open once a second anyway. `s21int=200000`: ACPM domain 1 (INT) was never set; now slow while the memory is at its floor. Phase
   `memory 421` for 30 s only. `pictures, N sent` reads DECON FRAME_COUNT (0x4); `buses MHz` and `gating` read CMU_TOP and the CMUs' CONTROLLER_OPTION. The size of the saving is a guess.
+  Built: run 52627587643 on 8d27205 (macos-15-intel), SUCCESS, every check; kernel `93ceba2d2280fa00…`, small artifact `kernel-52627587643`. Next: pack calor-5.zip.
 - **Log 156, kit 3 (observed).** No hang, no flicker, Wi-Fi held (owner). as kit 2 4114 mW, cache follows 3703, memory low 3677, wifi rests 3657; idle after
   3.7 W at 69 C; in use 4.6 W, 80-84 C, 89 C at most; first minute 4.9 W, 82 C at most. The memory never went under 1352: coreduetd keeps one A55 over 85 %.
   The ACPM `get` answers the boot's value for dsu/cl0/cl1/cl2 (2075 MHz counted while it said 1040): only mif and g3d can be read back.

@@ -22,7 +22,7 @@ Observado. Não travou nem engasgou (dito por Romário).
 
 **Achado no código e nos logs.** O bootloader deixa o controlador de tela (DECON) com o disparo por hardware aberto. A cada sinal do painel, 120 por segundo, ele
 lê 1440 x 3200 pontos da memória e envia tudo de novo, mesmo sem imagem nova. O log 157 tem 0 imagens na tela bloqueada e 120,5 sinais por segundo. Nos 20
-registros de `GLOBAL_CON` dos logs, havia envio em andamento em 15. O painel tem memória própria e não precisa disso: o driver da Samsung fecha o disparo depois
+registros de `GLOBAL_CON` dos logs, havia envio em andamento em 15 (lidos logo depois de uma cópia, então isso não diz a média). O painel tem memória própria e não precisa disso: o driver da Samsung fecha o disparo depois
 de cada quadro (`decon_reg_set_trigger`). Quanto isso gasta ainda não foi medido.
 
 | Mudança | Argumento | Como |
@@ -273,3 +273,5 @@ Pacote `calor-2.zip`: SHA-256 `fa93b51f2e8ab55bbc265b8921acd4a72cd630b90c5cc2185
 Kernel do kit 3 compilado em 29/12/2026 na run 52551319410 (947b94f): SHA-256 `b5357b5dc4c7900282fc861eaf491e7391a9da2e2b7b5bfd89e0cbbadc62f237`.
 
 Pacote `calor-3.zip`: SHA-256 `2a1f95b04e29e6ecfa767a476ae3ff8a1abcc2e4214f718edf6c4034571d8b56`.
+
+Kernel do kit 5 compilado em 29/12/2026 na run 52627587643 (8d27205): SHA-256 `93ceba2d2280fa00ca974c087520a2a6cf48ded7c165cc520cf0503725c71fd2`.
