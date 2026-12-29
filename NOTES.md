@@ -10,7 +10,8 @@ Full write-up, in Portuguese: `docs/conversor-422.md`. Independent of the heat k
   right size on refused transfers, two missing bounds checks. `s21sc422=` 1 formats, 2 messages, 3 both (default).
 - Host tests: `tools/test_conversor.py` (real code from the patches, sanitizers, older formats byte for byte). Packer: `tools/pack_conversor.py`.
 - **Not known:** how CoreAnimation draws a `422f` surface on our GL layer. It has never been given one before. Nothing ties this to the empty App Store sheet.
-- Next: kernel run, owner downloads `kernel-RUN`, `pack_conversor.py`, his test after "Calor 4, repouso profundo", read `S21CONV1` in the log.
+- Built: run 52629111427 on c53f51e, kernel `f93ac34e5d91ee0a…`, every check passed.
+- Next: owner downloads `kernel-RUN`, `pack_conversor.py`, his test after "Calor 4, repouso profundo", read `S21CONV1` in the log.
 
 ## Silent audio output for iOS (2026-12-28, branch claude/audio-mudo on top of claude/kit128-duet; WORKS on the phone, log 142)
 Full write-up, in Portuguese: `docs/audio-mudo.md`. YouTube in Safari stands at its first picture (owner, boot of log 139): no audio device, no clock.

@@ -2,6 +2,8 @@
 
 Estado em 29/12/2026: escrito e testado no computador. **Nada disto rodou no aparelho.** Ramo `claude/conversor-422`, sobre `claude/audio-mudo`.
 
+Kernel compilado na run 52629111427 (commit c53f51e): SHA-256 `f93ac34e5d91ee0afec4a85fffbc85361c6c58da8eb7130ab060828e26157b67`.
+
 ## O que os logs mostram
 
 Os dez pedidos do Safari no log 157 foram recusados, todos com o mesmo motivo: `format BGRA(0 planes, bpe 4) -> 422f(2 planes, bpe 4) not handled`. O contador vai
