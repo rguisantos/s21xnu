@@ -45,6 +45,52 @@ de hardware, a disponibilidade de builds antigas ou a elegibilidade da conta.
 | A ficha abre no app e a capa fica vazia | Investigar o carregamento da capa. A ficha já demonstra que o app consegue exibir parte do catálogo. |
 | A ficha abre e Obter falha | Registrar a etapa e o texto do erro. Tratar login, download, instalação e primeira abertura separadamente. |
 
+## Comparação com outros ports (29/12/2026)
+
+| Projeto / fonte primária | Resultado verificável |
+| --- | --- |
+| [iDroid #804](https://github.com/tiann/iDroid/issues/804), [PR #1192](https://github.com/tiann/iDroid/pull/1192) | O preparo removia jobs da loja. Mantê-los sob demanda corrigiu as buscas XPC ausentes e permitiu renderizar a aba Hoje em um teste. O conteúdo ainda parava de carregar. A correção entrou em 13/12. |
+| [iDroid #859](https://github.com/tiann/iDroid/issues/859) | Após essa correção, ainda houve relatos de “Cannot connect” com Safari funcionando (0.7.1 e 0.8). |
+| [iDroid #210](https://github.com/tiann/iDroid/issues/210) | O teste no guest diferenciou falha persistente de getaddrinfo, requisições NSURLSession bem-sucedidas e reachability intermitente. A arquitetura de rede do iDroid é diferente da nossa. |
+| [iDroid #5284](https://github.com/tiann/iDroid/issues/5284) | Um participante relatou busca e instalação concluída e abertura após reinício, em ambiente modificado por extensão externa. O mantenedor não demonstrou que isso funciona na instalação padrão. Não é uma correção XNU transplantável. |
+| [Scion / Galaxy S9](https://scion-project.github.io/) | Declara que App Store e Apple ID não fazem parte do port. |
+| [ios-sweet](https://github.com/dipa-studio/ios-sweet) | README declara que a imagem original tem apenas os apps de sistema. |
+| [Galaxy XCover 5](https://hackios.appaiproxy.com/device/xcover-5) | O registro público não demonstra catálogo completo. |
+| [Galaxy S20](https://www.reddit.com/r/hackios/comments/1xwpj31/ios_165_on_android_galaxy_s20_working/) | Autor relata vários recursos funcionais. Não há demonstração pública verificável de catálogo completo e instalação normal da loja neste post. |
+
+Nenhuma dessas referências demonstra, de forma independente e reproduzível,
+todo o catálogo nativo com o iOS 16.7.16 em hardware equivalente ao S21 Ultra.
+O caso mais útil é o #804 porque identifica uma falha concreta de configuração
+antes da camada de download. Não copiar alterações de autenticação, licenciamento
+ou identidade de aparelho de outros projetos.
+
+### Contraprova no S21, sem alterar o sistema
+
+No código desta branch e no ramo recente de kits, `tools/s21-root-fixes.py`
+não lista amsaccountsd, appstored, itunesstored ou jetpackassetd em REMOVE.
+Outras dependências já foram excluídas para evitar ciclos de falhas no passado.
+Isso não prova que os quatro jobs estejam presentes no cache efetivo do telefone.
+A partir do cache atual (uma cópia local de System/Library/xpc/launchd.plist),
+compare com outra cópia da imagem original do mesmo build 20H392, se disponível.
+
+```sh
+python3 tools/s21_store_jobs.py /caminho/privado/launchd-atual.plist \
+  --baseline /caminho/privado/launchd-original.plist
+```
+
+`--baseline` é opcional. Se já houver cópias locais de plists de jobs
+desabilitados, passe `--disabled arquivo.plist` para cada uma. A ferramenta
+só lê arquivos e imprime estados dos rótulos selecionados, contagens de
+MachServices e diferenças de presença. Não grava nada nem carrega jobs.
+Uma declaração presente não demonstra que o serviço responde. Um override
+ausente ou não fornecido é desconhecido, e uma diferença em relação ao original
+não é autorização para reativar um serviço. Não publique os plists brutos.
+
+O próximo teste é reproduzir o problema dentro de uma aplicação própria,
+com consultas a um host público por getaddrinfo e NSURLSession, mantendo a
+validação TLS normal. Compare com a abertura da ficha via Safari e a busca da
+App Store, para separar DNS, reachability, serviço indisponível e renderização.
+
 ## Coleta opcional do XNU
 
 O patch `0145-s21-store-catalog.patch` usa os arquivos C gerados pelos scripts
@@ -111,6 +157,7 @@ visto na tela permite decidir onde investigar em seguida.
 ```sh
 python3 tools/test_store_catalog.py
 python3 tools/test_store_report.py
+python3 tools/test_store_jobs.py
 # O teste abaixo usa Playwright com WebKit e respostas simuladas.
 python3 tools/test_store_web.py
 ```

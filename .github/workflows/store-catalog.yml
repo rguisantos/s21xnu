@@ -22,6 +22,7 @@ jobs:
         run: |
           CC=clang python3 tools/test_store_catalog.py
           python3 tools/test_store_report.py
+          python3 tools/test_store_jobs.py
       - name: Check the TCP changes against Apple's matching XNU revision
         run: |
           git init -q "$RUNNER_TEMP/xnu"
