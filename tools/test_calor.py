@@ -22,7 +22,7 @@ def run(src, name):
         c, exe = os.path.join(d, 't.c'), os.path.join(d, 't')
         with open(c, 'w') as f:
             f.write(src)
-        subprocess.run([CC, '-std=gnu11', '-Wall', '-Wno-unused-function', '-Wno-unused-variable', '-O1', '-o', exe, c], check=True)
+        subprocess.run([CC, '-std=gnu11', '-Wall', '-Wno-unused-function', '-Wno-unused-variable', '-Wno-format', '-O1', '-o', exe, c], check=True)
         r = subprocess.run([exe], capture_output=True, text=True)
         if r.returncode:
             raise SystemExit('%s: %s' % (name, r.stderr))
@@ -56,6 +56,7 @@ enum { TH_MODE_REALTIME = 1, TH_MODE_FIXED, TH_MODE_TIMESHARE };
 enum { TH_WAIT = 1, TH_RUN = 4, TH_IDLE = 0x80 };
 #define BASEPRI_UTILITY 20
 #define BASEPRI_DEFAULT 31
+#define BASEPRI_USER_INITIATED 37
 #define PROCESSOR_NULL ((processor_t)0)
 #define KERN_SUCCESS 0
 #define VM_MAP_NULL ((vm_map_t)0)
@@ -102,7 +103,7 @@ static struct thread th[NT];
 static thread_t queue[8][NT]; static int nq[8]; static thread_t mainq[NT]; static int nm;   /* bound queues, clutch */
 static int wants(thread_t t) {
 	int p = t->base_pri > t->sched_pri ? t->base_pri : t->sched_pri;
-	return t->task != kernel_task && t->sched_mode == TH_MODE_TIMESHARE && p <= (t->task == &tasks[2] ? 31 : 20);
+	return t->task != kernel_task && t->sched_mode == TH_MODE_TIMESHARE && p <= (t->task == &tasks[2] ? 37 : 20);
 }
 static void check(void) {
 	long c[8] = { 0 };
@@ -281,19 +282,95 @@ for want in ('want = sweet_thermal_cap && g2_quiet && d->cool ? 1 : 0;', 'while 
     assert want in gov, want
 assert 's21_cool_step(cs);' in new_side('bsd/dev/sweet_tmu.c')
 
-# ---- 3. the phases: one thing changes at a time, and all of it is put back ----
+# ---- 3. the phases: idle first, what goes off stays off, the memory last and with the kept lines already written ----
 mon = new_side('bsd/dev/s21_cool_mon.c')
 body = mon[mon.index('sweet_mali_log_str("crash:cool phases start'):mon.index('crash:cool phases over')]
-order = ['set_bits(0)', 's21_cool_phase(1, 0)', 'cl_phase("before")', 'set_bits(bits)', 's21_cool_phase(2, 0)', 'cl_phase("fixed")', 's21_cool_dark(1)',
-         'cl_phase("dark")', 's21_cool_dark(0)', 'cl_phase("fixed again")', 's21_cool_phase(2, 1)', 'cl_phase("memory")', 's21_cool_phase(0, 1)']
+order = ['cl_phase("idle 1")', 'cl_phase("idle 2")', 's21_cool_pd(step[i].bit)', 'cl_phase(step[i].what)', 's21_cool_dark(1)', 'cl_phase("dark")',
+         's21_cool_dark(0)', 'cl_phase("bright")', 'sweet_mali_keep_dump()', 's21_cool_guard(20)', 's21_cool_phase(2, 1)', 's21_cool_guard(0)',
+         'cl_phase("memory")', 's21_cool_phase(0, 1)']
 at = [body.index(o) for o in order]
 assert at == sorted(at), order
 assert '= sweet_bl_lab ? 1 : dbv;' in new_side('iokit/Kernel/arm/SweetFramebuffer.cpp')
-# the blocks of the chip are only read
-pd = mon[mon.index('cl_domains(void)'):mon.index('/* one phase')]
-assert pd.count('volatile') == 1 and '= *' not in pd.replace('== want', '')
 print('phases ok')
+
+# ---- 4. the power-off of unused blocks, against a made-up chip ----
+pd = re.sub(r'^#include .*\n', '', new_side('bsd/dev/s21_cool_pd.c'), flags=re.M)
+a, b = pd.index('static uint64_t\npd_call('), pd.index('static inline uint32_t\npd_rd(')
+pd = pd[:a] + 'static uint64_t pd_call(int, uint64_t, uint64_t, uint64_t, uint64_t, uint64_t *);\n' + pd[b:]
+# every access goes through the model, so the order can be checked
+pd = pd.replace('	return *(volatile uint32_t *)(base + off);', '	return model_rd(base, off);')
+pd = pd.replace('	*(volatile uint32_t *)(base + off) = v;\n	__asm__ volatile ("dsb sy" ::: "memory");', '	model_wr(base, off, v);')
+assert pd.count('model_') == 2
+CHIP = r"""
+#define ARM64_BOARD_CONFIG_SWEET 1
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+typedef uintptr_t vm_offset_t, vm_size_t; typedef struct processor { int id; } *processor_t; typedef void *event_t;
+#define PROCESSOR_NULL ((processor_t)0)
+#define THREAD_UNINT 0
+#define THREAD_CONTINUE_NULL ((void *)0)
+#define NSEC_PER_MSEC 1000000
+static struct processor cpus[8]; processor_t processor_array[8]; static processor_t bound;
+static uint32_t pmu[0x4000 / 4]; static int guard, guard_cpu, refuse, monitor_no, told, kept, cmu_done, lines, order[32], norder; static uint32_t told_smc;
+static struct { uint32_t base; uint32_t conf, parent; } chip[] = {      /* parents from the device tree's pd- nodes */
+	{ 0x19a00000, 0x2b80, 0x2b00 }, { 0x19900000, 0x2b00, 0x2a80 }, { 0x19800000, 0x2a80, 0x2c80 }, { 0x17c00000, 0x2c80, 0 },
+	{ 0x16900000, 0x2200, 0x2180 }, { 0x16800000, 0x2180, 0x1f00 }, { 0x16600000, 0x1f00, 0 }, { 0x18000000, 0x3300, 0x2700 },
+	{ 0x15c00000, 0x2700, 0 }, { 0x17500000, 0x1f80, 0x2600 }, { 0x17400000, 0x2600, 0 }, { 0x16e00000, 0x3100, 0x1e80 },
+	{ 0x17000000, 0x1e80, 0 }, { 0x17a00000, 0x3200, 0x3180 }, { 0x17800000, 0x3180, 0 }, { 0x17700000, 0x2d00, 0 },
+	{ 0x18800000, 0x2800, 0 }, { 0x18600000, 0x2780, 0 }, { 0x18900000, 0x2680, 0 } };
+#define CHIPS (sizeof(chip) / sizeof(chip[0]))
+static vm_offset_t ml_io_map_(vm_offset_t a, vm_size_t n) { assert(n == 0x4000); return a; }
+#define ml_io_map ml_io_map_
+static int on(uint32_t conf) { return pmu[(conf + 4) / 4] & 1; }
+static uint32_t model_rd(vm_offset_t b, uint32_t off) {
+	if (b == 0x15860000) return pmu[off / 4];
+	for (unsigned i = 0; i < CHIPS; i++) if (chip[i].base == b) { assert(on(chip[i].conf)); return 0x01000001; }   /* an off block must not be touched */
+	assert(0); return 0; }
+static void model_wr(vm_offset_t b, uint32_t off, uint32_t v) {
+	assert(guard && bound && bound->id < 4 && bound->id != guard_cpu);
+	if (b == 0x15860000) {
+		for (unsigned i = 0; i < CHIPS; i++) if (chip[i].conf == off) {
+			if ((v & 1) == 0) {
+				assert(told_smc == chip[i].base + 0x10204 && cmu_done);
+				for (unsigned k = 0; k < CHIPS; k++) if (chip[k].parent == off) assert(!on(chip[k].conf));  /* children first */
+				order[norder++] = off;
+			}
+			pmu[off / 4] = v; if ((int)off != refuse || (v & 1)) pmu[off / 4 + 1] = (pmu[off / 4 + 1] & ~1u) | (v & 1);
+			told_smc = 0; cmu_done = 0; return; }
+		assert(0); }
+	for (unsigned i = 0; i < CHIPS; i++) if (chip[i].base == b) { assert(on(chip[i].conf) && told_smc); if (off == 0x800) { assert(!(v >> 24 & 1)); cmu_done = 1; } else assert((v & 7) == 4); return; }
+	assert(0); }
+static uint64_t pd_call(int monitor, uint64_t f, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t *second) {
+	if (f == 0xC6000109ULL) return 0xfffff;
+	if (monitor) { assert(f == 0x82000410ULL && a1 == 0 && a3 == 2); told++; told_smc = (uint32_t)a2; *second = 5; return (int)a2 == monitor_no ? 7 : 0; }
+	assert(f == 0xC6000108ULL && a1 == 0 && a2 == 5 && told_smc); kept++; return 0; }
+static void sweet_mali_log_str(const char *s) { assert(!strncmp(s, "crash:cool ", 11)); lines++; }
+static void s21_cool_guard(uint32_t s) { guard = s != 0; guard_cpu = bound ? bound->id : -1; }
+static processor_t thread_bind(processor_t p) { processor_t o = bound; bound = p; return o; }
+static int thread_block(void *c) { return 0; }
+static int assert_wait_timeout(event_t e, int i, uint32_t n, uint32_t s) { return 0; }
+#define extern static __attribute__((unused))
+""" + pd.replace('extern processor_t processor_array[];\n', '') + r"""
+#undef extern
+static void all_on(void) { memset(pmu, 0xff, sizeof(pmu)); norder = told = kept = 0; pd_stop = 0; }
+int main(void) {
+	for (int i = 0; i < 8; i++) { cpus[i].id = i; processor_array[i] = &cpus[i]; }
+	all_on();
+	assert(s21_cool_pd(1) == 7 && s21_cool_pd(2) == 9 && s21_cool_pd(4) == 3 && told == 19 && kept == 19 && norder == 19);
+	assert(!guard && !bound);
+	for (uint32_t c = 0x1880; c < 0x3380; c += 0x80) { int ours = 0; for (unsigned i = 0; i < CHIPS; i++) ours |= chip[i].conf == c; assert(on(c) == !ours); }
+	assert(s21_cool_pd(1) == 0 && told == 19);                      /* twice does nothing */
+	all_on(); monitor_no = 0x17c10204; assert(s21_cool_pd(1) == 6 && on(0x2c80)); monitor_no = 0;       /* the monitor says no: left on */
+	all_on(); refuse = 0x2600; assert(s21_cool_pd(2) == 3 && on(0x2600) && (pmu[0x2600 / 4] & 1) && on(0x1e80));  /* it refuses: on again, stop */
+	assert(s21_cool_pd(4) == 0 && on(0x2780) && !guard && !bound);
+	printf("blocks ok: 19 off, children first, monitor and hypervisor told, a refusal stops it\n");
+	return 0;
+}
+"""
+run(CHIP, 'blocks')
 # sweet_mali.c keeps a line by its first word; the "dvfs" room is full before the phases begin
-for f in ('bsd/dev/s21_cool_mon.c', 'osfmk/kern/s21_cool.c', 'bsd/dev/sweet_mali.c'):
+for f in ('bsd/dev/s21_cool_mon.c', 'osfmk/kern/s21_cool.c', 'bsd/dev/sweet_mali.c', 'bsd/dev/s21_cool_pd.c'):
     assert '"dvfs cool' not in new_side(f), f
 print('kept lines ok')

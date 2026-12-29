@@ -1,6 +1,40 @@
 # Menos calor no iOS do S21 Ultra (`s21cool`)
 
-Estado em 29/12/2026: **não rodou no aparelho**. Ramo `claude/calor-1`, sobre `claude/audio-mudo` (217db2f), patch `0280`.
+Estado em 29/12/2026: o kit 1 rodou (log 154) e **quase não esfriou**; o kit 2 ainda não rodou. Ramo `claude/calor-1`, sobre `claude/audio-mudo` (217db2f), patch `0280`.
+
+## Log 154: o kit 1 no aparelho (29/12/2026, 09:33)
+
+Observado, com o aparelho parado:
+
+| Fase | Potência média | Processador |
+|---|---|---|
+| `before` (0280 desligado) | 5674 mW | 87 °C |
+| `fixed` | 5495 mW | 87 °C |
+| `dark` (tocada no meio, não vale) | 5395 mW; as leituras de antes do toque, 4974 e 4999 | 87 °C |
+| `fixed again` | 5590 mW | 89 °C |
+
+- A correção poupou 0,1 a 0,2 W, quase o tamanho da variação entre duas fases iguais. A temperatura não caiu: 89 a 92 °C parado, 93 °C no fim.
+- Nem a 533 MHz, no passo 5 (391 a 422 s), a potência caiu: 5,4 a 5,8 W. O processador não é a maior parte.
+- Tela: cerca de 0,5 W (dedução, pelas duas leituras de antes do toque).
+- `blocks on` traz os 27 domínios lidos, e `blocks off`, nenhum: câmera, NPU, visão, decodificador, áudio e USB, todos ligados desde o bootloader.
+- Logo que o kernel sobe, com o processador a 42 a 50 °C, saem 2,1 a 2,4 W (logs 142 e 153). O resto aparece com o iOS rodando e o chip quente.
+- `coreduetd` gira em prioridade 37, lendo o `BiomeStreams`. O limite do 0280 era 31, e ele ficou nos núcleos grandes.
+
+## Kit 2 (`s21pd`, `bsd/dev/s21_cool_pd.c`)
+
+| Bit | Desliga |
+|---|---|
+| 1 | NPU (`npu10`, `npu01`, `npu00`, `npus`) e visão (`vpd1`, `vpd0`, `vpc`) |
+| 2 | Câmera (`yuvpp`, `mcsc`, `dns`, `itp`, `taa`, `csis`, `mcfp1`, `mcfp0`, `lme`) |
+| 4 | Decodificador (`mfc1`, `mfc0`) e memória a memória (`m2m`) |
+
+- Ordem do kernel da Samsung: filho antes do pai, aviso ao EL3 (SMC `0x82000410`), estado da S2MPU guardado (HVC `0xC6000108`), controlador de relógio
+  do bloco, `CONFIGURATION` no PMU, espera do `STATUS`. Se um bloco recusa, volta a ligado e nada mais é tentado.
+- Um bloco desligado só volta no próximo reinício. **Kits de câmera e de vídeo pelo chip não podem ligar o bit deles.**
+- Enquanto um passo roda, um relógio em outro núcleo reinicia na recovery se ele travar por 15 a 20 s, e o log fica. Não foi provado no aparelho.
+- Ficam ligados: tela, USB, áudio, GPU, `ssp` (segurança) e `vts`.
+- Fases do `s21coolab=1` agora: `idle 1`, `idle 2`, `npu off`, `camera off`, `codec off`, `dark`, `bright` e `memory`. Cerca de 4 minutos, a partir dos 150 s.
+- Os serviços da lista (mais o `amsengagementd`) vão para os núcleos pequenos até a prioridade 37.
 
 ## O que os logs 131 a 152 mostram
 
@@ -45,7 +79,7 @@ Nenhuma tensão é escrita e nenhuma velocidade sobe. Os passos de temperatura, 
 | `s21coolab=1` | As fases abaixo |
 | `s21mif=<kHz>` | Memória nessa velocidade, 1352000 a 3172000. Desligado por padrão |
 
-### Fases (`s21coolab=1`)
+### Fases do kit 1
 
 Começam 150 s depois do início, sem cabo e sem toque há 20 s. Cada uma dura 30 s e dá a potência média de 22 leituras:
 
@@ -61,10 +95,10 @@ Começam 150 s depois do início, sem cabo e sem toque há 20 s. Cada uma dura 3
 
 ## Testar
 
-`python3 tools/pack_calor.py kit128.zip kernel-RUN.zip calor-1.zip` monta o pacote do app: "Calor, teste 1", "Calor, teste 2 (memória mais lenta)" e "Kit 128
+`python3 tools/pack_calor.py kit128.zip kernel-RUN.zip calor-2.zip` monta o pacote do app: "Calor 2", "Calor 2, sem mexer na memória" e "Kit 128
 (voltar)". Os passos estão no LEIA-ME do pacote. Nada fica gravado no iOS.
 
-Riscos: no teste 1, lentidão ou reinício, porque o escalonador muda. No teste 2, travar na troca de velocidade da memória.
+Riscos: travar ou reiniciar quando um bloco é desligado, ou na troca de velocidade da memória.
 
 Este kit não tem o som no alto-falante nem o vídeo pelo chip. Juntam-se depois, se ele passar.
 

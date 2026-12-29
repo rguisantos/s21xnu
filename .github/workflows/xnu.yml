@@ -241,6 +241,8 @@ jobs:
           grep -q 's21_cool_gauge(int' dxb/xnu/bsd/dev/sweet_max77705.c
           for s in 'S21COOL1 clocks' 'crash:cool %us %d mW' 'crash:cool phase %s' 'crash:cool blocks %s'; do LC_ALL=C grep -aqF "$s" $K; done
           xcrun nm $K | grep '_s21_cool_setrun' > /dev/null
+          grep -q 's21_cool_guard(uint32_t secs)' dxb/xnu/bsd/dev/sweet_mali.c
+          for s in 'crash:cool S21COOL2 group' 'camera off' 'crash:cool off > %s'; do LC_ALL=C grep -aqF "$s" $K; done
 
       - name: Verify Kit 77 extended GPU pool
         if: github.ref_name == 'codex/ci-kit77' || github.ref_name == 'codex/ci-kit84' || github.ref_name == 'codex/ci-kit85'
