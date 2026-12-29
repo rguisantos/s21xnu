@@ -4,6 +4,8 @@ Estado em 29/12/2026: escrito e testado no computador. **Nada disto rodou no apa
 
 Kernel compilado na run 52629111427 (commit c53f51e): SHA-256 `f93ac34e5d91ee0afec4a85fffbc85361c6c58da8eb7130ab060828e26157b67`.
 
+Pacote `conversor-1.zip`: SHA-256 `683d4f62828cc48ac04395f0160b6d20e9215978c34339aef7b5202d2582c817`. Imagem `85794827c6d1f85c…`, volta ao Kit 128 `e5c642605c85832b…`.
+
 ## O que os logs mostram
 
 Os dez pedidos do Safari no log 157 foram recusados, todos com o mesmo motivo: `format BGRA(0 planes, bpe 4) -> 422f(2 planes, bpe 4) not handled`. O contador vai
