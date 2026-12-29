@@ -22,7 +22,7 @@ def run(src, name):
         c, exe = os.path.join(d, 't.c'), os.path.join(d, 't')
         with open(c, 'w') as f:
             f.write(src)
-        subprocess.run([CC, '-std=gnu11', '-Wall', '-Wno-unused-function', '-Wno-unused-variable', '-Wno-format', '-O1', '-o', exe, c], check=True)
+        subprocess.run([CC, '-pthread', '-std=gnu11', '-Wall', '-Wno-unused-function', '-Wno-unused-variable', '-Wno-format', '-O1', '-o', exe, c], check=True)
         r = subprocess.run([exe], capture_output=True, text=True)
         if r.returncode:
             raise SystemExit('%s: %s' % (name, r.stderr))
@@ -317,6 +317,48 @@ order = ['s21_cool_run_on(0);', 's21_cool_guard(25);', 's21_c2_set(mask)', 'cl_p
 at = [deep.index(o) for o in order]
 assert at == sorted(at), order
 assert "bigbusy >= 85, now);\n" in gov and 'maxbusy >= 85, now)' not in gov
+
+# coreduetd's system calls: counted by number, error and command from many threads, the most asked first, names of failures
+CALLS = r"""
+#include <assert.h>
+#include <pthread.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#define NSEC_PER_SEC 1000000000ULL
+#define relaxed 0
+#define os_atomic_load(p, o) __atomic_load_n(p, __ATOMIC_RELAXED)
+#define os_atomic_inc(p, o) __atomic_add_fetch(p, 1, __ATOMIC_RELAXED)
+#define os_atomic_inc_orig(p, o) __atomic_fetch_add(p, 1, __ATOMIC_RELAXED)
+#define os_atomic_cmpxchg(p, a, b, o) ({ uint64_t e_ = (a); __atomic_compare_exchange_n(p, &e_, (b), 0, __ATOMIC_RELAXED, __ATOMIC_RELAXED); })
+typedef uint64_t user_addr_t;
+static uint64_t clock_ns = 61 * NSEC_PER_SEC;
+static uint64_t mach_absolute_time(void) { return clock_ns; }
+static void absolutetime_to_nanoseconds(uint64_t a, uint64_t *o) { *o = a; }
+static int copyinstr(user_addr_t a, char *b, size_t n, size_t *l) { if (a < 4096) return 14; snprintf(b, n, "%s", (char *)a); return 0; }
+static char all[4096]; static int lines;
+static void sweet_mali_log_str(const char *s) { assert(strlen(s) < 190); lines++; strncat(all, s, sizeof(all) - strlen(all) - 2); strcat(all, "\\n"); }
+""" + cut(mon, '#define CM_SC 64', '\tsweet_mali_log_str(ln);\n}\n\nstatic void\ncm_streams').replace('\nstatic void\ncm_streams', '') + r"""
+static void *many(void *x) { uint64_t a[8] = { 3, 0xc0304a6f }; for (int i = 0; i < 100000; i++) { s21_cool_sc(3, 0, a); if (i % 10 == 0) s21_cool_sc(242, 25, a); } return x; }
+int main(void) {
+	pthread_t t[4]; uint64_t a[8] = { 0 };
+	cm_calls(); assert(lines == 0);                                 /* nothing asked yet */
+	for (int i = 0; i < 4; i++) pthread_create(&t[i], 0, many, 0);
+	for (int i = 0; i < 4; i++) pthread_join(t[i], 0);
+	a[0] = (uint64_t)"/no/such"; s21_cool_sc(5, 2, a);
+	cm_calls();
+	assert(strstr(all, "calls 61s in 61s: 3 x400000 242e25/c0304a6f x40000 5e2 x1") && strstr(all, "call 242 error 25 cmd c0304a6f") && strstr(all, "call 5 error 2 cmd 0 /no/such"));
+	int was = lines; cm_calls(); assert(lines == was);              /* once a minute */
+	clock_ns += 60 * NSEC_PER_SEC; s21_cool_sc(3, -1, a); all[0] = 0; cm_calls(); assert(strstr(all, "in 60s: 3e255 x1"));
+	for (unsigned c = 100; c < 200; c++) s21_cool_sc(c, 9, a);      /* a full table loses the new, keeps the old */
+	assert(lines <= 2 + 12); s21_cool_sc(3, 0, a); assert(cm_sc[0].n > 0);
+	for (int i = 0; i < 40; i++) { clock_ns += 60 * NSEC_PER_SEC; cm_calls(); } assert(lines <= 24);
+	printf("calls ok: four threads, none lost, the most asked first\\n"); return 0; }
+"""
+run(CALLS.replace('\\n', '\n'), 'calls')
+sysc = new_side('bsd/dev/arm/systemcalls.c')
+assert sysc.index('s21_cool_sc_pid') < sysc.index('s21_cool_sc(code, error,')
 
 # the deep rest (osfmk/arm64/s21_c2.c, whole file) against a made-up chip: what is set before a core goes and after it is back
 c2 = re.sub(r'^#include .*\n', '', new_side('osfmk/arm64/s21_c2.c'), flags=re.M)

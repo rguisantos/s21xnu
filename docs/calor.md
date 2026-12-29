@@ -30,6 +30,8 @@ Observado, sem travar. Relato de uso: a tela não piscou, a rolagem não travou 
 | Limite do `coreduetd` | `s21cap=20` | No máximo 20 % de um núcleo, pelo limite de processo que o XNU já tem. As threads esperam na volta ao modo usuário, sem trava do kernel |
 | Memória | nada novo | Só os núcleos grandes cheios pedem 1352 MHz |
 | Diagnóstico | nada novo | `fb   cool: stream`: nome e tamanho dos arquivos do Biome abertos por `coreduetd` e `biomed`. `fb   cool: disk`: quanto cada um lê e grava, uma vez por minuto |
+| Chamadas ao kernel | nada novo | `fb   cool: calls`: as chamadas de sistema do `coreduetd` por número, erro (`e`) e comando (`/`), as dez mais pedidas de cada minuto. Uma falha nova diz sobre qual arquivo foi, até 12 vezes |
+| Telas desenhadas | nada novo | Cada fase diz quantas imagens foram ao painel. Parado, devia ser quase nenhuma |
 | Repouso profundo | `s21c2=254` | `osfmk/arm64/s21_c2.c`, só no segundo item do pacote |
 
 **Repouso profundo.** Até aqui, um núcleo parado só para o relógio (WFI). O Android da Samsung tira a energia dele (`c2`, PSCI `CPU_SUSPEND` 0x10000). O kit faz o
@@ -40,6 +42,16 @@ aquele núcleo fica com o WFI. Antes de tudo, o kernel confere o temporizador e 
 Uma segunda leitura do código (29/12) achou, e foi corrigido antes de compilar: interrupções do temporizador não preparadas no GIC antes do teste dele, o bit 14
 partilhado pelos núcleos 6 e 7 (a tabela da Samsung, lida de novo, não limpa nada ali), três corridas de memória, e um giro sem fim se o firmware
 respondesse sem dormir. Fica para depois: `pe_init_fiq()` inteiro a cada volta é mais do que o preciso.
+
+**O que veio do port do Pixel 5** (NamiOS, github.com/DenialOfGravity/NamiOS, commit acc6719, licença MIT; só leitura, nenhum código copiado). Lá, no iOS 27:
+- Os serviços da Apple giravam depois de ligar porque o kernel respondia errado ou não respondia: 23.544 erros `ENOTTY` do `nsurlsessiond` num `fsctl` do APFS,
+  2.510 do `dasd` pela falta de `VirtualTemperature` na bateria (tarefa `USR-18`). Corrigido o kernel, `nsurlsessiond` caiu 72 %. Se o `coreduetd` daqui gira
+  pelo mesmo tipo de motivo é uma suposição: a linha `calls` serve para confirmar ou descartar.
+- O ícone do Relógio redesenhava a tela a 11 Hz e segurava os relógios altos (`power` L1): de 58 a 61 °C para 46 °C. A contagem de imagens por fase mostra se
+  isso acontece aqui. No log 156, parado, a GPU ficou em 130 MHz, o que fala contra.
+- O repouso dos núcleos deles segue o mesmo caminho do nosso (`CPU_SUSPEND`, temporizador que não dorme, volta por `resume_idle_cpu`) e roda há dias: 516 mil
+  voltas num registro deles. É outro chip: vale como sinal de que o caminho do XNU serve, não como prova para o Exynos.
+- Para depois: sono do sistema inteiro com a tela apagada, que lá já funciona.
 
 Dedução, não medida: pelas contas da árvore de dispositivos, a fuga dos oito núcleos é de uns 0,6 W.
 

@@ -8,6 +8,9 @@ Full write-up, in Portuguese: `docs/calor.md`. Owner: the phone gets very hot ev
 - **Kit 4** (not run). `s21cap=20`: coreduetd at 20 % of a core by the kernel's proc limit; only the big clusters ask for 1352 MHz; `fb   cool: stream` names the
   Biome files that coreduetd and biomed hold open. `s21c2=254` (second item only): PSCI `CPU_SUSPEND` 0x10000 for idle cores 1-7, `osfmk/arm64/s21_c2.c`: MCT_Ln
   as wake timer, PMU_INTR_GEN GRP2/GRP1 as in `core*_off`, back through the 0x80300000 entry, `resume_idle_cpu`, `arm_init_idle_cpu`, `pe_init_fiq`.
+  Also counted, for the cause: coreduetd's system calls by number, error and command (`fb   cool: calls`, `s21_cool_sc()` from `unix_syscall`), and the
+  pictures per phase. Idea from NamiOS (Pixel 5, iOS 27.3, MIT, read only, no code taken): its daemons spun on kernel answers they did not expect
+  (`tasks/USR-18.md`), and the Clock icon redrew the idle Home Screen at 11 Hz (`docs/learnings/power.md` L1). That this is our coreduetd's cause is a guess.
 - **Log 155, kit 2 (observed).** No hang, 19 blocks off, none refused. Idle 4706 mW, npu off 4719, camera off 4604, codec off 4523, dark 4369, bright 4600,
   memory at 1352 MHz 4099; then 3.9-4.3 W at 76-78 C. First minute still 85-87 C at 6.4-7.3 W. `cl1 asked 533 MHz, now 1040 MHz` (read right after asking).
 - **Kit 3** (`S21COOL3`, not run; built: run 52551319410 on 947b94f, kernel `b5357b5dc4c79002…`; 52544644873 built too, stopped by a stale check). Blocks off at 20 s; the DSU follows the clusters by the DT dm-tables (`s21dsu`), never over 1586 MHz; `s21mif=676000` is now a

@@ -16,6 +16,7 @@ S21 Ultra (p3s): heat (S21COOL1). What logs 133-152 showed, and what this does a
    another core resets into the recovery if a step hangs. Kits that use the camera or the codec must leave their bit out.
 6) s21cap=N (off by default): coreduetd has computed without end since log 142; it gets N % of one core at most, by the kernel's
    own proc limit. The names of the Biome streams that it and biomed have open, and what the two read and write, go to the log, to find out why it never stops.
+   Its system calls are counted too (number, error, command; unix_syscall()), and each phase says how many pictures went to the panel.
 7) s21c2=<mask of cores> (off by default): an idle core loses its power (PSCI CPU_SUSPEND, osfmk/arm64/s21_c2.c), as in Samsung's
    kernel; until now it only stopped its clock. The SoC's always-on timer wakes it. CPU 0 never goes.
 8) s21coolab=1: from 100 s on, unplugged and untouched, phases of 30 s with the mean battery power of each: as kit 3, the
@@ -41,6 +42,30 @@ index 9628704..e515782 100644
  bsd/dev/sweet_wifi.c		standard
  bsd/dev/redwood_bcm4375.c		standard
  bsd/dev/redwood_sta.c		standard
+diff --git a/bsd/dev/arm/systemcalls.c b/bsd/dev/arm/systemcalls.c
+index 90d3d87..966f853 100644
+--- a/bsd/dev/arm/systemcalls.c
++++ b/bsd/dev/arm/systemcalls.c
+@@ -66,6 +66,9 @@ static void     arm_clear_syscall_error(struct arm_saved_state *);
+ #define save_r12        r[12]
+ #define save_r13        r[13]
+ 
++extern int s21_cool_sc_pid;             /* 0280: bsd/dev/s21_cool_mon.c; -1 until coreduetd is there */
++extern void s21_cool_sc(unsigned code, int error, const uint64_t *arg);
++
+ #if COUNT_SYSCALLS
+ __XNU_PRIVATE_EXTERN    int             do_count_syscalls = 1;
+ __XNU_PRIVATE_EXTERN    int             syscalls_log[SYS_MAXSYSCALL];
+@@ -180,6 +183,9 @@ unix_syscall(
+ 	AUDIT_SYSCALL_ENTER(code, proc, uthread);
+ 	error = (*(callp->sy_call))(proc, &uthread->uu_arg[0], &(uthread->uu_rval[0]));
+ 	AUDIT_SYSCALL_EXIT(code, proc, uthread, error);
++	if (__improbable(pid == s21_cool_sc_pid)) {
++		s21_cool_sc(code, error, &uthread->uu_arg[0]);  /* 0280: what coreduetd keeps asking the kernel for */
++	}
+ 	if (error > 0 && error != 2 && error != 22 && error != 34 && error != 45 && error != 93 && error != 103 && strncmp(proc->p_comm, "lsd", 4) == 0) {
+ 		static int sweet_lsderr_n;
+ 		if (sweet_lsderr_n < 80) {
 diff --git a/bsd/dev/redwood_bcm4375.c b/bsd/dev/redwood_bcm4375.c
 index 55e0ec8..ab4ea67 100644
 --- a/bsd/dev/redwood_bcm4375.c
@@ -105,10 +130,10 @@ index 55e0ec8..ab4ea67 100644
  iovar(bool set, const char *name, void *data, uint32_t len)
 diff --git a/bsd/dev/s21_cool_mon.c b/bsd/dev/s21_cool_mon.c
 new file mode 100644
-index 0000000..13b3099
+index 0000000..de64212
 --- /dev/null
 +++ b/bsd/dev/s21_cool_mon.c
-@@ -0,0 +1,643 @@
+@@ -0,0 +1,770 @@
 +/*
 + * 0280 (S21COOL1), the measuring half: a kernel thread that says every 10 s where the heat comes from, and that tells
 + * osfmk/kern/s21_cool.c which processes are background daemons. Boot-args:
@@ -187,8 +212,11 @@ index 0000000..13b3099
 +extern void s21_c2_say(void);
 +extern int s21_c2_lost(void);
 +extern void sweet_mali_keep_dump(void);
++extern uint32_t s21_cool_frames(void);
 +extern vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
 +int s21_cool_mon_start(void);
++void s21_cool_sc(unsigned code, int error, const uint64_t *arg);
++int s21_cool_sc_pid = -1;               /* whose system calls are counted: coreduetd's */
 +
 +#define CM_TASKS 16             /* S21_COOL_TASKS */
 +#define CM_N     384
@@ -219,6 +247,9 @@ index 0000000..13b3099
 +		if (!strncmp(name, cm_names[i], 16)) {
 +			if (i < 2) {
 +				cm_biome[i] = proc_pid(p);
++			}
++			if (i == 0) {
++				s21_cool_sc_pid = proc_pid(p);
 +			}
 +			if (i == 0 && cl_cap != 0 && cl_cap_go && cm_capped != proc_pid(p)) {
 +				char ln[80];
@@ -311,6 +342,124 @@ index 0000000..13b3099
 +	snprintf(ln, sizeof(ln), "fb   cool: disk %us %s read %llu KB, wrote %llu KB, asked to write %llu KB", (uint32_t)(now / NSEC_PER_SEC),
 +	    w ? "biomed" : "coreduetd", ru.ri_diskio_bytesread / 1024, ru.ri_diskio_byteswritten / 1024,
 +	    get_task_logical_writes(proc_task(p), false) / 1024);
++	sweet_mali_log_str(ln);
++}
++
++/*
++ * What coreduetd asks the kernel for, over and over: its system calls by number, error and (ioctl and the like) command.
++ * On the Pixel 5 port a kernel answer that iOS does not expect was what kept its daemons busy. From unix_syscall(), on
++ * coreduetd's own threads: no lock, a full table only stops growing. A new failure says the name it was about, 12 at most.
++ */
++#define CM_SC 64
++static struct { volatile uint64_t key; volatile uint32_t n; uint32_t said; } cm_sc[CM_SC];
++
++void
++s21_cool_sc(unsigned code, int error, const uint64_t *arg)
++{
++	static volatile uint32_t named;
++	uint64_t key, at, cmd = 0;
++	unsigned i;
++
++	switch (code) {
++	case 54: case 92: case 169: case 242: case 245: case 406:       /* ioctl fcntl csops fsctl ffsctl fcntl_nocancel */
++		cmd = (uint32_t)arg[1];
++		break;
++	case 336:                                                       /* proc_info: call, flavor */
++		cmd = (uint32_t)arg[0] << 16 | (uint16_t)arg[2];
++		break;
++	default:
++		break;
++	}
++	key = 1ULL << 63 | (uint64_t)(code & 0xfff) << 40 | (uint64_t)(error & 0xff) << 32 | cmd;
++	for (i = 0; i < CM_SC; i++) {
++		at = os_atomic_load(&cm_sc[i].key, relaxed);
++		if (at == 0 && os_atomic_cmpxchg(&cm_sc[i].key, 0, key, relaxed)) {
++			break;
++		}
++		if (os_atomic_load(&cm_sc[i].key, relaxed) == key) {
++			os_atomic_inc(&cm_sc[i].n, relaxed);
++			return;
++		}
++	}
++	if (i == CM_SC) {
++		return;
++	}
++	os_atomic_inc(&cm_sc[i].n, relaxed);
++	if (error > 0 && os_atomic_inc_orig(&named, relaxed) < 12) {
++		char name[100], ln[190];
++		size_t len = 0;
++		uint64_t from = 0;
++
++		switch (code) {
++		case 5: case 10: case 33: case 58: case 128: case 136: case 220: case 242: case 274: case 338: case 340: case 398:
++			from = arg[0];                                  /* open unlink access readlink rename mkdir getattrlist fsctl ... */
++			break;
++		case 463: case 464: case 466: case 470: case 472:
++			from = arg[1];                                  /* the ...at() ones */
++			break;
++		default:
++			break;
++		}
++		name[0] = 0;
++		if (from != 0) {
++			(void)copyinstr((user_addr_t)from, name, sizeof(name), &len);
++			name[sizeof(name) - 1] = 0;
++		}
++		snprintf(ln, sizeof(ln), "fb   cool: coreduetd call %u error %d cmd %llx %s", code, error, cmd, name);
++		sweet_mali_log_str(ln);
++	}
++}
++
++/* the ten most asked since the last time, once a minute, 12 lines at most */
++static void
++cm_calls(void)
++{
++	static uint64_t last;
++	static uint8_t said;
++	uint64_t now = 0;
++	uint8_t shown[CM_SC] = { 0 };
++	char ln[190];
++	int m;
++
++	absolutetime_to_nanoseconds(mach_absolute_time(), &now);
++	if (said >= 12 || now < last + 60 * NSEC_PER_SEC || cm_sc[0].key == 0) {
++		return;
++	}
++	m = snprintf(ln, sizeof(ln), "fb   cool: calls %us in %us:", (uint32_t)(now / NSEC_PER_SEC), (uint32_t)((now - last) / NSEC_PER_SEC));
++	last = now;
++	said++;
++	for (int k = 0; k < 10 && m < (int)sizeof(ln) - 32; k++) {
++		int best = -1;
++		uint32_t most = 0;
++
++		for (int i = 0; i < CM_SC; i++) {
++			uint32_t d = cm_sc[i].n - cm_sc[i].said;
++
++			if (!shown[i] && d > most) {
++				most = d;
++				best = i;
++			}
++		}
++		if (best < 0) {
++			break;
++		}
++		shown[best] = 1;
++		uint64_t key = cm_sc[best].key;
++
++		m += snprintf(ln + m, sizeof(ln) - (size_t)m, " %u", (uint32_t)(key >> 40) & 0xfff);
++		if ((key >> 32 & 0xff) != 0 && m < (int)sizeof(ln)) {
++			m += snprintf(ln + m, sizeof(ln) - (size_t)m, "e%u", (uint32_t)(key >> 32) & 0xff);
++		}
++		if ((uint32_t)key != 0 && m < (int)sizeof(ln)) {
++			m += snprintf(ln + m, sizeof(ln) - (size_t)m, "/%x", (uint32_t)key);
++		}
++		if (m < (int)sizeof(ln)) {
++			m += snprintf(ln + m, sizeof(ln) - (size_t)m, " x%u", most);
++		}
++	}
++	for (int i = 0; i < CM_SC; i++) {
++		cm_sc[i].said = cm_sc[i].n;
++	}
 +	sweet_mali_log_str(ln);
 +}
 +
@@ -528,9 +677,11 @@ index 0000000..13b3099
 +{
 +	int64_t mw = 0, core = 0;
 +	int n = 0, low = 0, high = 0, touched = 0, plugged = 0, most = -100;
++	uint32_t frames;
 +	char ln[190];
 +
 +	cm_wait(8000);
++	frames = s21_cool_frames();
 +	for (int i = 0; i < 22; i++) {
 +		struct sweet_batt_info b;
 +		int mv = 0, ma = 0, c[4] = { 0 }, away = s21_cool_untouched();
@@ -553,8 +704,8 @@ index 0000000..13b3099
 +		cl_watch(1);
 +		cm_wait(1000);
 +	}
-+	snprintf(ln, sizeof(ln), "crash:cool phase %s: %lld mW (%d..%d, %d readings) big %lld C, most %d%s%s", what,
-+	    n ? (long long)(mw / n) : 0LL, low, high, n, (long long)(core / 22), most, touched ? " TOUCHED" : "", plugged ? " PLUGGED" : "");
++	snprintf(ln, sizeof(ln), "crash:cool phase %s: %lld mW (%d..%d, %d readings) big %lld C, most %d, %u pictures%s%s", what,
++	    n ? (long long)(mw / n) : 0LL, low, high, n, (long long)(core / 22), most, s21_cool_frames() - frames, touched ? " TOUCHED" : "", plugged ? " PLUGGED" : "");
 +	sweet_mali_log_str(ln);
 +}
 +
@@ -729,6 +880,7 @@ index 0000000..13b3099
 +				cm_look(win);
 +			}
 +			cm_streams();
++			cm_calls();
 +			last = now;
 +		}
 +		cm_wait(secs < 120 ? 2000 : secs < 600 ? 10000 : 60000);
@@ -1379,10 +1531,24 @@ index cbbcc0f..9b7b1c7 100644
  					gstep = gs;
  				}
 diff --git a/iokit/Kernel/arm/SweetFramebuffer.cpp b/iokit/Kernel/arm/SweetFramebuffer.cpp
-index d5f864e..c688f77 100644
+index d5f864e..6bfd084 100644
 --- a/iokit/Kernel/arm/SweetFramebuffer.cpp
 +++ b/iokit/Kernel/arm/SweetFramebuffer.cpp
-@@ -363,6 +363,7 @@ extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
+@@ -46,6 +46,13 @@ static int sweet_fb_gpu = -1;           /* boot-arg sweetgpucomp=1 */
+ extern "C" void sweet_mali_log_str(const char *s);   /* bsd/dev/sweet_mali.c: line into the pmsg log */
+ extern "C" void sweet_aks_display_off(void);         /* 0223: passcode lock at display off (SweetKeyStore.cpp) */
+ static uint64_t sweet_fb_presents;
++/* 0280: pictures sent to the panel so far: an idle screen should send next to none */
++extern "C" uint32_t s21_cool_frames(void);
++extern "C" uint32_t
++s21_cool_frames(void)
++{
++	return (uint32_t)sweet_fb_presents;
++}
+ /*
+  * 0186: tracker GPU issue 17, a black band over the status-bar clock that shows in apps after quick opens and
+  * closes. After each present the panel buffer is sampled where the iOS status bar is (logical rows 50/66/82, the
+@@ -363,6 +370,7 @@ extern "C" vm_offset_t ml_io_map(vm_offset_t phys_addr, vm_size_t size);
  static int sweet_bl_on = -1;
  static volatile uint32_t *sweet_dsim;
  static uint32_t sweet_bl_said, sweet_bl_sent, sweet_bl_fail, sweet_bl_dbv_last = ~0u;
@@ -1390,7 +1556,7 @@ index d5f864e..c688f77 100644
  
  static void
  sweet_bl_say(const char *what, const char *key, uint64_t value)
-@@ -715,9 +716,11 @@ AppleCLCD::blFired(OSObject *owner, IOTimerEventSource *sender)
+@@ -715,9 +723,11 @@ AppleCLCD::blFired(OSObject *owner, IOTimerEventSource *sender)
  		return;
  	}
  	fb->fBLTarget = 0;
@@ -1402,7 +1568,7 @@ index d5f864e..c688f77 100644
  	if (dbv == sweet_bl_dbv_last) {
  		return;
  	}
-@@ -737,6 +740,25 @@ AppleCLCD::blFired(OSObject *owner, IOTimerEventSource *sender)
+@@ -737,6 +747,25 @@ AppleCLCD::blFired(OSObject *owner, IOTimerEventSource *sender)
  }
  static AppleCLCD *sweet_fb_main;   /* patch 0137: the kick target */
  
