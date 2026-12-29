@@ -6,7 +6,7 @@ Estado em 28/12/2026, ramo `claude/video-mfc-2`:
 | --- | --- | --- |
 | 1 e 2 | olhar e ligar o bloco | **passou no aparelho** (log 138, `video-chip-1.zip`, teste 1) |
 | 3 e 4 | firmware e dois vídeos curtos | **passou no aparelho** (log 146, `video-teste2b.zip`): H.264 e HEVC, 6 de 6 quadros iguais à referência |
-| 5 | o iOS usa o decodificador | escrita e testada só no computador; nada dela rodou no aparelho |
+| 5 | o iOS usa o decodificador | **passou no aparelho** em baixa resolução (log 152, `video-teste3.zip`): três vídeos H.264 no Safari, sem erro; falta 720p, 1080p e HEVC pelo iOS |
 
 Sem `s21mfc=` na linha de boot o kernel não toca no bloco, e o `mediaserverd` não recebe biblioteca nenhuma.
 
@@ -73,6 +73,26 @@ mfc: S21MFC end: every step asked for passed
   herdados do driver do Scion. O `s21mfcwin=1` não foi preciso.
 - Não fica provado: resoluções maiores que 176x144, fluxos longos, velocidade e o uso pelo iOS (etapa 5).
 - Nos logs 139 e 143 a causa era a falta do firmware no pacote, não a cópia do kernel: o mesmo kernel o achou quando o script o gravou.
+
+## Log 152: o iOS decodifica pelo chip
+
+O `video-teste3.zip` (29/12/2026, 00:01 local; o log traz o SHA-256 da imagem). O `drop:` escreveu a biblioteca, o `mediaserverd` subiu com ela na primeira
+tentativa e não caiu, e o Safari passou três vídeos pelo bloco:
+
+```
+user: mfc: S21MFC mediaserverd: decoders registered for avc1 (0) and hvc1 (0)
+mfc: S21MFC 5 /dev/s21-mfc ready: H.264 HEVC
+mfc: S21MFC 5 session 1 ends: 92 units in, 92 pictures out, 0 dropped, 0 errors; decode 2364 us (most 2784), copy 202 us
+mfc: S21MFC 5 session 2 ends: 339 units in, 339 pictures out, 0 dropped, 0 errors; decode 2356 us (most 2738), copy 196 us
+mfc: S21MFC 5 session 3, H.264 480x640: the firmware keeps 3 pictures, room for 213 of 471040 bytes
+```
+
+- As sessões 1 e 2 são de 360x640. A 3 ainda estava aberta quando ele voltou pelas teclas. São 431 quadros contados, em cerca de 2,4 ms cada.
+- O `0266` funcionou: as linhas `mfc:`, `user: mfc:` e `drop:` estão no fim do log.
+- Sem pânico nem travamento. Bateria a 40,2 °C, pico de 86 °C no processador. No log 142, com vídeo por software, o pico foi 91 °C, mas o tempo, a carga e a
+  temperatura inicial eram outros: não serve de comparação.
+- O log não prova a imagem na tela (cor, fluidez); isso depende do que ele viu.
+- O `MediaRemoteUI` caiu duas vezes ao tocar. Já caía nos logs 139 e 142, com vídeo por software: não é do decodificador.
 
 ## YouTube parado no Safari: é a falta de saída de áudio, não o decodificador
 
@@ -161,7 +181,7 @@ No log: `S21MFC 5 /dev/s21-mfc ready: H.264 HEVC`, `S21MFC mediaserverd: decoder
 
 Biblioteca: run 52228021619 (SHA-256 `d154ba87d483665ea8046b20f715fbcff0691db25835d3467672c9ca6068aa91`, passou no teste no macOS). Kernel:
 run 52410858827 (SHA-256 `a088e605176b2d60fb49aad53288dea1f931a612df3b53f47cecefb4ee82c298`), com o `0266` e a correção abaixo. Os dois juntos: `mfc2-files` da run 52410940146.
-Kit do teste 3: `video-teste3.zip` (SHA-256 `9666cf7faf6a3b5f92daf74d7ec24e5e968d14e28318c702a995e74a846c54eb`), montado em 28/12/2026; ainda não rodou no aparelho.
+Kit do teste 3: `video-teste3.zip` (SHA-256 `9666cf7faf6a3b5f92daf74d7ec24e5e968d14e28318c702a995e74a846c54eb`), montado em 28/12/2026; rodou no log 152.
 
 **Não usar** os kernels das runs 52225438283 (`64f5323d…`) e 52380052416 (`be42d0a6…`), nem os `mfc2-files` das runs 52230786838 e 52389429490. A etapa 5 deles
 zerava sete contadores com um `memset()` só, a partir do primeiro. No XNU o `memset()` confere o tamanho do membro apontado (4 bytes, contra 40 pedidos) e
@@ -185,8 +205,7 @@ aparelho. As etapas 1 a 4, do log 146, não passam por ali.
 
 ## O que falta
 
-1. No aparelho: a etapa 5 (`s21mfc=5`), com o `video-teste3.zip` que `tools/pack_video2.py` monta. O firmware é da Samsung e não vai para o git: o script o
-   tira do próprio Android (`/vendor/firmware/mfc_fw.bin`).
+1. Levar a etapa 5 para o kit de uso diário, junto com o Bluetooth e o alto-falante, depois de provar resoluções maiores.
 2. Medir vídeos maiores (720p e 1080p), a velocidade e o calor, e comparar com o decodificador por software.
 3. Entregar os quadros direto em superfícies do iOS, sem cópia, e ligar a interrupção no lugar da espera.
 
