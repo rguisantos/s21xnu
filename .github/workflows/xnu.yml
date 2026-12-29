@@ -351,6 +351,6 @@ jobs:
       - uses: actions/upload-artifact@v4
         if: ${{ !cancelled() && hashFiles('out/kernel.development.sweet') != '' }}
         with:
-          name: kernel-${{ github.run_id }}${{ failure() && '-check-failed' || '' }}
+          name: kernel-${{ github.run_id }}${{ job.status == 'failure' && '-check-failed' || '' }}
           path: out/kernel.development.sweet
           if-no-files-found: error
