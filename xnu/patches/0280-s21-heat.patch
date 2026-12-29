@@ -1686,7 +1686,7 @@ index b082a10..2917d47 100644
  		platform_cache_idle_enter();
 diff --git a/osfmk/arm64/s21_c2.c b/osfmk/arm64/s21_c2.c
 new file mode 100644
-index 0000000..770e6ae
+index 0000000..d040365
 --- /dev/null
 +++ b/osfmk/arm64/s21_c2.c
 @@ -0,0 +1,374 @@
@@ -1717,7 +1717,7 @@ index 0000000..770e6ae
 +#include <arm64/proc_reg.h>
 +#include <machine/atomic.h>
 +#include <pexpert/pexpert.h>
-+#include <libkern/libkern.h>
++#include <kern/misc_protos.h>
 +
 +#define C2_CPUS         8
 +#define C2_MIN_NS       4000000ULL      /* the device tree's least stay is 2.0 to 3.5 ms */
