@@ -1,5 +1,17 @@
 # iOS 16 on sweet (Redmi Note 10 Pro, SM7150) & Galaxy S21 Ultra (p3s, Exynos 2100) - working notes
 
+## Safari's 422f pictures (2026-12-29, branch claude/conversor-422 on top of claude/audio-mudo; NOT run on the phone)
+Full write-up, in Portuguese: `docs/conversor-422.md`. Independent of the heat kits and of PR 12.
+- **Logs (observed).** 10 of 10 MobileSafari transfers in log 157 refused, `BGRA -> 422f`; same in 139, 142, 144; no other format refused in any log.
+  The `dst 787x1705` on the req line is the size of the transfer BEFORE it (stale `sc_last_dw/dh`; log 139 says 94x203). The real size was never logged.
+- **In the code.** The stand-in also never sent a completion: `registerNotificationPort` was IOUserClient's default (unsupported). WebKit
+  (`IOSurface::convertToFormat`) keeps the page's picture only in that callback, so the format alone would have changed nothing on screen.
+- **0290** (`S21CONV1`): `422f`/`422v` read and written (BT.601, pair mean, WebKit's odd plane description, odd widths), the completion message, a
+  right size on refused transfers, two missing bounds checks. `s21sc422=` 1 formats, 2 messages, 3 both (default).
+- Host tests: `tools/test_conversor.py` (real code from the patches, sanitizers, older formats byte for byte). Packer: `tools/pack_conversor.py`.
+- **Not known:** how CoreAnimation draws a `422f` surface on our GL layer. It has never been given one before. Nothing ties this to the empty App Store sheet.
+- Next: kernel run, owner downloads `kernel-RUN`, `pack_conversor.py`, his test after "Calor 4, repouso profundo", read `S21CONV1` in the log.
+
 ## Silent audio output for iOS (2026-12-28, branch claude/audio-mudo on top of claude/kit128-duet; WORKS on the phone, log 142)
 Full write-up, in Portuguese: `docs/audio-mudo.md`. YouTube in Safari stands at its first picture (owner, boot of log 139): no audio device, no clock.
 - `0264` (`bsd/dev/s21_silent_audio.c`) with `s21audio=1` writes `SweetAudio.driver` into the root before launchd and puts `VirtualAudio.plugin` back;
