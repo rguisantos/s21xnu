@@ -22,7 +22,7 @@ The request's layout and the message come from public notes on IOSurfaceAccelera
 docs/ABI-IOSURFACEACCELERATOR.md, facts only) and agree with the words in our logs; no code was taken.
 
 diff --git a/iokit/Kernel/arm/SweetMali.cpp b/iokit/Kernel/arm/SweetMali.cpp
-index 1394c29..260bd39 100644
+index 1394c29..3b80b4e 100644
 --- a/iokit/Kernel/arm/SweetMali.cpp
 +++ b/iokit/Kernel/arm/SweetMali.cpp
 @@ -2720,9 +2720,13 @@ OSDefineMetaClassAndStructors(AppleM2ScalerCSCDriver, IOService);
@@ -218,7 +218,15 @@ index 1394c29..260bd39 100644
  							int Cb = dfull ? ((-43 * R - 85 * G + 128 * B + 128) >> 8) + 128 : ((-38 * R - 74 * G + 112 * B + 128) >> 8) + 128;
  							int Cr = dfull ? ((128 * R - 107 * G - 21 * B + 128) >> 8) + 128 : ((112 * R - 94 * G - 18 * B + 128) >> 8) + 128;
  							d1[dx] = sc_c8(Cb);
-@@ -3102,6 +3183,16 @@ AppleM2ScalerCSCDriverUserClient::initWithTask(task_t owningTask, void *security
+@@ -3091,6 +3172,7 @@ AppleM2ScalerCSCDriverUserClient::initWithTask(task_t owningTask, void *security
+ 		return false;
+ 	}
+ 	fTask = owningTask;
++	fPort = MACH_PORT_NULL;
+ 	static uint32_t open_logs;
+ 	if (++open_logs <= 4) {
+ 		char line[96];
+@@ -3102,6 +3184,16 @@ AppleM2ScalerCSCDriverUserClient::initWithTask(task_t owningTask, void *security
  	return true;
  }
  
@@ -235,7 +243,7 @@ index 1394c29..260bd39 100644
  IOReturn
  AppleM2ScalerCSCDriverUserClient::clientClose(void)
  {
-@@ -3109,6 +3200,47 @@ AppleM2ScalerCSCDriverUserClient::clientClose(void)
+@@ -3109,6 +3201,47 @@ AppleM2ScalerCSCDriverUserClient::clientClose(void)
  	return kIOReturnSuccess;
  }
  
@@ -283,7 +291,7 @@ index 1394c29..260bd39 100644
  IOReturn
  AppleM2ScalerCSCDriverUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments *args,
      __unused IOExternalMethodDispatch *dispatch, __unused OSObject *target, __unused void *reference)
-@@ -3127,6 +3259,21 @@ AppleM2ScalerCSCDriverUserClient::externalMethod(uint32_t selector, IOExternalMe
+@@ -3127,6 +3260,21 @@ AppleM2ScalerCSCDriverUserClient::externalMethod(uint32_t selector, IOExternalMe
  		char pn[20] = "?";
  		proc_selfname(pn, sizeof(pn));
  		int r = sc_transfer(w[0], w[1], w, args->structureInputSize, pn, why, sizeof(why));

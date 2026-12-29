@@ -26,6 +26,7 @@ FAKE = r'''
 #include <cstdlib>
 #include <cstring>
 #include <map>
+#include <new>
 #include <string>
 #include <vector>
 /* (macOS's own headers may have these names) */
@@ -333,7 +334,9 @@ static int lines(const char *with) { int n = 0; for (auto &l : said) n += l.find
 static void safari() {
 	task me = { 7 };
 	Pic s(1, F_BGRA, 1125, 2436, 4608), d(2, F_422F, 1125, 2436, 1152, 1152, 1), bad(3, 0x78343232, 1125, 2436, 4608);
-	AppleM2ScalerCSCDriverUserClient c;
+	alignas(16) static uint8_t room[sizeof(AppleM2ScalerCSCDriverUserClient)];
+	memset(room, 0x5a, sizeof(room));       /* a field left unset shows on every host */
+	AppleM2ScalerCSCDriverUserClient &c = *new (room) AppleM2ScalerCSCDriverUserClient;
 	assert(c.initWithTask(&me, NULL, 0));
 	said.clear();
 	assert(call(c, 1, 2) == 0 && sent.empty() && lines("CALLER NOT TOLD") == 1);     /* no port yet */
