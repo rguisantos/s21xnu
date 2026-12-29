@@ -1,5 +1,14 @@
 # iOS 16 on sweet (Redmi Note 10 Pro, SM7150) & Galaxy S21 Ultra (p3s, Exynos 2100) - working notes
 
+## Network test inside iOS for the empty App Store (2026-12-29, branch claude/rede-loja-1 on 323868b = kit 4 of the heat work; NOT run)
+Full write-up, in Portuguese: `docs/rede-loja.md`. Owner's order: `storeprobe` (PR 12, file identical to 1cfafc0) first, before the kernel counters of that PR.
+- `0296` (`bsd/dev/s21_net_probe.c`), `s21net=1`: before launchd the kernel writes `/usr/bin/{storeprobe,s21netrun,libs21net.dylib}` and gives the library to one
+  daemon at exec (dasd, lockdownd or locationd, first to start; bluetoothd from 40 s; three at most, 20 s apart, until the runner is heard). launchd.plist untouched.
+  `s21net=0` deletes the three files; without it nothing runs. `0297`: the calls, `s21_unlink()`. `0295` is made in CI by `tools/net_blob.py`, never in git.
+- `userland/netrun/s21netrun.c` waits for an address on en0, becomes mobile, runs storeprobe, says its lines on /dev/null; the kernel keeps lines that begin with `S21NET`.
+- Read the log with `tools/s21_net_report.py`. Package: `tools/pack_net.py` (arguments of "Calor 4" plus `s21net`). That dasd is at /usr/libexec and starts early is
+  assumed, not seen in a log; bluetoothd's restarts are seen (logs 156 to 158).
+
 ## Heat (2026-12-29, branch claude/calor-1 on top of claude/audio-mudo; kits 1 to 3 run, logs 154 to 156; kit 4 NOT run)
 Full write-up, in Portuguese: `docs/calor.md`. Owner: the phone gets very hot every time iOS runs.
 - **Log 156, kit 3 (observed).** No hang, no flicker, Wi-Fi held (owner). as kit 2 4114 mW, cache follows 3703, memory low 3677, wifi rests 3657; idle after

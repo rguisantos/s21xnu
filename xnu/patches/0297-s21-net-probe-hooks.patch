@@ -1,0 +1,130 @@
+0297: hooks of the network test (0296): its call before launchd, the daemon that starts it, its lines on /dev/null and in the kept log,
+and an unlink for the kernel. s21net absent: nothing of it runs.
+
+diff --git a/bsd/dev/mem.c b/bsd/dev/mem.c
+index 291a546..c01fb39 100644
+--- a/bsd/dev/mem.c
++++ b/bsd/dev/mem.c
+@@ -255,6 +255,18 @@ mmrw(dev_t dev, struct uio *uio, enum uio_rw rw)
+ 				return 0;
+ 			}
+ #if defined(ARM64_BOARD_CONFIG_SWEET)
++			/* 0296: the network test's own lines (s21net=1) */
++			{
++				extern int s21_net_write(struct uio *uio, int *took);
++				int took = 0;
++				error = s21_net_write(uio, &took);
++				if (error) {
++					break;
++				}
++				if (took) {
++					continue;
++				}
++			}
+ 			{
+ 				char name[32];
+ 				if (sweet_null_tee(name, sizeof(name))) {
+diff --git a/bsd/dev/s21_eagl.c b/bsd/dev/s21_eagl.c
+index 81c6023..3c85e33 100644
+--- a/bsd/dev/s21_eagl.c
++++ b/bsd/dev/s21_eagl.c
+@@ -37,6 +37,7 @@
+ #include <pexpert/pexpert.h>
+ 
+ int s21_eagl_env(const char *path, int pid, const char **extra, int max);
++extern int s21_net_env(const char *path, int pid, const char **extra);  /* 0296 */
+ uint64_t s21_eagl_dyld_flags(void);
+ 
+ #define S21EAGL_TARGET         "/usr/libexec/backboardd"
+@@ -211,8 +212,13 @@ s21_eagl_env(const char *path, int pid, const char **extra, int max)
+ 	if (path == NULL || max < 1) {
+ 		return 0;
+ 	}
+-	if (s21_bt_env(path, pid, extra) != 0) {
+-		return 1;
++	/* 0296: at most one daemon a boot gets the network test's starter; bluetoothd may need both */
++	int net = max > 1 ? s21_net_env(path, pid, extra) : 0;
++	if (s21_bt_env(path, pid, extra + net) != 0) {
++		return net + 1;
++	}
++	if (net != 0) {
++		return net;
+ 	}
+ 	if (strcmp(path, S21EAGL_TARGET) != 0) {
+ 		return s21_ci_env(path, pid, extra);
+diff --git a/bsd/dev/s21_silent_audio.c b/bsd/dev/s21_silent_audio.c
+index e7cd1a6..ffc43d7 100644
+--- a/bsd/dev/s21_silent_audio.c
++++ b/bsd/dev/s21_silent_audio.c
+@@ -54,7 +54,11 @@ sa_log(const char *fmt, ...)
+ 	sweet_mali_log_str(b);
+ }
+ 
+-static bool
++/* 0297: these two also serve s21_net_probe.c */
++bool sa_there(const char *path, vfs_context_t ctx);
++int sa_write(const char *path, const uint8_t *data, uint32_t bytes, int mode, vfs_context_t ctx);
++
++bool
+ sa_there(const char *path, vfs_context_t ctx)
+ {
+ 	vnode_t vp = NULLVP;
+@@ -123,7 +127,7 @@ sa_check(const char *path, const uint8_t *data, uint32_t bytes, vfs_context_t ct
+ 	return e;
+ }
+ 
+-static int
++int
+ sa_write(const char *path, const uint8_t *data, uint32_t bytes, int mode, vfs_context_t ctx)
+ {
+ 	vnode_t vp = NULLVP;
+diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
+index a1e476d..bf2fa98 100644
+--- a/bsd/dev/sweet_mali.c
++++ b/bsd/dev/sweet_mali.c
+@@ -234,6 +234,10 @@ sweet_mali_keep_dump(void)
+ 			s21_plog(ln);
+ 		}
+ 	}
++	{
++		extern void s21_net_keep_dump(void);
++		s21_net_keep_dump();            /* 0296: the network test after them, a few lines */
++	}
+ }
+ 
+ static inline uint32_t
+diff --git a/bsd/kern/bsd_init.c b/bsd/kern/bsd_init.c
+index cbdbca9..68c4e2d 100644
+--- a/bsd/kern/bsd_init.c
++++ b/bsd/kern/bsd_init.c
+@@ -1109,6 +1109,11 @@ bsdinit_task(void)
+ 		extern void s21_silent_audio(void);
+ 		s21_silent_audio();
+ 	}
++	/* 0296: the network test goes into the root, or out of it (boot-arg s21net) */
++	{
++		extern void s21_net_install(void);
++		s21_net_install();
++	}
+ #endif
+ 
+ 	load_init_program(p);
+diff --git a/bsd/vfs/vfs_syscalls.c b/bsd/vfs/vfs_syscalls.c
+index f70ecad..e7ab5d9 100644
+--- a/bsd/vfs/vfs_syscalls.c
++++ b/bsd/vfs/vfs_syscalls.c
+@@ -9685,6 +9685,14 @@ s21_rename(const char *from, const char *to)
+ 	return renameat_internal(vfs_context_kernel(), AT_FDCWD, CAST_USER_ADDR_T(from),
+ 	           AT_FDCWD, CAST_USER_ADDR_T(to), UIO_SYSSPACE, 0);
+ }
++
++/* 0297: unlink() of a file for the kernel's own use (0296), absolute paths only */
++int s21_unlink(const char *path);
++int
++s21_unlink(const char *path)
++{
++	return unlinkat_internal(vfs_context_kernel(), AT_FDCWD, NULLVP, CAST_USER_ADDR_T(path), UIO_SYSSPACE, 0);
++}
+ #endif
+ 
+ int

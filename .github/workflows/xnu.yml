@@ -92,6 +92,30 @@ jobs:
           python3 tools/audio_blob.py SweetAudio audio/Info.plist xnu/patches/0263-s21-sweetaudio-blob.sh
           echo "::notice title=SweetAudio::$(shasum -a 256 SweetAudio | cut -d' ' -f1) $(stat -f %z SweetAudio) bytes"
 
+      # it passes on Linux; an odd Mac must not cost the kernel an hour's queue
+      - name: Network test in iOS, host tests (0296, userland/netrun)
+        continue-on-error: true
+        run: |
+          python3 tools/test_net_probe.py > net-test.log 2>&1 || {
+            cat net-test.log
+            grep -E 'error:|Error' net-test.log | head -5 | while IFS= read -r l; do echo "::warning title=network test::$l"; done
+            exit 1
+          }
+
+      - name: Build the network test's programs and put them in the kernel's patches (0295)
+        run: |
+          SDK=$(xcrun --sdk iphoneos --show-sdk-path)
+          CC="xcrun clang -arch arm64 -isysroot $SDK -miphoneos-version-min=16.0 -O2 -Wall -Werror"
+          $CC -Wno-error -fobjc-arc -Wno-deprecated-declarations -framework Foundation -framework SystemConfiguration tools/store-netprobe/storeprobe.m -o storeprobe
+          $CC userland/netrun/s21netrun.c -o s21netrun
+          $CC -dynamiclib -install_name /usr/bin/libs21net.dylib userland/netrun/libs21net.c -o libs21net.dylib
+          for f in storeprobe s21netrun libs21net.dylib; do
+            codesign -f -s - -i com.s21.${f%.dylib} $f
+            codesign -v $f
+            echo "::notice title=$f::$(shasum -a 256 $f | cut -d' ' -f1) $(stat -f %z $f) bytes"
+          done
+          python3 tools/net_blob.py libs21net.dylib s21netrun storeprobe xnu/patches/0295-s21-net-blob.sh
+
       - name: Poster Metal registry regression
         run: python3 tools/test_poster_0215.py
 
@@ -222,6 +246,22 @@ jobs:
           import sys
           k, d = open(sys.argv[1], 'rb').read(), open('SweetAudio', 'rb').read()
           assert d in k and open('audio/Info.plist', 'rb').read() in k and b'S21AUD1 installed' in k
+          PY
+
+      - name: Verify the network test (0295-0297) is in
+        run: |
+          K=dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
+          grep -q 's21_net_install();' dxb/xnu/bsd/kern/bsd_init.c
+          grep -q 's21_net_env(path, pid, extra)' dxb/xnu/bsd/dev/s21_eagl.c
+          grep -q 's21_net_write(uio, &took)' dxb/xnu/bsd/dev/mem.c
+          grep -q 's21_net_keep_dump();' dxb/xnu/bsd/dev/sweet_mali.c
+          grep -q '^s21_unlink' dxb/xnu/bsd/vfs/vfs_syscalls.c
+          python3 - "$K" <<'PY'
+          import sys
+          k = open(sys.argv[1], 'rb').read()
+          for f in ('storeprobe', 's21netrun', 'libs21net.dylib'):
+              assert open(f, 'rb').read() in k, f
+          assert b'S21NETK installed' in k and b'S21NETK removed' in k
           PY
 
       - name: Verify the Kit 128 patch (0255) applied
