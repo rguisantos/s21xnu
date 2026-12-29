@@ -123,7 +123,7 @@ jobs:
       - name: Verify Store diagnostics in the kernel
         run: |
           grep -q 's21_store_dump();' dxb/xnu/bsd/dev/sweet_mali.c
-          LC_ALL=C grep -aqF 'S21STORE1' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
+          LC_ALL=C grep -aqF 'S21STORE2' dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
 
       - name: Verify battery 0211 and Metal 0210 patches applied
         run: |

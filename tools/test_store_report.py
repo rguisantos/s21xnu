@@ -52,6 +52,29 @@ class StoreReport(unittest.TestCase):
         self.assertNotIn('PRIVATE', text)
         self.assertNotIn('concluídas', report(rows + ['S21STORE1 enabled interval=5']))
 
+    def test_product_activity_and_signal_replay(self):
+        rows = [
+            'bt: apps S21APPS117 Dee StoreKitUIService ProductPageExtension',
+            'user: haptic: S21HAP121 StoreKitUIService _feedbackSupportLevel 0 -> 2',
+            'user: haptic: S21HAP121 ProductPageExtension _feedbackSupportLevel 0 -> 2',
+            'crash: ProductPageExten[123] #1 sig 9 exc 0 code 0x0 ns 2 rc 0x9 PRIVATE',
+            'dvfs cputop: 20s total 168% | appstorecomponen 6 amsengagementd 20',
+            'wifi: 31.0 W6 PASS: joined (PRIVATE)',
+            'fb scaler xfer 23 MobileSafari: 458 -> 459 FAILED (format BGRA(0 planes, bpe 4) -> 422f(2 planes, bpe 4) not handled) 6 us',
+        ]
+        result = report(rows + rows)
+        for expected in ('ProductPageExtension, StoreKitUIService', 'distintas 1 · SIGKILL com namespace de sinal 1',
+                         'não suportadas 1', 'Wi-Fi associou', 'appstorecomponen', 'amsengagementd'):
+            self.assertIn(expected, result)
+        self.assertNotIn('PRIVATE', result)
+        self.assertNotIn('Atividade em:', report(rows[:1]))
+        self.assertNotIn('processo AppStore.', result)
+        self.assertNotIn('SIGKILL', report(rows + ['S21STORE1 enabled interval=20']))
+
+    def test_product_exit_not_treat_all_signals_as_kill(self):
+        result = report(['crash: ProductPageExten[123] #1 sig 11 exc 1 code 0x1 ns 1 rc 0x9'])
+        self.assertIn('distintas 1 · SIGKILL com namespace de sinal 0', result)
+
     def test_background_connection_before_opening(self):
         prior = [line.replace('service live=0 seen=0 try=0 up=0', 'service live=1 seen=1 try=2 up=2')
                  for line in frame(1, phase='sample', visible=0)]
@@ -62,6 +85,20 @@ class StoreReport(unittest.TestCase):
         self.assertIn('sem nova conexão', text)
         self.assertNotIn('Houve conexão', text)
         self.assertIn('recuaram', report(prior + list(frame(4))))
+
+    def test_v2_product_only_and_partial(self):
+        prior = [line.replace('S21STORE1', 'S21STORE2') for line in frame(1, visible=0)]
+        prior.append('S21STORE2 final n=1 product live=0 seen=0 try=0 up=0 reject=0 closeerr=0 errno=0')
+        later = [line.replace('S21STORE1', 'S21STORE2') for line in frame(2, visible=0)]
+        with_product = later + ['S21STORE2 final n=2 product live=1 seen=1 try=2 up=1 reject=0 closeerr=0 errno=0']
+        result = report(prior + with_product)
+        self.assertIn('Ficha remota / StoreKit · presente', result)
+        self.assertIn('leituras 1 e 2', result)
+        self.assertIn('2 tentativas TCP, 1 conexões', result)
+        self.assertIn('Houve conexão', result)
+        self.assertIn('incompleto', report(prior + later))
+        self.assertIn('Amostra insuficiente', report(later))
+        self.assertIn('Amostra insuficiente', report(list(frame(2)) + later))
 
     def test_new_boot(self):
         rows = list(frame(9,ui='5 3 1 0 51')) + ['S21STORE1 enabled interval=5'] + list(frame(1,visible=0))

@@ -22,10 +22,9 @@ index 0000000..b033558
 +
 +#endif
 diff --git a/bsd/dev/sweet_cputop.c b/bsd/dev/sweet_cputop.c
-index 2f0aaa1..03c503a 100644
 --- a/bsd/dev/sweet_cputop.c
 +++ b/bsd/dev/sweet_cputop.c
-@@ -12,11 +12,112 @@
+@@ -12,11 +12,120 @@
  #include <kern/clock.h>
  #include <kern/thread_call.h>
  #include <pexpert/pexpert.h>
@@ -43,9 +42,9 @@ index 2f0aaa1..03c503a 100644
 + * logging, allocation, lookup or address access there. Flush at recovery
 + * as the 128 KiB pmsg ring can wrap before the user leaves the Store.
 + */
-+enum store_role { ST_UI, ST_SERVICE, ST_MEDIA, ST_SHARED, ST_INSTALL, ST_COUNT };
++enum store_role { ST_UI, ST_SERVICE, ST_MEDIA, ST_SHARED, ST_INSTALL, ST_PRODUCT, ST_COUNT };
 +static const char *const store_role_names[ST_COUNT] = {
-+	"ui", "service", "media", "shared", "install"
++	"ui", "service", "media", "shared", "install", "product"
 +};
 +static struct {
 +	uint32_t tries, up, rejected, close_errors, last_errno;
@@ -61,7 +60,8 @@ index 2f0aaa1..03c503a 100644
 +		return ST_UI;
 +	}
 +	if (!strcmp(name, "appstored") || !strcmp(name, "itunesstored") ||
-+	    !strcmp(name, "storekitd")) {
++	    !strcmp(name, "storekitd") || !strcmp(name, "amsaccountsd") ||
++	    !strcmp(name, "jetpackassetd")) {
 +		return ST_SERVICE;
 +	}
 +	if (!strcmp(name, "amsengagementd")) {
@@ -72,6 +72,13 @@ index 2f0aaa1..03c503a 100644
 +	}
 +	if (!strcmp(name, "installd") || !strcmp(name, "installcoordinationd")) {
 +		return ST_INSTALL;
++	}
++	/* Keep the remote product sheet separate from the main AppStore UI.
++	 * The socket and p_comm names can be truncated to 16 characters. */
++	if (!strcmp(name, "ProductPageExtension") || !strcmp(name, "ProductPageExten") ||
++	    !strcmp(name, "StoreKitUIService") || !strcmp(name, "StoreKitUIServic") ||
++	    !strcmp(name, "appstorecomponentsd") || !strcmp(name, "appstorecomponen")) {
++		return ST_PRODUCT;
 +	}
 +	return ST_COUNT;
 +}
@@ -116,7 +123,7 @@ index 2f0aaa1..03c503a 100644
 +	uint32_t seen = os_atomic_load(&store_seen, relaxed);
 +	for (unsigned int r = 0; r < ST_COUNT; r++) {
 +		snprintf(line, sizeof(line),
-+		    "S21STORE1 %s n=%u %s live=%u seen=%u try=%u up=%u reject=%u closeerr=%u errno=%u",
++		    "S21STORE2 %s n=%u %s live=%u seen=%u try=%u up=%u reject=%u closeerr=%u errno=%u",
 +		    phase, ticks, store_role_names[r], (live >> r) & 1U, (seen >> r) & 1U,
 +		    os_atomic_load(&store_counts[r].tries, relaxed),
 +		    os_atomic_load(&store_counts[r].up, relaxed),
@@ -138,7 +145,7 @@ index 2f0aaa1..03c503a 100644
  #define CT_N 384
  static struct { int pid; uint64_t last, delta; uint32_t gen; char name[17]; } ct[CT_N];
  static uint32_t ct_gen, ct_lines;
-@@ -25,8 +126,14 @@ static thread_call_t ct_tc;
+@@ -25,8 +134,14 @@ static thread_call_t ct_tc;
  static uint64_t ct_t0;
 
  static int
@@ -154,7 +161,7 @@ index 2f0aaa1..03c503a 100644
  	task_t t = proc_task(p);
  	int pid = proc_pid(p);
  	if (t == TASK_NULL) {
-@@ -65,7 +172,18 @@ ct_run(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
+@@ -65,7 +180,18 @@ ct_run(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
  {
  	uint64_t now = mach_absolute_time(), win_ns = 0, dl = 0;
  	ct_gen++;
@@ -167,14 +174,14 @@ index 2f0aaa1..03c503a 100644
 +		os_atomic_store(&store_live, live, relaxed);
 +		os_atomic_or(&store_seen, live, relaxed);
 +		os_atomic_store(&store_ticks, ct_gen, relaxed);
-+		if (ct_gen <= 60 && (ct_gen == 1 || live != was || (live & (1U << ST_UI)))) {
++		if (ct_gen <= 60 && (ct_gen == 1 || live != was || (live & ((1U << ST_UI) | (1U << ST_PRODUCT))))) {
 +			store_report("sample");
 +		}
 +	}
  	absolutetime_to_nanoseconds(now - ct_t0, &win_ns);
  	ct_t0 = now;
  	if (ct_gen > 1 && win_ns > 0 && ct_lines < 60) {
-@@ -121,6 +239,14 @@ sweet_cputop_start(void)
+@@ -121,6 +247,14 @@ sweet_cputop_start(void)
  	if (!ct_tc) {
  		return -1;
  	}
@@ -183,7 +190,7 @@ index 2f0aaa1..03c503a 100644
 +	if (opt == 1) {
 +		os_atomic_store(&store_enabled, 1U, relaxed);
 +		char line[64];
-+		snprintf(line, sizeof(line), "S21STORE1 enabled interval=%u", ct_secs);
++		snprintf(line, sizeof(line), "S21STORE2 enabled interval=%u", ct_secs);
 +		s21_plog(line);
 +	}
  	ct_t0 = mach_absolute_time();

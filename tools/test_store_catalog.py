@@ -39,8 +39,8 @@ typedef void *task_info_t, *thread_call_t, *thread_call_param_t;
 typedef struct {uint64_t total_user, total_system;} task_absolutetime_info_data_t;
 typedef const char *proc_t, *task_t;
 static unsigned nlog, requested, step = 5;
-static char lines[320][192];
-static int show_ui = 1, cpu_rows;
+static char lines[400][192];
+static int show_ui = 1, show_product, cpu_rows;
 static const char *proc_best_name(proc_t p) { return p; }
 static task_t proc_task(proc_t p) { return !strcmp(p,"AppStore") ? NULL : p; }
 static int proc_pid(proc_t p) { return (int)strlen(p); }
@@ -49,6 +49,7 @@ static kern_return_t task_info(task_t t, int f, void *out, unsigned *n) {
 }
 static void proc_iterate(int type, int (*visit)(proc_t,void*), void *arg, void *flt, void *a) {
     if (show_ui) visit("AppStore",arg);
+    if (show_product) visit("ProductPageExtension",arg);
     visit("AppStoreFake",arg); visit("appstored",arg);
     visit("installcoordinationd",arg); visit("NotAnApp-PRIVATE",arg);
 }
@@ -64,7 +65,7 @@ static void *thread_call_allocate(void (*fn)(void*,void*),void *arg) { return &r
 static void thread_call_enter_delayed(void *c,uint64_t d) { assert(d == step); }
 void sweet_mali_log_str(const char *s) { cpu_rows++; }
 void s21_plog(const char *s) {
-    assert(nlog < 320 && strlen(s) < sizeof(lines[0]));
+    assert(nlog < 400 && strlen(s) < sizeof(lines[0]));
     assert(!strstr(s,"PRIVATE") && !strstr(s,"AppStore"));
     strcpy(lines[nlog++],s);
 }
@@ -84,6 +85,7 @@ int main(int argc, char **argv) {
     requested = atoi(argv[1]); step = atoi(argv[2]);
     struct pcb app = {"AppStore"}, service = {"itunesstored"}, shared = {"nsurlsessiond"};
     struct pcb other = {"AppStoreFake"}, media = {"amsengagementd"};
+    struct pcb product = {"ProductPageExten"}, storekit = {"StoreKitUIServic"}, component = {"appstorecomponen"};
     struct sock reset = {54}, clean = {0};
     start(&app,0);
     assert(sweet_cputop_start() == (step ? 0 : -1));
@@ -94,31 +96,39 @@ int main(int argc, char **argv) {
         assert(nlog == 0 && store_counts[ST_UI].tries == 0);
         return 0;
     }
-    assert(nlog == 1 && !strcmp(lines[0],"S21STORE1 enabled interval=5"));
+    assert(nlog == 1 && !strcmp(lines[0],"S21STORE2 enabled interval=5"));
     start(&other,54); connected(&other);
     start(&app,EINPROGRESS); start(&app,EALREADY); connected(&app);
     closed(&app,&reset); closed(&app,&clean); assert(reset.so_error == 54);
     start(&service,61); start(&shared,0); connected(&shared);
     start(&media,0);
+    start(&product,0); connected(&product); start(&storekit,61); start(&component,0);
+    assert(store_role_for("amsaccountsd") == ST_SERVICE);
+    assert(store_role_for("jetpackassetd") == ST_SERVICE);
+    assert(store_role_for("ProductPageExtensionFake") == ST_COUNT);
     assert(nlog == 1);
     ct_run(NULL,NULL);
-    assert(nlog == 6 && cpu_rows == 0);
-    assert(!strcmp(lines[1],"S21STORE1 sample n=1 ui live=1 seen=1 try=2 up=1 reject=0 closeerr=1 errno=54"));
+    assert(nlog == 7 && cpu_rows == 0);
+    assert(!strcmp(lines[1],"S21STORE2 sample n=1 ui live=1 seen=1 try=2 up=1 reject=0 closeerr=1 errno=54"));
     assert(strstr(lines[2],"service live=1 seen=1 try=1 up=0 reject=1 closeerr=0 errno=61"));
     assert(strstr(lines[3],"media live=0 seen=0 try=1 up=0"));
     assert(strstr(lines[4],"shared live=0 seen=0 try=1 up=1"));
     assert(strstr(lines[5],"install live=1 seen=1 try=0 up=0"));
-    show_ui = 0; ct_run(NULL,NULL);
-    assert(nlog == 11 && strstr(lines[6],"ui live=0 seen=1"));
-    ct_run(NULL,NULL); assert(nlog == 11);
+    assert(strstr(lines[6],"product live=0 seen=0 try=3 up=1 reject=1"));
+    show_ui = 0; show_product = 1; ct_run(NULL,NULL);
+    assert(nlog == 13 && strstr(lines[7],"ui live=0 seen=1"));
+    assert(strstr(lines[12],"product live=1 seen=1"));
+    ct_run(NULL,NULL); assert(nlog == 19);
+    show_product = 0; ct_run(NULL,NULL); assert(nlog == 25);
+    ct_run(NULL,NULL); assert(nlog == 25);
     show_ui = 1;
     for (int i=0;i<70;i++) ct_run(NULL,NULL);
-    assert(nlog == 11 + 57*5);
+    assert(nlog == 25 + 55*6);
     pthread_t threads[4];
     for (int i=0;i<4;i++) assert(!pthread_create(&threads[i],NULL,work,NULL));
     for (int i=0;i<4;i++) assert(!pthread_join(threads[i],NULL));
     s21_store_dump();
-    assert(strstr(lines[nlog-5],"final n=73 ui live=1 seen=1 try=20002 up=20001 reject=0 closeerr=1 errno=54"));
+    assert(strstr(lines[nlog-6],"final n=75 ui live=1 seen=1 try=20002 up=20001 reject=0 closeerr=1 errno=54"));
     return 0;
 }
 '''
@@ -152,7 +162,7 @@ def main():
                        cwd=d, check=True)
         for flag, step in [('0','5'), ('2','5'), ('1','0'), ('1','5')]:
             subprocess.run([d / 'check', flag, step], cwd=d, check=True)
-        print('S21STORE1 OK: opt-in, inactive sampler, idle UI, owner separation, TCP errors, concurrent counts, recovery')
+        print('S21STORE2 OK: opt-in, inactive sampler, idle UI, owner separation, TCP errors, concurrent counts, recovery')
 
 
 if __name__ == '__main__':

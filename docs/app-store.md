@@ -91,13 +91,32 @@ com consultas a um host público por getaddrinfo e NSURLSession, mantendo a
 validação TLS normal. Compare com a abertura da ficha via Safari e a busca da
 App Store, para separar DNS, reachability, serviço indisponível e renderização.
 
+## Resultado do log 157 (29/12/2026)
+
+O proprietário confirmou que a ficha aberta pelo Safari apresentou uma
+janela da loja vazia. A interface remota é acionada, mas o conteúdo ainda não
+aparece. O registro contém atividade de StoreKitUIService e ProductPageExtension,
+atividade do nome curto appstorecomponen e de amsengagementd, e um SIGKILL da
+extensão (namespace 2, código 9, sem exceção registrada). A mesma saída aparece
+duas vezes por replay. O namespace 2 é de sinal no XNU; não identifica o
+emissor, nem permite concluir jetsam, falha de assinatura ou crash interno.
+Também há dez recusas distintas do scaler do Safari em BGRA → 422f; não há
+prova de que pertençam à ficha. O Wi-Fi associou, sem prova de DNS/TLS.
+Não há registro S21STORE1/2 neste boot.
+
+A próxima coleta separa a interface remota do AppStore principal. Faça o
+teste da ficha direta e da loja nativa em boots separados, com a janela
+aberta durante dois intervalos. Se a janela fechar antes, registre o
+resultado visual e volte pela recuperação normal para guardar os totais.
+Não alterar a política de encerramento de processos com base nesse SIGKILL.
+
 ## Coleta opcional do XNU
 
 O patch `0145-s21-store-catalog.patch` usa os arquivos C gerados pelos scripts
 0111 e 0141 antes da aplicação dos patches. A numeração fica disponível nas
 árvores testadas. O script 0145 do scaler é independente e permanece intacto.
-Para testar em outro ramo, use só o commit do diagnóstico `5cb7ca2` e a
-ferramenta de leitura desta PR. Preserve o kernel, os drivers e os argumentos
+Para testar em outro ramo, use a versão atual do patch e da ferramenta de
+leitura desta PR (S21STORE2, compatível na leitura com S21STORE1). Preserve o kernel, os drivers e os argumentos
 do kit atual como base. Não substitua um kit recente pela imagem antiga da main.
 
 A opção vem desligada. Numa compilação de teste desse patch, inclua
@@ -119,21 +138,22 @@ Em kits anteriores, o leitor reconhece atividade da App Store no monitor de
 CPU e conversões de imagem concluídas ou com falha. Remove repetições de
 uma mesma transferência e não atribui uma imagem ao catálogo.
 
-### Como interpretar S21STORE1
+### Como interpretar S21STORE2 (e logs S21STORE1 anteriores)
 
 | Grupo | Processos considerados |
 | --- | --- |
 | ui | AppStore |
-| service | appstored, itunesstored, storekitd |
+| service | appstored, itunesstored, storekitd, amsaccountsd, jetpackassetd (os dois últimos desde v2) |
 | media | amsengagementd |
 | shared | nsurlsessiond, compartilhado entre apps |
 | install | installd e, na varredura de processos, installcoordinationd |
+| product (v2) | StoreKitUIService, ProductPageExtension, appstorecomponentsd e os nomes curtos correspondentes |
 
 O monitor observa presença antes de selecionar os seis maiores consumidores
 de CPU. `n` identifica a passagem, `live` a presença na última passagem e
 `seen` a presença em alguma passagem. Um processo breve pode não aparecer.
 As primeiras 60 passagens emitem amostras na primeira leitura, nas mudanças
-de presença e enquanto a interface está presente. A recuperação guarda
+de presença e enquanto a interface principal ou a ficha remota está presente (v2). A recuperação guarda
 totais mesmo depois desse limite. O buffer circular pode perder a referência
 inicial. O leitor usa a última leitura completa e prefere `final` em empate.
 
@@ -145,7 +165,7 @@ EALREADY e `closeerr` o erro ainda pendente ao fechar. `errno` guarda o
 São eventos independentes. Não some tentativas e conexões nem calcule uma
 taxa de sucesso a partir deles.
 
-A comparação usa a última amostra completa anterior à detecção da interface,
+A comparação usa a última amostra completa anterior à detecção da interface principal ou ficha remota,
 quando disponível. Mesmo nessa janela pode haver atividade em segundo plano.
 O nome de socket é curto, pode mudar e não identifica uma requisição. A
 coleta não registra IPs, URLs, conteúdo ou dados da conta. Não captura QUIC,
