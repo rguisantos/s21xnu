@@ -73,6 +73,8 @@ A kit of its own on purpose: it may hang the phone. Kit 126 has been merged into
   sound the amplifiers are late for is held back, not cut; off after 10 s; a line every 15 s. Level: t2s's `docs/AUDIO_STATUS.md` gives One UI's levels on the same
   amplifiers as digital 790 (-3.4 dB) and analog code 14, both speakers; kit 1 was 22.6 dB below, kit 2 (`s21sndtop=6 s21sndgain=4`) is 12.6 dB below;
   the arguments cannot ask for more than 6.6 dB below. No protection firmware runs here.
+- CI run 52455648924 on 6ea5909 (macos-15-intel): SUCCESS; kernel SHA256 60ba5f80181138fc999b1bf6a65178bb008514375f5ab7424dd125e23092af48, artifact
+  `kernel-52455648924` (6.7 MB). SweetAudio is kit 1's, byte for byte.
 - Left: levels near One UI's with a protection model (VI sense), merging with the other kits (0260/0261 are also the video kit's numbers).
 
 ## Silent audio output for iOS (2026-12-28, branch claude/audio-mudo on top of claude/kit128-duet; WORKS on the phone, log 142)
