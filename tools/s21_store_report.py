@@ -79,18 +79,34 @@ def report(lines):
     if not complete or tick == 0:
         out.append('Amostra insuficiente. Repita com a loja aberta por dois intervalos.')
         return '\n'.join(out)
+    # A service may connect during boot. When possible, exclude those
+    # counters by comparing against the last complete pre-UI snapshot.
     store = [frame['ui'], frame['service']]
-    if any(row[3] for row in store):
-        out.append('Houve conexão TCP da loja ou dos seus serviços. Compare a capa e a ficha do VLC no Safari.')
-    elif any(row[4] or row[5] for row in store):
-        out.append('Erro TCP observado. Confira o Wi-Fi e compare com a mesma ficha em outra rede.')
-    elif any(row[2] for row in store):
-        out.append('Houve tentativa sem conexão estabelecida observada. Confira a rede e a duração do teste.')
-    elif frame['ui'][1]:
-        out.append('A interface apareceu sem nova conexão TCP atribuída à loja. Teste a abertura direta da ficha.')
+    before = [k for k in complete if k < key and not frames[k]['ui'][1]]
+    if before and frame['ui'][1]:
+        start = max(before)
+        delta = [[frame[role][i] - frames[start][role][i] for i in range(2, 6)]
+                 for role in ('ui', 'service')]
+        if min(min(row) for row in delta) < 0:
+            out.append('Contadores recuaram. Confira se o arquivo contém um só boot.')
+            return '\n'.join(out)
+        tries, up, rejected, closed = map(sum, zip(*delta))
+        out.append(f'Entre as leituras {start[0]} e {tick}, loja e serviços somaram '
+                   f'{tries} tentativas TCP, {up} conexões, {rejected} erros iniciais e {closed} ao fechar.')
     else:
+        out.append('Sem referência anterior à abertura. Os totais podem incluir atividade em segundo plano.')
+        tries, up, rejected, closed = (sum(row[i] for row in store) for i in range(2, 6))
+    if not frame['ui'][1]:
         out.append('A interface não apareceu nas amostras. Deixe a loja aberta por dois intervalos.')
-    out.append('Totais desde a ativação. TCP não confirma TLS, conteúdo, login ou instalação. '
+    elif up:
+        out.append('Houve conexão TCP da loja ou dos seus serviços. Compare a capa e a ficha do VLC no Safari.')
+    elif rejected or closed:
+        out.append('Erro TCP observado. Confira o Wi-Fi e compare com a mesma ficha em outra rede.')
+    elif tries:
+        out.append('Houve tentativa sem conexão estabelecida observada. Confira a rede e a duração do teste.')
+    else:
+        out.append('A interface apareceu sem nova conexão TCP atribuída à loja. Teste a abertura direta da ficha.')
+    out.append('TCP não confirma TLS, conteúdo, login ou instalação. '
                'Sessões compartilhadas, conexões reutilizadas e QUIC limitam a atribuição.')
     return '\n'.join(out)
 

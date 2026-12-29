@@ -1,5 +1,14 @@
 # iOS 16 on sweet (Redmi Note 10 Pro, SM7150) & Galaxy S21 Ultra (p3s, Exynos 2100) - working notes
 
+## S21 Ultra • App Store opens empty (2026-12-29, PR #12, no device build deployed)
+
+- Target SM-G998B, iOS 16.7.16. The owner reports a blank catalog on opening. No evidence yet of a purchase or installer failure. Existing CPU and graphics messages establish activity only. No account, installation policy, kit, storage or power changes.
+- Branch `codex/p3s-store-catalog` from `main` at `b254de7`. Kernel and host harness `5cb7ca2` add opt-in `s21store=1` in 0145. The ordinary cputop pass sees idle store processes. TCP events have separate counters for the UI, services, media, shared sessions and installer. The recovery log gets cumulative `S21STORE1 final` lines.
+- `318592f` adds the standalone public catalog check and local report. `47c1e29` recognizes older logs and adds Linux/WebKit CI. [Test procedure and limits](docs/app-store.md). Compare a complete pre-UI reading against the later totals when available. Do not interpret a successful TCP connection as a catalog response.
+- Host validation passed in Actions run 52613299213 on `47c1e29` (Clang, upstream XNU 8796.141.3 patch check, Python and WebKit). Local run after the baseline comparison passed all 10 tools/test_*.py scripts. The direct Apple responses for VLC and Firefox were also rendered via WebKit on Linux. No iOS hardware test. The general validator still flags 11 pre-existing patch numbering/naming issues (12 on main).
+- Local apply check of all patches touching these files passed on main, kits 128/130, audio, camera, video and the separate power branch at `a8c73fb`. Full XNU build 52612872795 on `318592f` was queued at handoff. 52551870134 was superseded and 52552879583 ended before the first step. No kernel hash confirmed.
+- Next: keep the current working device kit. Compare the two direct links in Safari with Search and the same product in the native Store. Only test the opt-in kernel after a successful matching build, keeping the user's other branches separate.
+
 ## Kit 108 (2026-12-09, pending device test)
 - Targets the 4 remaining issues observed in `xnu-log-116.txt` (Kit 107):
   1. `libs21ci.dylib` (`S21PBD108`, `tools/linux-mesa-ios/ciguard/ci_guard.c`): strips `kCARendererMetalCommandQueue = nil` inside `PosterBoard`'s dictionary builder so `PosterBoard` stops aborting with `NSInvalidArgumentException` (`sig 6`) and stops `runningboardd` from terminating poster extensions (`CollectionsPoster`, `PridePoster`, `AegirPoster`) with `sig 15`.

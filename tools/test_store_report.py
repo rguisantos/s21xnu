@@ -52,6 +52,17 @@ class StoreReport(unittest.TestCase):
         self.assertNotIn('PRIVATE', text)
         self.assertNotIn('concluídas', report(rows + ['S21STORE1 enabled interval=5']))
 
+    def test_background_connection_before_opening(self):
+        prior = [line.replace('service live=0 seen=0 try=0 up=0', 'service live=1 seen=1 try=2 up=2')
+                 for line in frame(1, phase='sample', visible=0)]
+        current = [line.replace('service live=1 seen=1 try=0 up=0', 'service live=1 seen=1 try=2 up=2')
+                   for line in frame(3)]
+        text = report(prior + current)
+        self.assertIn('leituras 1 e 3', text)
+        self.assertIn('sem nova conexão', text)
+        self.assertNotIn('Houve conexão', text)
+        self.assertIn('recuaram', report(prior + list(frame(4))))
+
     def test_new_boot(self):
         rows = list(frame(9,ui='5 3 1 0 51')) + ['S21STORE1 enabled interval=5'] + list(frame(1,visible=0))
         self.assertIn('não apareceu', report(rows))
