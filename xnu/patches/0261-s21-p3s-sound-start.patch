@@ -1,0 +1,28 @@
+S21 Ultra (p3s): start the loudspeaker bring-up (0260, boot-arg s21snd=1..4, default off) and keep its log lines for the
+replay before a recovery reboot.
+
+diff --git a/bsd/dev/sweet_s21keys.c b/bsd/dev/sweet_s21keys.c
+--- a/bsd/dev/sweet_s21keys.c
++++ b/bsd/dev/sweet_s21keys.c
+@@ -588,8 +588,10 @@ sweet_s21keys_start(void)
+ 	}
+ 	{
+ 		extern void s21_tsl2510_start(void);
++		extern void s21_sound_start(void);
+ 
+ 		s21_tsl2510_start();           /* 0251: the light sensor (boot-arg s21als) */
++		s21_sound_start();             /* 0260: the loudspeaker (boot-arg s21snd) */
+ 	}
+ 	if (!sk_use_vol && !kq_ok) {
+ 		return -1;
+diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
+--- a/bsd/dev/sweet_mali.c
++++ b/bsd/dev/sweet_mali.c
+@@ -145,6 +145,7 @@ mali_log(const char *fmt, ...)
+ 	    !strncmp(line, "haptic:", 7) ||
+ 	    !strncmp(line, "s21 halt:", 9) ||
+ 	    !strncmp(line, "als:", 4) ||
++	    !strncmp(line, "snd:", 4) ||
+ 	    !strncmp(line, "user: haptic:", 13)) {
+ 		uint32_t n = (uint32_t)strlen(line);
+ 		uint32_t at = (uint32_t)OSAddAtomic((SInt32)(n + 1), (volatile SInt32 *)&mali_keep_poster_len);

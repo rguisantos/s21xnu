@@ -1,0 +1,129 @@
+# Alto-falante do S21 Ultra: driver em etapas (`s21snd`)
+
+**Nada disto rodou no S21 Ultra ainda.** O caminho foi ouvido em um Galaxy S21+ com Linux
+([t2s-mainline-linux](https://github.com/jimmycarles9991-glitch/t2s-mainline-linux), 14/12/2026). Este kit só faz o aparelho tocar
+quatro bipes curtos vindos do kernel. O som do iOS é a etapa seguinte.
+
+## O caminho
+
+    memória > RDMA8 (DMA) > SIFS1 (mixer) > UAIF2 (porta serial, 48 kHz) > CS35L41 0x40 (embaixo) e 0x41 (em cima)
+
+O processador de áudio da Samsung (Calliope) nunca é ligado. Mesmo assim o arquivo assinado dele, `calliope_sram.bin`, é
+necessário: sem ele o hipervisor entrega zeros ao DMA de áudio. O driver copia o arquivo para a SRAM de áudio, pede ao
+hipervisor para conferir a assinatura (HVC `0xC6000110`) e para abrir a memória (HVC `0xC6000102`).
+
+O arquivo sai do `/vendor/firmware` do próprio aparelho, no Termux, e vai dentro da BOOT que você monta. Não está no git nem no
+kit. Não compartilhe a BOOT montada.
+
+## Etapas
+
+O parâmetro de boot `s21snd=N` escolhe até onde ir. Cada etapa inclui as anteriores. Sem o parâmetro, nada é tocado.
+
+| N | O que faz | Risco |
+|---|---|---|
+| 1 | Lê a alimentação dos amplificadores (LDO2) e o domínio de áudio; tira os amplificadores do reset e lê a identificação | Baixo |
+| 2 | Liga o bloco ABOX, copia o firmware e faz as duas chamadas ao hipervisor | Pode travar |
+| 3 | Relógios, rotas e DMA de silêncio por meio segundo; mede a velocidade. Amplificadores em reset | Pode travar |
+| 4 | Quatro bipes de 1 kHz, 0,4 s cada, um mais alto que o outro, em um alto-falante | Pode travar |
+
+Outros parâmetros: `s21sndamp=1` (embaixo, padrão) ou `2` (em cima, que também é o do ouvido); `s21sndwait=40` (segundos até começar).
+
+## Travas de segurança
+
+- **LDO2 nunca é escrito.** Mudar o modo dele reiniciou este mesmo modelo no Linux da omnipha. O driver só lê, e desiste se o
+  valor não for `EC` (ligado, 1,8 V).
+- Antes de cada acesso que pode travar, o log recebe uma linha `S21SND > ...`. Se o aparelho parar, a última diz onde foi.
+- Toda espera tem limite. Em qualquer falha, o DMA para e os dois amplificadores voltam ao reset.
+- O amplificador é ligado mudo, com o menor ganho e o menor pico de corrente do boost (1600 mA; o de fábrica é 4100 mA). O bipe mais alto
+  fica cerca de 22 dB abaixo do que o port do S21+ toca. Ainda não há proteção de alto-falante, então nada mais alto por enquanto.
+- O HVC `0xC6000108` (restaurar a S2MPU) não é usado: sem um backup antes, ele zera a proteção de memória do áudio.
+
+## Memória reservada
+
+O anel do DMA usa `0x95800000` a `0x9580FFFF`, na parte baixa da RAM que o XNU não usa: depois da janela do Wi-Fi (termina em
+`0x93400000`) e antes da câmera segura (`0x96000000`). Outros drivers não devem usar essa faixa.
+
+## Como ler o log
+
+| Linha | Quer dizer |
+|---|---|
+| `1: LDO2 ec` | Alimentação certa |
+| `1: SCL gpp9-2: 40 ok id 35a40 ...` | Amplificador respondeu. `SILENT` = não respondeu |
+| `1: amp 40 OTP map 2 header ...` | Só no driver de 28/12 em diante: o tipo dos ajustes de fábrica do amplificador. `(UNKNOWN)` = a etapa 4 vai parar antes de ligar |
+| `2: signature check -> 0` e `2: memory opened -> 0` | Hipervisor aceitou |
+| `3: DMA ... = 48000 Hz` | DMA andando na velocidade certa |
+| `4: tones done` | Os quatro bipes foram enviados |
+| `END: step 4 of 4 good` | Tudo certo até a etapa pedida |
+
+Se a etapa 3 der 48000 Hz e a 4 terminar sem som, a suspeita é o DMA ainda lendo zeros.
+
+## Revisão de 28/12/2026 (ramo `claude/alto-falante-3`)
+
+Conferido, só no computador, contra as fontes:
+
+- Os dois amplificadores já responderam neste mesmo modelo (SM-G998B) no Linux da omnipha: `35a40`, revisão `A0`, em `0x40` e `0x41`, nos mesmos
+  pinos e com o LDO2 em `EC`. É o que a etapa 1 deve mostrar.
+- Os 99 ajustes de fábrica do amplificador batem com a tabela do Linux; rotas, DMA e ordem de partida batem com o caminho que foi ouvido no S21+.
+- O `alto-falante-2.zip` está íntegro: a imagem da etapa 1 é a BOOT do kit 126 com o kernel novo e `s21snd=1`, e nada mais.
+
+Corrigido no driver, para o próximo kit (o `alto-falante-2.zip` não tem isto, e a etapa 1 dele não depende disto):
+
+- O driver só aceitava 3 dos 5 tipos de ajuste de fábrica que o Linux aceita e exigia um cabeçalho que o Linux não exige. Num amplificador
+  dos outros tipos, a etapa 4 pararia sem tocar. Agora aceita os 5 e lê cada palavra duas vezes, para um erro do barramento não virar ajuste.
+- A etapa 1 passa a mostrar esse tipo e o estado do amplificador, só com leitura.
+
+Continua sem resposta até o teste: se o hipervisor deixa o DMA ler a nossa faixa de memória, com a SysMMU desligada. No S21+ ela estava ligada.
+
+## Resultado no aparelho: etapa 1 (log 140, 28/12/2026, 01:25, `alto-falante-2.zip`)
+
+Passou inteira, sem travar, com máxima de 84 °C no processador:
+
+    1: LDO2 ec (EC = on, 1.8 V)
+    1: audio domain cfg 00000001 status 00000001 pad 00200860
+    1: gpb1 con 00000000 dat 04, gpb2 con 00000000
+    1: gpp9 con 00000000 dat 0c pud 00001111
+    1: SCL gpp9-2: 40 ok id 35a40 rev a0, 41 ok id 35a40 rev a0
+    END: step 1 of 1 good
+
+- Os dois amplificadores respondem pelo nosso I2C feito à mão, com o relógio em `gpp9-2`, como suposto.
+- O domínio de áudio já vem ligado do carregador, então a etapa 2 pode começar.
+- Falta saber o tipo dos ajustes de fábrica (só o driver novo mostra), a PLL de áudio e a resposta do hipervisor.
+
+## Resultado no aparelho: etapa 4 (log 147, 28/12/2026, 16:22, `alto-falante-3.zip`)
+
+Sem som e sem travar, com máxima de 90 °C. Parou na etapa 3, antes de o amplificador ser ligado:
+
+    2: signature check -> 0, memory opened -> 0
+    3: PLL ... = 1179648635 Hz
+    3: SysMMU ctrl 00000024 vm 00000000
+    3: DMA 0 frames in 510209 us = 0 Hz (48000 wanted), status 00000000 uaif 01880015
+    END: step 2 of 4 good
+
+- **Provado:** o hipervisor aceitou o firmware e abriu a memória, a PLL está na velocidade certa e os amplificadores têm ajustes de fábrica do
+  tipo 3 (o kit 2 também os aceitaria). O DMA não andou.
+- **Erro nosso, provado no código:** o driver ligava o RDMA8 à saída SIFS2 (`0x210` = 8), e não à SIFS1 (`4`). A revisão de 28/12 disse que as
+  rotas batiam com o caminho ouvido, e estava errada neste ponto; o teste de computador repetia o mesmo engano.
+- **Inferência:** foi isso que deixou o DMA parado. Só o próximo teste confirma.
+
+O kit 4 corrige a rota. O teste no computador agora compara os 30 registradores com os que o driver do t2s deixa, obtidos rodando o código dele.
+Se o DMA não andar, o kit tenta mais uma vez com as unidades de sincronismo ligadas e anota o estado do caminho no log.
+
+`alto-falante-4.zip` (SHA256 `6a8152cb...cbdd`, kernel da run 52379083400) foi montado e conferido no computador em 28/12/2026. Ainda não rodou no
+aparelho. O que o log deve dizer:
+
+- `3: DMA` perto de 48000 Hz e bipes ouvidos: caminho completo.
+- `3: DMA` perto de 48000 Hz e nenhum bipe: o DMA anda, mas pode estar lendo zeros (tradução de endereços) ou o amplificador não abriu.
+- `3: DMA` em 0 nas duas tentativas: a rota não era a única causa; as linhas do estado do caminho dizem onde parou.
+
+## O que falta para o som do iOS
+
+1. Ouvir os bipes no aparelho.
+2. Um dispositivo de áudio no kernel, com filtro, limitador e teto de volume, para proteger os alto-falantes.
+3. O plug-in `SweetAudio.driver` mandar o som para ele. Hoje ele só conta e descarta. Isso pede refazer a raiz do iOS.
+
+## Origem
+
+Só fatos (endereços, ordem, valores) foram tirados dos projetos; o código é nosso. Registradores do ABOX e desbloqueio: t2s-mainline-linux
+(GPL-2.0). Medidas no SM-G998B e alerta do LDO2: omnipha/linux-samsung-s21-exynos2100 (GPL-2.0). Preparo do CS35L41: jesvi-eulah/Jesvi-iOS.
+
+Código: `xnu/patches/0260-s21-sound.sh` e `0261`. Testes no computador, com um aparelho simulado: `tools/test_sound.py`.

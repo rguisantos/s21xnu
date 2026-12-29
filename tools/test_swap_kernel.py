@@ -104,6 +104,16 @@ with tempfile.TemporaryDirectory() as d:
     assert sk.swap(out, new_k, 's21als=2 s21off=0')[1]['extra'] == 's21als=2 s21off=0'
     assert sk.swap(sk.swap(out, new_k, 's21als=', pem)[0], new_k, pem=pem)[0] == sk.swap(img, new_k, pem=pem)[0]
 
+    # the speaker's firmware (0260), and a second time over the first
+    snd_k = w('snd', macho(0x40, [0xc000, 0x4000, 0x8000], b'sweet-boot-args s21-calliope'))
+    fw = bytes(range(256)) * 0x148
+    out = sk.swap(img, snd_k, 's21snd=2', pem, fw)[0]
+    assert sk.swap(out, snd_k, 's21snd=2', pem, fw)[0] == out
+    chosen, = adt.parse(sk.read_payload(sk.split(out)[3])['adt'])[0].children
+    assert chosen.prop('s21-calliope') == fw and chosen.prop('sweet-boot-args') == b's21snd=2\0'
+    refused('0260', img, new_k, calliope=fw)
+    refused('calliope_sram.bin', img, snd_k, calliope=fw[:-2])
+
     refused('command line', img, new_k, 's21drop=9')
     refused('0247', img, old_k, 's21als=1')
     refused('damaged', img[:9000] + b'!' + img[9001:], new_k)

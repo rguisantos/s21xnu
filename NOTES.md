@@ -1,5 +1,59 @@
 # iOS 16 on sweet (Redmi Note 10 Pro, SM7150) & Galaxy S21 Ultra (p3s, Exynos 2100) - working notes
 
+## Loudspeaker bring-up (2026-12-27, branch claude/project-thread-fl577n on top of claude/kit125 263886e, NOT run on the phone)
+A kit of its own on purpose: it may hang the phone. Kit 126 has been merged into this branch since. User-facing steps in `docs/alto-falante.md` (Portuguese).
+- **`0260` (`bsd/dev/s21_sound.c`), `0261` (its start, and `snd:` lines kept for the replay). Off unless `s21snd=1..4`.** Route RDMA8 > SIFS1 > UAIF2 >
+  CS35L41, 48 kHz, 2 slots of 32 bits, BCLK 3.072 MHz, DSP never started. Steps: 1 look (LDO2, AUD domain, amplifier ids), 2 ABOX power and the
+  hypervisor's unlock, 3 clocks, routing and a DMA of silence whose speed is measured, 4 four short quiet 1 kHz tones. `s21sndamp=1|2` (bottom, top),
+  `s21sndwait=S`. Every access that could hang is announced before it (`S21SND > ...`); every wait ends; a failure ends with the DMA stopped and both
+  amplifiers in reset.
+- **Unlock.** The audio DMA reads zeros until the phone's signed `calliope_sram.bin` is in the SRAM at 0x18e00000 and HVC 0xC6000110
+  (4, 0x18e00000, size, 0x20000) and then 0xC6000102 (4) both return 0. The file comes in `/chosen s21-calliope`:
+  `tools/swap_kernel.py --calliope FILE`, run on the phone. It is Samsung's: never in git, a kit or an artifact.
+- **Two things never to do.** Do not write S2MPS23 LDO2 (0x44, the amplifiers' 1.8 V, must read 0xEC): omnipha saw this model reset when its mode changed. Do
+  not call HVC 0xC6000108 with op 1 (restore) without op 0 (backup) before it: it writes zeros over the live S2MPU.
+- RDMA3/SIFS0, which Jesvi uses on the Exynos 990, stalls on the 2100 without the DSP (t2s).
+- PLL_AUD0's K is in CON8 (0x120) bits 31:16: omnipha's 0xa05b0200 / 0xbe01540f gives 1179.6486 MHz, the 1179.648 wanted.
+- The DMA ring is 0x95800000-0x9580ffff, low RAM that XNU does not manage, between the Wi-Fi window and secure_camera. Keep other drivers out of it.
+- Guesses to check on the phone: gpp9-2 is SCL (the driver tries both orders), the SysMMU may be switched off from EL1, PERIC2's GPIO bank has its clock on.
+- Facts: t2s-mainline-linux (GPL-2.0, heard on an S21+), omnipha (GPL-2.0, measured on the SM-G998B), Jesvi-iOS (CS35L41 set-up). The code is ours.
+- Host tests: `tools/test_sound.py` runs the driver's source against a made-up phone, 12 failures included.
+- CI: run 52199274041 on 4ba2836 (macos-15-intel): SUCCESS, host tests and verify steps included. `xnu-kernel` artifact 18012072821,
+  `kernel.development.sweet` SHA256 2f700b604f02839515a485ac1ecdce817175dc5d0f0785b31dcdda925a65b206. Kit 125's kernel plus this; kit 126 is not in it.
+- Test kit `alto-falante-1.zip` (SHA256 82e7eaef579aec7c0e51224cd3d4ce3d25ddd5efd264baae7eda81fa234a8dbd), in the project's files, not in git; its scripts and
+  texts are in `docs/kit-alto-falante`. Step 1 image 9d181092ed486e01... is kit 125's BOOT with this kernel and `s21snd=1`; steps 2-4 are made on the phone
+  by `preparar.sh`, which takes the phone's `calliope_sram.bin`. `preparar.sh` was tried here with stand-in paths and a made-up firmware file.
+- **Second test kit, on kit 126.** Kit 126 is merged here since the owner's run of it peaked at 87 C without a restart. Run 52215646419 on bf87387
+  (macos-15-intel): SUCCESS; kernel SHA256 ad9f2d858ef151c7655b1e0d7abdfd01ed4357b4270fac5b739263f66334dd4a. `alto-falante-2.zip` (SHA256
+  2a86cb44c1db20d7069537223b304fd436467bfb49149acf8c1fa93204a55cec), step 1 image 95c115d059d6db95..., made on kit 126's BOOT. It replaces
+  `alto-falante-1.zip`, which was never installed.
+- **Review (2026-12-28, branch claude/alto-falante-3 on f60634f, host only).** No step 1 log existed (last one was 138, the video kit). `alto-falante-2.zip`
+  checked: hashes, AVB, header, shim and command line equal kit 126's, ADT `s21snd=1`; its `swap_kernel.py` makes a good step 4 image from a made-up
+  83968-byte firmware. Facts checked against the sources: omnipha read both amplifiers on this model (35a40, A0, same pins, LDO2 0xEC); the 99 trims equal
+  Linux's `otp_map_1/2`; RDMA8/SIFS1/UAIF2 values and order equal t2s's `abox2`, which is the path that was heard (RDMA BIT_CTRL 3 included).
+  Fixed in 0260: OTP maps 6 and 8 are accepted and the header is logged, not required (as Linux); OTP words are read twice; step 1 logs OTP map, header,
+  irq4, irq1 and PWR_CTRL2 (read only). `alto-falante-2.zip` lacks this; if its step 4 says "trims not understood", use the new kernel.
+  Still open: t2s played through an enabled SysMMU with the ring mapped; we switch it off and give the physical address.
+  0260/0261 are also the numbers of the video kit's patches: renumber one when both are merged.
+- **Step 1 passed on the phone (log 140, 2026-12-28 01:25, kit alto-falante-2).** LDO2 EC; AUD domain on (1/1, pad 00200860); both amplifiers 35a40 rev A0 over
+  the bit-banged bus, SCL gpp9-2; no hang, CPU peak 84 C. The first CI run of this branch (52224640098) never got a machine, no code error.
+- CI run 52231813798 on aff7e3d (macos-15-intel): SUCCESS; kernel SHA256 0a72ef9d5b89a7c105648b8b1a3e0b28c384f0456492aee33d6d125f5ac08d08, artifact
+  `kernel-52231813798` (6.7 MB). `tools/pack_sound.py` makes the kit from it.
+- **Test kit 3, `alto-falante-3.zip`** (SHA256 bd5ac02f09945ad501ccb91c752f94755598e35ee2250de8f63429d4242aca99, in the project's files): step 1 image
+  a64d44609ded7f95..., made on kit 126's BOOT. `preparar.sh` 1, 4, 4 topo and volta tried here with stand-in paths and a made-up firmware file.
+- **Step 4 of kit 3 on the phone (log 147, 2026-12-28 16:22): silent, no hang, CPU peak 90 C; stopped in step 3.** Seen: both HVCs return 0, ABOX 3.1.1, PLL 1179.648
+  MHz, OTP map 3 on both amplifiers, SysMMU ctrl 0x24 vm 0, RDMA8 status 0 (not even in progress), 0 frames. The amplifier was never powered.
+  Our bug: 0x210 bits 4:1 were 4 = SIFS2; SIFS1 is 2 (t2s `ABOX2100_FC_OUT_SIFS(1)` = 4 in place). The 2026-12-28 review above missed it and the made-up
+  phone asserted the same wrong value. That it is why the DMA stood still is inferred.
+- **Kit 4 driver:** route fixed; `tools/test_sound.py` checks 30 registers against what t2s's own functions write (compiled against a register file, not in git);
+  if the DMA does not move, a register dump and one retry with 0x800/0x810/0x820 = 1 and the Q-channels' enable bits.
+- CI run 52379083400 on 84ce2dc (macos-15): SUCCESS; kernel SHA256 fd6733731db3dd4f393b85b1447f99d61427ffae1980beb8365ed501c7d7444f, artifact
+  `kernel-52379083400`.
+- **Test kit 4, `alto-falante-4.zip`** (SHA256 6a8152cbde622a517e902a5dc9907e502f28055c006cd64b60d16048c4adbcdd, in the project's files): made with
+  `tools/pack_sound.py` from that kernel (hash checked). Host tests pass; `preparar.sh` 1, 4, 4 topo and volta pass with stand-ins. Not run on the phone.
+- Next: the owner's log of step 4 with kit 4.
+- Left for iOS sound: a kernel audio device with a high-pass filter, limiter and volume ceiling; `SweetAudio.driver` writing to it, and a rebuilt root.
+
 ## Silent audio output for iOS (2026-12-28, branch claude/audio-mudo on top of claude/kit128-duet; WORKS on the phone, log 142)
 Full write-up, in Portuguese: `docs/audio-mudo.md`. YouTube in Safari stands at its first picture (owner, boot of log 139): no audio device, no clock.
 - `0264` (`bsd/dev/s21_silent_audio.c`) with `s21audio=1` writes `SweetAudio.driver` into the root before launchd and puts `VirtualAudio.plugin` back;

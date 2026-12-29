@@ -1,0 +1,16 @@
+{
+ "kits": [
+  {
+   "nome": "Alto-falante, etapa 1 (só olhar)",
+   "imagem": "som1-boot.img.gz",
+   "sha256": "95c115d059d6db95cc5d3d835c7a397f941919ee712c8b3aaa56f8925c1ee819",
+   "aviso": "Tire o cabo USB. Não toca som: só lê os amplificadores, uns 40 s depois de ligar. Espere 2 minutos no iOS, volte pela Fox e mande o log. Esta etapa já passou no aparelho com o kit 2; os bipes são a etapa 4, só pelo Termux (LEIA-ME)."
+  },
+  {
+   "nome": "Kit 126 (voltar)",
+   "imagem": "kit126-boot.img.gz",
+   "sha256": "2e90c942d8df5993531b3f1d307aa43661e480cbd438119e4e6993b50cf550f2",
+   "aviso": "Volta à BOOT do kit 126, sem o teste do alto-falante."
+  }
+ ]
+}
