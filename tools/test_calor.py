@@ -405,3 +405,17 @@ run(CHIP, 'blocks')
 for f in ('bsd/dev/s21_cool_mon.c', 'osfmk/kern/s21_cool.c', 'bsd/dev/sweet_mali.c', 'bsd/dev/s21_cool_pd.c'):
     assert '"dvfs cool' not in new_side(f), f
 print('kept lines ok')
+
+# ---- the texts that the workflow and the packer look for in the kernel are still in the patch ----
+import ast  # noqa: E402
+flow = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '.github', 'workflows', 'xnu.yml')).read()
+flow = flow[flow.index('- name: Verify the heat patch (0280) is in'):]
+flow = flow[:flow.index('- name:', 10)]
+body = ''.join(l[1:] for l in PATCH.splitlines(True) if l[:1] in '+ ')
+texts = [s for loop in re.findall(r'for s in (.*?); do', flow) for s in re.findall(r"'([^']*)'", loop)]
+packer = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'pack_calor.py')).read()
+marks = ast.literal_eval(packer[packer.index('MARKS = ') + 8:packer.index('\nTESTS')])
+texts += [m.decode() for m in marks if b'S21AUD1' not in m and b'S21BT128' not in m and b'S21HOT126' not in m]
+gone = [s for s in texts if s not in body]
+assert len(texts) > 12 and not gone, gone
+print('checked texts ok: %d' % len(texts))
