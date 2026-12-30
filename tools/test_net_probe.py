@@ -12,6 +12,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -178,8 +179,10 @@ def userland(d):
         with open(probe, 'w') as f:
             f.write('#!/bin/sh\n[ "$DYLD_INSERT_LIBRARIES" = "" ] || echo "S21NET1 leaked"\n' + FAKE[what] + '\n')
         os.chmod(probe, 0o755)
+        t0 = time.monotonic()
         said = subprocess.run([run], check=True, capture_output=True, text=True, timeout=60).stdout.splitlines()
         assert all(re.fullmatch(r'S21NET(1|RUN1) [ -~]{3,140}', s) for s in said), said
+        assert time.monotonic() - t0 >= 15 * 0.02 + 60 * 0.02 * any('again' in x for x in said)      # the pauses are seconds (20 ms here), not less
         assert said[0].startswith('S21NETRUN1 start uid=') and said[-1] == 'S21NETRUN1 done', said
         return said
     build(lo)

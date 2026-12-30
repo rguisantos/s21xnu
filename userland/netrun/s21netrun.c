@@ -32,7 +32,7 @@
 #ifndef S21NET_IF
 #define S21NET_IF "en0"
 #endif
-#ifndef S21NET_SECOND           /* the host test makes these seconds short */
+#ifndef S21NET_SECOND           /* a second, in ms; the host test makes it short */
 #define S21NET_SECOND 1000
 #endif
 #define WAIT_ADDRESS 240        /* s for Wi-Fi to join and get an address */
@@ -74,7 +74,12 @@ now_ms(void)
 static void
 rest(int seconds)
 {
-	usleep((useconds_t)seconds * S21NET_SECOND);
+	int64_t end = now_ms() + (int64_t)seconds * S21NET_SECOND;
+
+	/* log 162: this slept milliseconds for seconds, so the probe ran 15 ms after the address, not 15 s */
+	for (int64_t left; (left = end - now_ms()) > 0;) {
+		usleep((useconds_t)(left > 500 ? 500 : left) * 1000);
+	}
 }
 
 /* usable addresses of the Wi-Fi interface, counted: no 169.254/16, no fe80::/10 */

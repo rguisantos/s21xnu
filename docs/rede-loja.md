@@ -1,6 +1,14 @@
 # Teste de rede da App Store dentro do iOS (`s21net`)
 
-Estado em 29/12/2026: **escrito e testado no computador. Nunca rodou no S21 Ultra.**
+Estado em 29/12/2026: **rodou no S21 Ultra (log 162). A rede está boa, e a App Store continua vazia.**
+
+## Log 162
+
+- Os três lugares responderam em 2,7 s: `example.com` 200, a página da loja 301 (um redirecionamento, que o teste não segue) e a busca da Apple 200, com 1 app.
+- A App Store, aberta uns 14 minutos depois, continuou vazia (visto pelo Romário). Nenhum processo dela caiu. O `amsengagementd`, um serviço de mídia da Apple, chegou a 68% de um núcleo.
+- O iOS começou em 1970: `clock=23` é o tempo desde que o kernel subiu. O kernel lê a data do chip, mas o `clock_initialize_calendar()` roda depois e a apaga. Como o HTTPS
+  funcionou logo em seguida, o iOS deve ter acertado a data pela rede. Não se sabe se isso pesa na loja vazia.
+- Erro nosso: a pausa de 15 s antes do teste durou 15 ms. Não muda o resultado, porque tudo respondeu. Já corrigido no código.
 
 A App Store abre vazia. O `storeprobe` (PR 12, `tools/store-netprobe/storeprobe.m`, cópia idêntica à do commit `1cfafc0`) mede, de dentro do iOS, nomes,
 rota e HTTPS para três lugares públicos. Faltava um jeito de rodá-lo no aparelho e trazer a saída para o log. É o que este ramo faz.

@@ -1,6 +1,6 @@
 # iOS 16 on sweet (Redmi Note 10 Pro, SM7150) & Galaxy S21 Ultra (p3s, Exynos 2100) - working notes
 
-## Network test inside iOS for the empty App Store (2026-12-29, branch claude/rede-loja-1 on 323868b = kit 4 of the heat work; NOT run)
+## Network test inside iOS for the empty App Store (2026-12-29, branch claude/rede-loja-1 on 323868b = kit 4 of the heat work; RAN, log 162)
 Full write-up, in Portuguese: `docs/rede-loja.md`. Owner's order: `storeprobe` (PR 12, file identical to 1cfafc0) first, before the kernel counters of that PR.
 - `0296` (`bsd/dev/s21_net_probe.c`), `s21net=1`: before launchd the kernel writes `/usr/bin/{storeprobe,s21netrun,libs21net.dylib}` and gives the library to one
   daemon at exec (dasd, lockdownd or locationd, first to start; bluetoothd from 40 s; three at most, 20 s apart, until the runner is heard). launchd.plist untouched.
@@ -9,6 +9,13 @@ Full write-up, in Portuguese: `docs/rede-loja.md`. Owner's order: `storeprobe` (
 - Built: run 52635445995 (macos-15-intel) on c8bc2f8, SUCCESS, kernel `b894b560724e0a88…`, storeprobe `c1c267586e32e72c…`; small artifact `kernel-52635445995`.
   On that Mac the host test passed but for its last check, which read `ps` wrongly (fixed after; the kernel does not depend on it).
 - Packed as `rede-loja-1.zip` (`7279cba3e798ac4c…`): "Teste de rede da App Store" `92f6ea51cac96d22…`, "Tirar o teste de rede" `710f068c8f1e23c2…`. Next: its log, lines `S21NET`.
+- **Log 162 (observed).** lockdownd started it at 1 s, uid 501. DNS, route and HTTPS fine for all three: example.com 200, apps.apple.com 301, Apple's search 200 with
+  9941 bytes and 1 app; 2.7 s, no crash. The App Store, opened at ~840 s, stayed empty (owner); no crash of a store process; AppStore 7 %, amsengagementd 17 to 68 % CPU.
+- **The date (observed + code).** `clock=23` right after Wi-Fi got its address, equal to the uptime: iOS had started in 1970. `0169` sets the RTC's date while IOKit starts;
+  `IOKitInitializeTime()` in bsd_init runs `clock_initialize_calendar()` later and SweetPlatformExpert has no UTC time to give it, so the date is lost when the RTC was
+  read first (a race: log 150 shows the RTC read well). HTTPS worked within 2.7 s, so iOS had probably set the date by then (inferred). Link to the empty store: unknown.
+- Fault of the runner: its pauses were ms for s (15 ms after the address, not 15 s). Every answer came, so the result stands. Fixed after; not in rede-loja-1.zip.
+- PR 12's `0145-s21-store-catalog.patch` (1cfafc0) applies on this branch as it is.
 - Read the log with `tools/s21_net_report.py`. Package: `tools/pack_net.py` (arguments of "Calor 4" plus `s21net`). That dasd is at /usr/libexec and starts early is
   assumed, not seen in a log; bluetoothd's restarts are seen (logs 156 to 158).
 
