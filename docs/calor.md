@@ -351,3 +351,5 @@ Pacote `calor-5.zip`: SHA-256 `412af6fd13db10b820a634ef442db9f62323a0ec11fe47a63
 
 Kernel do kit 6 compilado em 30/12/2026 na run 52656997883 (52edfc4): SHA-256 `9990fd448393f71945bdd57a09a71766d56c6da6c2b79a59d7518df0399bdeab`. Leva o `0290` (Safari). A run 52654448898 parou num
 protótipo que faltava, e as duas de antes não acharam máquina.
+
+Pacote `calor-6.zip`: SHA-256 `fb434951a118d8088c553c465417821add36d4143340e5055b6e2e8bc58f8569`. Imagens: "Calor 6" `af63149b8ed00a3c…`, "Calor 6, repouso profundo" `293b75a765dd1f04…`.
