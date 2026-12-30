@@ -2,7 +2,7 @@
 
 ## Heat (2026-12-29, branch claude/calor-1 on top of claude/audio-mudo; kits 1 to 5 run, logs 154 to 160; kit 5 not measured yet)
 Full write-up, in Portuguese: `docs/calor.md`. Owner: the phone gets very hot every time iOS runs.
-- **Kit 6 also carries 0290** (the owner agreed, 2026-12-30): it applies after 0280 with an offset of 131 lines, on by default. Runs 52651642851 and 52651645348 (without it) never got a machine from GitHub; 52654448898 stopped at a missing prototype in sweet_mali.c.
+- **Kit 6 also carries 0290** (the owner agreed, 2026-12-30): it applies after 0280 with an offset of 131 lines, on by default. Runs 52651642851 and 52651645348 (without it) never got a machine from GitHub; 52654448898 stopped at a missing prototype in sweet_mali.c. Built: run 52656997883 on 52edfc4, kernel `9990fd448393f719…`, every check passed. Next: pack calor-6.zip, "Calor 6" first, the deep rest only after its log.
 - **Kit 6 (`s21gpu=7`, deep rest by `smc`; not run).** From log 161 and the code: the panel copy never used the 4-pixel shader (1125 wide), 10 ms of GPU per picture; the CPU spun on JOB_IRQ_RAWSTAT all that time; the 14 shader cores never lost power; PSCI CPU_SUSPEND went by hvc where Samsung's DT says smc. See `docs/calor.md`.
 - **Log 161, kit 5 with deep rest (observed), unplugged.** No hang, screen fine. Idle: as kit 4 3287 mW, panel rests 2902, slow bus 2808, memory 421 2802 mW, 52 C. In use 3.78 W, 62 C mean, 73 peak (kit 4: 4.67 W, 79 C, 86). Deep rest: 0 cores powered off, every CPU_SUSPEND came back with 0.
 - **Log 160, kit 5 (observed), plugged in the whole run.** 501 s, no hang, screen fine (owner), battery 14 %. No phases, no power figures; everything of kit 5 on from 240 s.
