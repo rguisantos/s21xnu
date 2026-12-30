@@ -359,13 +359,17 @@ assert 's21_cool_step(cs);' in new_side('bsd/dev/sweet_tmu.c')
 # ---- 3. the phases: each adds one thing and leaves it on; the blocks go off before, in every mode ----
 mon = new_side('bsd/dev/s21_cool_mon.c')
 body = mon[mon.index('up < 20ULL * NSEC_PER_SEC'):mon.index('crash:cool phases over')]
-order = ['s21_cool_pd(group)', 'if (!lab) {', 'phases start', 'cl_phase("as kit 4")', 's21_panel_rest(1);', 'cl_phase("panel rests")',
-         's21_cool_least(cl_mif, cl_int);', 'cl_phase("slow bus")', 's21_cool_least(421000, cl_int);', 'cl_phase("memory 421")', 'cl_rest_deep(deep)']
+order = ['s21_cool_pd(group)', 'if (!lab) {', 'phases start', 's21_panel_rest(cl_panel != 0);', 's21_cool_least(cl_mif, cl_int);', 'cl_phase("as kit 5")',
+         's21_gpu_save(cl_gpu & 3);', 'cl_phase("lighter drawing")', 's21_gpu_save(cl_gpu);', 'cl_phase("GPU rests")', 's21_cool_dark(1) == 0', 'cl_phase("dark")',
+         's21_cool_dark(0);', 'cl_rest_deep(deep)']
 at = [body.index(o) for o in order]
 assert at == sorted(at), order
-assert body.index('cl_all_on();', body.index('memory 421')) < body.index('cl_rest_deep(deep)')      # 421 is for its phase only
+assert body.index('cl_all_on();', body.index('s21_cool_dark(0);')) < body.index('cl_rest_deep(deep)')
+allon = mon[mon.index('cl_all_on(void)\n{'):mon.index('cl_real(void)')]
+for o in ('s21_panel_rest(cl_panel != 0);', 's21_cool_least(cl_mif, cl_int);', 's21_gpu_save(cl_gpu);'):
+    assert o in allon
 deep = mon[mon.index('cl_rest_deep(uint32_t want)\n{'):mon.index('cl_thread(void *arg')]
-order = ['s21_cool_run_on(0);', 's21_cool_guard(25);', 's21_c2_set(mask)', 'cl_phase(step[i].what)', 's21_cool_guard(0);', 'for (;;)', 'cl_watch(0)']
+order = ['s21_cool_run_on(0);', 's21_cool_guard(25);', 's21_c2_set(mask)', 'cl_phase(step[i].what)', 's21_cool_guard(0);', 'for (unsigned n = 1;;', 'cl_watch(0)']
 at = [deep.index(o) for o in order]
 assert at == sorted(at), order
 assert "bigbusy >= 85, now);\n" in gov and 'maxbusy >= 85, now)' not in gov
@@ -474,10 +478,11 @@ assert sysc.index('s21_cool_sc_pid') < sysc.index('s21_cool_sc(code, error,')
 
 # the deep rest (osfmk/arm64/s21_c2.c, whole file) against a made-up chip: what is set before a core goes and after it is back
 c2 = re.sub(r'^#include .*\n', '', new_side('osfmk/arm64/s21_c2.c'), flags=re.M)
-i, j = c2.index('static int32_t __attribute__((noinline))\nc2_suspend(void)'), c2.index('/* an interrupt or a signal is already there')
+i, j = c2.index('static int64_t __attribute__((noinline))\nc2_psci('), c2.index('/* questions only: the version')
 asm = c2[i:j]
-assert '0xC4000001ULL' in asm and 'C2_STATE' in asm and 'C2_ENTRY' in asm and 'hvc #0' in asm
-c2 = c2[:i] + 'static int32_t c2_suspend(void);\n' + c2[j:]
+assert '0xC4000001ULL' in asm and 'C2_STATE' in asm and 'C2_ENTRY' in asm and 'c2_smc != 0, 0xC4000001ULL, C2_STATE, C2_ENTRY, 0' in asm
+assert asm.index('if (smc) {') < asm.index('"smc #0"') < asm.index('} else {') < asm.index('"hvc #0"') and 'c2_smc = 1;' in c2[:i]
+c2 = c2[:i] + 'static int32_t c2_suspend(void);\nstatic int64_t c2_psci(bool smc, uint64_t f, uint64_t a1, uint64_t a2, uint64_t a3) { return smc ? 0x10001 : -1; }\n' + c2[j:]
 DEEP = r"""
 #define ARM64_BOARD_CONFIG_SWEET 1
 #include <assert.h>
@@ -516,6 +521,7 @@ static uint64_t mach_absolute_time(void) {              /* one tick is a nanosec
 }
 static void absolutetime_to_nanoseconds(uint64_t a, uint64_t *n) { *n = a; }
 static void nanoseconds_to_absolutetime(uint64_t n, uint64_t *a) { *a = n; }
+static int PE_parse_boot_argn(const char *n, void *v, int s) { return 0; }
 void sweet_mali_log_str(const char *s) { assert(strlen(s) < 190); strcpy(last, s); }
 void pe_init_fiq(void) { gic_ups++; }
 """ + c2.replace('__asm__ volatile ("sev");', '') + r"""
@@ -705,7 +711,7 @@ flow = flow[:flow.index('- name:', 10)]
 body = ''.join(l[1:] for l in PATCH.splitlines(True) if l[:1] in '+ ')
 texts = [s for loop in re.findall(r'for s in (.*?); do', flow) for s in re.findall(r"'([^']*)'", loop)]
 packer = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'pack_calor.py')).read()
-marks = ast.literal_eval(packer[packer.index('MARKS = ') + 8:packer.index('\nKIT5')])
+marks = ast.literal_eval(packer[packer.index('MARKS = ') + 8:packer.index('\nKIT6')])
 texts += [m.decode() for m in marks if b'S21AUD1' not in m and b'S21BT128' not in m and b'S21HOT126' not in m]
 # and the lines of source that the workflow greps for, each in its own file
 asked = re.findall(r"grep -q '([^']*)' dxb/xnu/(\S+)", flow)
@@ -715,3 +721,92 @@ for line, name in asked:
 gone = [s for s in texts if s not in body]
 assert len(texts) > 12 and not gone, gone
 print('checked texts ok: %d' % len(texts))
+
+# the GPU: the CPU asleep while it works, its cores off between jobs (sweet_mali.c, 0280's block and the wait itself) against a made-up GPU
+gm = new_side('bsd/dev/sweet_mali.c')
+block = gm[gm.index('#define MALI_JOB_INTID 371U'):gm.index('/* ---- job submission (polling) ---- */')]
+assert gm.index('mali_awake();                   /* 0280: before') < gm.index('ctx_activate(&ctxs[id]);')
+assert 's21_gpu_irq(intid)' in new_side('osfmk/arm64/sleh.c')
+GPU = r"""
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+typedef uintptr_t vm_offset_t; typedef size_t vm_size_t; typedef void *event_t;
+#define __asm__ (void)0; //
+#define THREAD_UNINT 0
+#define THREAD_TIMED_OUT 1
+#define THREAD_CONTINUE_NULL 0
+#define R_GPU_IRQ_RAW 0x20U
+#define R_GPU_IRQ_CLEAR 0x24U
+#define R_GPU_CMD 0x30U
+#define R_SHADER_READY 0x140U
+#define R_SHADER_PWRON 0x180U
+#define R_JOB_IRQ_RAW 0x1000U
+#define R_JOB_IRQ_MASK 0x1008U
+static struct { int up, powered; uint32_t shader_present; } mali = { 1, 1, 0xee0cee };
+static uint32_t gicd[0x4000], mask, ready = 0xee0cee; static uint64_t now = 1000, job_end = ~0ULL; static char last[200];
+static int no_irq, irqs, cleaned, dead_cache, stuck, recovered, waiting, woke;
+bool s21_gpu_irq(uint32_t intid);
+static void level(void) { if (now >= job_end && (mask & 2) && !no_irq) { irqs++; assert(s21_gpu_irq(371) && mask == 0); } }
+static uint32_t rd(uint32_t o) { now += 300; return o == R_JOB_IRQ_RAW ? (now >= job_end ? 2 : 0) : o == R_SHADER_READY ? ready : o == R_JOB_IRQ_MASK ? mask : o == R_GPU_IRQ_RAW ? (cleaned ? 1u << 17 : 0) : 0; }
+static void wr(uint32_t o, uint32_t v) {
+	if (o == R_JOB_IRQ_MASK) { mask = v; level(); }
+	if (o == R_GPU_CMD) { assert(v == 8 && ready); cleaned = !dead_cache; }
+}
+static uint32_t wait_reg(uint32_t o, uint32_t m, uint32_t w, uint32_t ms) { return (rd(o) & m) == w ? 0 : 0xffffffffU; }
+static int power_block(uint32_t on, uint32_t rdy, uint32_t m, int want, const char *n) { assert(on == R_SHADER_PWRON && rdy == R_SHADER_READY && m == 0xee0cee && (want || cleaned)); if (stuck) return -1; ready = want ? m : 0; cleaned = 0; return 0; }
+static void mali_recover(const char *w) { recovered++; ready = 0xee0cee; stuck = 0; }
+static void mali_log(const char *f, ...) { }
+static void sweet_mali_log_str(const char *s) { assert(strlen(s) < 150); strcpy(last, s); }
+static vm_offset_t ml_io_map(vm_offset_t a, vm_size_t n) { assert(a == 0x10200000); return (vm_offset_t)gicd; }
+static uint64_t mach_absolute_time(void) { return now += 100; }
+static void nanoseconds_to_absolutetime(uint64_t n, uint64_t *a) { *a = n; }
+static void absolutetime_to_nanoseconds(uint64_t n, uint64_t *a) { *a = n; }
+static uint64_t until;
+static void assert_wait_deadline(event_t e, int i, uint64_t t) { waiting = 1; woke = 0; until = t; }
+static void thread_wakeup(event_t e) { if (waiting) { waiting = 0; woke = 1; } }
+static int thread_block(int c) {
+	if (waiting) { if (job_end < until && !no_irq) { if (now < job_end) now = job_end; level(); } else now = until; }
+	int r = woke ? 0 : THREAD_TIMED_OUT; waiting = woke = 0; return r;
+}
+void s21_gpu_rest_soon(void) { }
+"""  + re.sub(r'__asm__ volatile \([^;]*;', '', block) + r"""
+int main(void) {
+	uint64_t ms = 1000000;
+	assert(!s21_gpu_rest() && !s21_gpu_irq(370) && !s21_gpu_irq(979) && s21_gpu_saves() == 0);
+	mali_awake(); assert(ready);                                    /* nothing was off: nothing happens */
+	s21_gpu_save(7);
+	assert(((uint64_t *)gicd)[(0x6000 + 8 * 371) / 8] == 0 && ((uint8_t *)gicd)[0x400 + 371] == 0xa0 && gicd[(0x100 + 44) / 4] == 1u << 19);
+	job_end = now + 10 * ms;                                        /* a job of 10 ms: the interrupt ends the wait, on the way a few naps of 2 ms */
+	uint64_t t = now; assert(mali_nap(2 | 2 << 16, 230) == 2 && now - job_end < 5000 && irqs == 1 && mask == 0 && mali_sleeps <= 6);
+	job_end = now + 50; assert(mali_nap(2, 230) == 2 && mask == 0);   /* it ends just before the sleep */
+	no_irq = 1; job_end = now + 5 * ms; assert(mali_nap(2, 230) == 2 && now - job_end < 2 * ms + 5000);        /* no interrupt ever: 2 ms late at most */
+	job_end = ~0ULL; t = now; assert(mali_nap(2, 230) == 0 && now - t >= 230 * ms && now - t < 233 * ms && mask == 0);   /* a job that never ends */
+	assert(s21_gpu_rest() && ready == 0 && !s21_gpu_rest()); mali_awake(); assert(ready == 0xee0cee);
+	s21_gpu_say(); assert(strstr(last, "save 7") && strstr(last, "off 1 times"));
+	stuck = 1; assert(s21_gpu_rest() && s21_gpu_saves() == 3 && !s21_gpu_rest()); mali_awake(); assert(recovered == 1 && ready == 0xee0cee); /* they did not go off: never again, and a reset before the job */
+	s21_gpu_save(7); dead_cache = 1; cleaned = 0; assert(!s21_gpu_rest() && ready == 0xee0cee && s21_gpu_saves() == 3);
+	printf("gpu ok: the wait sleeps, the cores rest between jobs\n"); return 0; }
+"""
+run(GPU, 'gpu')
+wd = new_side('iokit/Kernel/arm/SweetMali.cpp')
+wd = wd[wd.index('static inline uint32_t\nsmb_wider('):]
+wd = wd[:wd.index('\n}\n') + 3]
+run(r"""
+#include <assert.h>
+#include <stdint.h>
+#include <stdio.h>
+#define SMB_SC_LW 1125
+""" + wd + r"""
+int main(void) {
+	uint64_t len = 4608ULL * 2436;
+	assert(smb_wider(1125, 0, 4608, 0, 4608, len, 2436) == 1128);           /* the whole picture */
+	assert(smb_wider(1125, 0, 4544, 0, 4608, 4544ULL * 2436, 2436) == 1128);
+	assert(smb_wider(1125, 0, 4500, 0, 4608, 4500ULL * 2436, 2436) == 1125);        /* rows without room */
+	assert(smb_wider(1125, 0, 4608, 0, 4608, len - 100, 2436) == 1125);              /* a last row cut short */
+	assert(smb_wider(1000, 0, 4608, 0, 4608, len, 2436) == 1000 && smb_wider(1001, 0, 4608, 0, 4608, len, 2436) == 1001); /* what lies to the right is a picture */
+	assert(smb_wider(101, 4096, 4608, 4096, 4608, len, 2436) == 104 && smb_wider(1, 4496, 4608, 4496, 4608, len, 1) == 4);
+	printf("copy ok\n"); return 0; }
+""", 'copy')

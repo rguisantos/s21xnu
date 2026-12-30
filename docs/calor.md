@@ -1,6 +1,43 @@
 # Menos calor no iOS do S21 Ultra (`s21cool`)
 
-Estado em 29/12/2026: o kit 1 (log 154) quase não esfriou; o kit 2 (log 155) baixou de 5,5 para **4,1 W** e de 90 para 77 °C, parado; o kit 3 (log 156) chegou a **3,7 W** e **69 °C** parado, e a 4,6 W e 80 a 84 °C em uso. O kit 4 está montado (kernel `1b496f7495b031d7…`, run 52591797295) e ainda não rodou. Ramo `claude/calor-1`, sobre `claude/audio-mudo` (217db2f), patch `0280`.
+Estado em 29/12/2026, parado e em uso: kit 1 (log 154) 5,5 W; kit 2 (155) 4,1 W e 77 °C; kit 3 (156) 3,7 W e 69 °C, em uso 4,6 W; kit 4 (157) 3,3 W e 62 °C, em uso 4,7 W e 79 °C; kit 5 (161) **2,8 W** e **52 °C**, em uso **3,8 W** e **62 °C**. O kit 6 ainda não rodou. Ramo `claude/calor-1`, sobre `claude/audio-mudo` (217db2f), patch `0280`.
+
+## Kit 6: desenhar custa menos
+
+O log 161 diz `gpucomp: copy4 0 jobs` e `job 10954 us`: cada imagem nova ocupava a GPU inteira por 10 ms só para ser copiada para o buffer da tela, e
+o `backboardd` aparecia em 44 % de um núcleo. O código explica os dois:
+
+| O quê | Causa | Mudança (`s21gpu`) |
+|---|---|---|
+| Cópia lenta | A imagem tem 1125 pontos de largura, que não é múltiplo de 4, e a cópia de 4 em 4 nunca servia | Bit 1: copia 1128. Os 3 a mais caem na sobra de cada linha (4608 bytes para 4500), que a tela não lê |
+| Processador em giro | A espera pela GPU era um laço de leitura de até 30 ms | Bit 2: depois de 60 µs, dorme até a interrupção da GPU (SPI 339); acorda a cada 2 ms se ela não vier |
+| GPU sempre ligada | Os 14 núcleos ficavam com energia desde o início. Parado, a GPU era a parte mais quente (55 °C contra 52) | Bit 4: desligam 3 ms depois do último trabalho, com os caches gravados antes, e voltam antes do próximo |
+
+**Repouso profundo.** O `CPU_SUSPEND` era pedido por `hvc`; a device tree da Samsung diz `smc`. Por `hvc` a resposta era 0 em uns 10 µs e nenhum núcleo
+perdeu a energia. Que o hipervisor ignore o pedido é dedução. O kit 6 pede por `smc` (`s21c2smc=0` volta ao `hvc`) e escreve no log o que cada caminho responde.
+
+Fases: `as kit 5`, `lighter drawing`, `GPU rests`, `dark` (tela no mínimo, só na fase) e, com `s21c2`, `X1 rests deep`, `A78s too`, `A55s too`.
+
+Riscos: imagem errada ou faixa na borda direita (cópia), engasgo (espera), GPU que não volta (o driver reinicia a GPU e desiste do bit 4).
+
+## Log 161: o kit 5 no aparelho, sem cabo (29/12/2026, "Calor 5, repouso profundo")
+
+Observado. Mais de 522 s, sem travar ("rodou normal", dito por Romário). Sem cabo, bateria em 18 % perto do fim.
+
+| Fase | Potência | Núcleos grandes | Quadros enviados em 22 s |
+|---|---|---|---|
+| `as kit 4` | 3287 mW | 55 °C | 2669 (121 por segundo) |
+| `panel rests` | 2902 mW | 53 °C | 1034 |
+| `slow bus` | 2808 mW | 52 °C | 1025 |
+| `memory 421` | 2802 mW | 52 °C | 1032 |
+| `X1 rests deep` | 2833 mW | 52 °C | 1034 |
+| `A78s too` | 2854 mW | 52 °C | 1030 |
+| `A55s too` (tocada, não vale) | 4081 mW | 55 °C | 1396 |
+
+- A tela reenviada sem parar custava uns 0,4 W, o barramento 0,1 W. A memória a 421 MHz não muda nada: fica em 676.
+- Em uso, 322 a 522 s, 21 leituras: média de 3,78 W, 62 °C, pico de 73. O kit 4 (log 157): 4,67 W, 79 °C, pico de 86. O uso não foi idêntico, e este teste começou mais frio.
+- Repouso profundo: `back` 0 em todos os núcleos, milhares de chamadas, todas com resposta 0. O `CPU_INFORM` do kit 5 não bastou.
+- Dois apps caíram perto dos 311 s, `FitnessWidget` (tempo esgotado aos 30 s) e `MediaRemoteUI`. Relação com o kit desconhecida.
 
 ## Log 160: o kit 5 no aparelho, com o cabo ligado (29/12/2026, "Calor 5")
 
@@ -253,6 +290,8 @@ Nenhuma tensão é escrita e nenhuma velocidade sobe. Os passos de temperatura, 
 | `s21cap=<%>` | Limite do `coreduetd`. Desligado por padrão |
 | `s21panel=1` | A tela só é enviada quando muda. Desligado por padrão |
 | `s21int=<kHz>` | Barramento, 200000 a 800000, com a memória no mínimo. Desligado por padrão |
+| `s21gpu=<bits>` | 1 cópia de 4 em 4, 2 espera dormindo, 4 GPU desligada entre trabalhos. Desligado por padrão |
+| `s21c2smc=0` | O repouso profundo pede por `hvc`, como no kit 5 |
 | `s21c2=<máscara>` | Núcleos que perdem a energia parados. Desligado por padrão |
 
 ### Fases do kit 1
@@ -271,7 +310,7 @@ Começam 150 s depois do início, sem cabo e sem toque há 20 s. Cada uma dura 3
 
 ## Testar
 
-`python3 tools/pack_calor.py kit128.zip kernel-RUN.zip calor-5.zip` monta o pacote do app: "Calor 5", "Calor 5, repouso profundo" e "Kit 128
+`python3 tools/pack_calor.py kit128.zip kernel-RUN.zip calor-6.zip` monta o pacote do app: "Calor 6", "Calor 6, repouso profundo" e "Kit 128
 (voltar)". Os passos estão no LEIA-ME do pacote. Nada fica gravado no iOS.
 
 Riscos: travar ou reiniciar quando um bloco é desligado, ou na troca de velocidade da memória.
@@ -280,7 +319,7 @@ Este kit não tem o som no alto-falante nem o vídeo pelo chip. Juntam-se depois
 
 ## Depois, conforme a medição
 
-Desligar também o grupo inteiro de núcleos, tela a 60 Hz, GPU desligada quando parada, `mediaserverd` com a saída muda.
+Desligar também o grupo inteiro de núcleos, tela a 60 Hz, controlador de tela abaixo de 663 MHz, mostrar a imagem sem copiar, `mediaserverd` com a saída muda.
 
 ## Conferido só no computador
 

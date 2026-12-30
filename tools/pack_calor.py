@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Make calor-5.zip for the S21 Kits app: kit 128's BOOT with the kernel of claude/calor-1 (patch 0280).
+"""Make calor-6.zip for the S21 Kits app: kit 128's BOOT with the kernel of claude/calor-1 (patch 0280).
 
   pack_calor.py KIT128.zip KERNEL OUT.zip [--sha KERNEL_SHA256]
 
@@ -20,34 +20,36 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import swap_kernel as sk  # noqa: E402
 from pack_audio import BACK, BOOT_SIZE, KIT128, extra  # noqa: E402
 
-DIR = 'calor-5/'
+DIR = 'calor-6/'
 MARKS = (b'S21COOL3 clocks', b'crash:cool phase %s', b'crash:cool blocks %s', b'fb   cool: busy %s', b'crash:cool S21COOL2 group',
          b'S21COOL3 power save on', b'gave up resting', b'crash:cool S21C2 cores that may rest deep', b'returned called rc ms held', b'crash:cool counted MHz',
-         b'panel rests', b'crash:cool buses MHz', b'crash:cool gating (auto, power)', b'fb   cool: stream %s', b'fb   cool: disk %us', b'fb   cool: calls %us', b'pictures, %u sent%s%s', b'S21AUD1 installed', b'S21BT128', b'S21HOT126')
-KIT5 = 's21cool=1 s21coolab=1 s21pd=7 s21mif=676000 s21wifips=1 s21cap=20 s21panel=1 s21int=200000'
+         b'as kit 5', b'lighter drawing', b'GPU rests', b'crash:cool gpu save %x', b'crash:cool S21C2 PSCI by smc', b'crash:cool buses MHz', b'crash:cool gating (auto, power)', b'fb   cool: stream %s', b'fb   cool: disk %us', b'fb   cool: calls %us', b'pictures, %u sent%s%s', b'S21AUD1 installed', b'S21BT128', b'S21HOT126')
+KIT6 = 's21cool=1 s21coolab=1 s21pd=7 s21mif=676000 s21wifips=1 s21cap=20 s21panel=1 s21int=200000 s21gpu=7'
 TESTS = (       # image, arguments, name, warning
-    ('calor5-boot.img.gz', KIT5, 'Calor 5',
-     'O Calor 4 mais a tela enviada só quando muda e o barramento mais lento. Aparelho frio e sem cabo. No iOS, 5 minutos parado, depois '
-     '5 minutos de uso normal. Volte pela Fox e envie o log. Pode travar ou tremer a tela. Este kit ainda não rodou no aparelho.'),
-    ('calor5-repouso-boot.img.gz', KIT5 + ' s21c2=254', 'Calor 5, repouso profundo',
-     'Só depois de lido o log do "Calor 5". Desliga cada núcleo parado, como o Android faz. É o teste mais arriscado desta série: '
-     'pode travar ou reiniciar na recovery.'),
+    ('calor6-boot.img.gz', KIT6, 'Calor 6',
+     'O Calor 5 mais o desenho da tela mais leve e a parte gráfica desligada entre um desenho e outro. Aparelho frio e sem cabo. No iOS, '
+     '5 minutos parado (a tela escurece sozinha por 30 segundos), depois 5 minutos de uso normal. Volte pela Fox e envie o log. '
+     'Pode travar ou mostrar imagem errada. Este kit ainda não rodou no aparelho.'),
+    ('calor6-repouso-boot.img.gz', KIT6 + ' s21c2=254', 'Calor 6, repouso profundo',
+     'Só depois de lido o log do "Calor 6". Desliga cada núcleo parado, com o mesmo pedido que o Android faz. É o teste mais arriscado '
+     'desta série: pode travar ou reiniciar na recovery.'),
 )
-README = '''Menos calor no iOS do S21 Ultra, kit 5
+README = '''Menos calor no iOS do S21 Ultra, kit 6
 
 ESTE PACOTE AINDA NÃO RODOU NO APARELHO. É a BOOT do kit 128 com outro kernel.
 
 POR QUE
-  O Calor 4 ficou em 3,3 W e 62 C parado, e entre 80 e 86 C em uso. Com quase nada rodando
-  ainda saíam 3 W. O código mostrou que a tela inteira era enviada de novo 120 vezes por
-  segundo, mesmo parada.
+  O Calor 5 ficou em 2,8 W e 52 C parado, e em 3,8 W e 62 C em uso. O log e o código
+  mostraram dois gastos a cada imagem nova: a cópia dela para a tela ocupava a parte
+  gráfica inteira por 10 milésimos de segundo, e um núcleo do processador ficava em giro
+  esperando ela acabar.
 
 O QUE MUDA
-  1. A tela só é enviada quando a imagem muda, como no Android.
-  2. O barramento do chip desce para 200 MHz quando a memória está no mínimo, e sobe junto.
-  3. Por 30 segundos, a memória desce a 421 MHz, só para medir.
-  4. O coreduetd fica limitado a 20% de um núcleo desde o início.
-  5. Só no "repouso profundo": um núcleo parado perde a energia, e não só o relógio.
+  1. A cópia da imagem para a tela é feita de 4 em 4 pontos, e não de 1 em 1.
+  2. O processador dorme enquanto a parte gráfica trabalha.
+  3. A parte gráfica desliga os núcleos dela 3 milésimos depois do último desenho.
+  4. Só no "repouso profundo": um núcleo parado perde a energia. O pedido agora vai pelo
+     mesmo caminho que o Android usa; no Calor 5 ele era ignorado.
   Nenhuma tensão muda e nenhuma velocidade passa da que já era usada. As proteções de
   temperatura continuam as mesmas: passos de 78 a 95 C e reinício na recovery com 105 C.
 
@@ -55,19 +57,20 @@ ANTES
   Aparelho frio, bateria acima de 50% e SEM cabo USB. Envie os logs pendentes: cada boot
   do iOS escreve por cima.
 
-TESTE 1, "Calor 5"
-  1. No app S21 Kits, escolha o zip e "Calor 5". Não precisa do Termux.
+TESTE 1, "Calor 6"
+  1. No app S21 Kits, escolha o zip e "Calor 6". Não precisa do Termux.
   2. No iOS, desbloqueie logo e confira o Bloqueio Automático em Nunca.
-  3. Deixe parado na tela inicial por 5 minutos, sem tocar.
+  3. Deixe parado na tela inicial por 5 minutos, sem tocar. Perto dos 3 minutos e meio a
+     tela fica bem escura por 30 segundos e volta. É uma medição: não toque.
   4. Use normalmente por 5 minutos: Safari, um vídeo, os Ajustes.
-     Veja se a tela pisca, treme ou fica presa numa imagem antiga.
+     Veja se aparece imagem errada, uma faixa na borda direita ou engasgo.
   5. Volte pela Fox, sem desligar o iOS antes, e envie o log.
 
-TESTE 2, "Calor 5, repouso profundo"
-  Só depois de lido o log do teste 1. Os passos são os mesmos.
+TESTE 2, "Calor 6, repouso profundo"
+  Só depois de lido o log do teste 1. Os passos são os mesmos, com 6 minutos e meio parado.
 
 RISCO
-  O aparelho pode travar ou reiniciar. A tela pode tremer, piscar ou atrasar até 1 segundo.
+  O aparelho pode travar ou reiniciar, e a tela pode mostrar imagem errada ou engasgar.
   No teste 2 o risco é maior: se um núcleo não acorda, o kernel tenta voltar sozinho para a
   Fox em até 30 segundos. Se em 2 minutos nada mudar, segure Volume para baixo e o botão de
   ligar até reiniciar.
@@ -79,17 +82,15 @@ VOLTAR
   Kit 128: "Kit 128 (voltar)". Nada deste kit fica no iOS.
 
 NO LOG, procure "cool"
-  phase as kit 4           o ponto a que o kit 4 chegou
-  phase panel rests        mais a tela enviada só quando muda
-  phase slow bus           mais o barramento a 200 MHz
-  phase memory 421         mais a memória a 421 MHz, só nesta fase
+  phase as kit 5           o ponto a que o kit 5 chegou
+  phase lighter drawing    mais a cópia de 4 em 4 e o processador dormindo na espera
+  phase GPU rests          mais os núcleos da parte gráfica desligados entre desenhos
+  phase dark               a tela no mínimo, só nesta fase: quanto a luz da tela gasta
   phase X1 rests deep      mais o núcleo X1 sem energia quando parado
   phase A78s too           mais os três A78
   phase A55s too           mais três dos A55
-  pictures, sent           imagens novas e quadros enviados à tela em cada fase
-  buses MHz                a velocidade real do barramento e do controlador de tela
-  gating                   se cada parte do chip para o próprio relógio quando parada
-  counted MHz              a velocidade que cada tipo de núcleo tem de verdade
+  gpu save                 esperas dormindo e quanto tempo a parte gráfica ficou desligada
+  S21C2 PSCI               o que o chip responde pelos dois caminhos
   c2                       quantas vezes cada núcleo dormiu e voltou
   no answer                pedido de velocidade que ficou sem resposta
 
@@ -132,7 +133,7 @@ def pack(kit128, kernel, out, want=None):
     body['SHA256SUMS'] = ''.join('%s  %s\n' % (sk.sha(b), n) for n, b in sorted(body.items())).encode()
     with zipfile.ZipFile(out, 'x', zipfile.ZIP_DEFLATED) as z:
         for n in sorted(body):
-            z.writestr(zipfile.ZipInfo(DIR + n, (2026, 12, 29, 0, 0, 0)), body[n],
+            z.writestr(zipfile.ZipInfo(DIR + n, (2026, 12, 30, 0, 0, 0)), body[n],
                        zipfile.ZIP_STORED if n.endswith('.gz') else zipfile.ZIP_DEFLATED)
 
     # what the app will do: kit.json, then each image's hash and size
