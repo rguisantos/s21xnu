@@ -1256,7 +1256,7 @@ index 0000000..4b4a417
 +}
 +#endif /* ARM64_BOARD_CONFIG_SWEET */
 diff --git a/bsd/dev/sweet_mali.c b/bsd/dev/sweet_mali.c
-index 4b1cf8f..d01ba67 100644
+index 4b1cf8f..3b410c7 100644
 --- a/bsd/dev/sweet_mali.c
 +++ b/bsd/dev/sweet_mali.c
 @@ -12,6 +12,8 @@
@@ -1268,7 +1268,7 @@ index 4b1cf8f..d01ba67 100644
  #include <mach/mach_time.h>
  #include <mach/mach_types.h>
  #include <mach/machine.h>
-@@ -552,12 +554,157 @@ int sweet_scaler_start(void);   /* 0145: AppleM2ScalerCSCDriver stand-in (SweetM
+@@ -552,12 +554,158 @@ int sweet_scaler_start(void);   /* 0145: AppleM2ScalerCSCDriver stand-in (SweetM
  static inline void gov_job(void);   /* idle clock governor, below mali_dvfs() */
  static volatile uint64_t mali_busy_abs;   /* GPU job time since boot (start to completion), for the load governor */
  
@@ -1286,6 +1286,7 @@ index 4b1cf8f..d01ba67 100644
 +uint32_t s21_gpu_saves(void);
 +bool s21_gpu_rest(void);
 +void s21_gpu_say(void);
++void sweet_mali_log_str(const char *s);
 +extern void s21_gpu_rest_soon(void);    /* SweetMali.cpp: s21_gpu_rest() in 3 ms, under sm_lock */
 +static volatile uint32_t mali_save;     /* the bits that are on */
 +static int mali_job_ev;
@@ -1426,7 +1427,7 @@ index 4b1cf8f..d01ba67 100644
  	gov_job();
  	wr(R_JOB_IRQ_CLEAR, 0xFFFFFFFFU);
  	wr(R_MMU_IRQ_CLEAR, 0xFFFFFFFFU);
-@@ -572,7 +719,7 @@ mali_submit_wait(struct mali_ctx *c, uint32_t slot, uint64_t jc_va, uint32_t tim
+@@ -572,7 +720,7 @@ mali_submit_wait(struct mali_ctx *c, uint32_t slot, uint64_t jc_va, uint32_t tim
  	{
  		/* spin up to 30 ms first: most jobs finish well within that */
  		uint64_t end, now = mach_absolute_time();
@@ -1435,7 +1436,7 @@ index 4b1cf8f..d01ba67 100644
  		end += now;
  		do {
  			raw = rd(R_JOB_IRQ_RAW);
-@@ -582,7 +729,11 @@ mali_submit_wait(struct mali_ctx *c, uint32_t slot, uint64_t jc_va, uint32_t tim
+@@ -582,7 +730,11 @@ mali_submit_wait(struct mali_ctx *c, uint32_t slot, uint64_t jc_va, uint32_t tim
  			now = mach_absolute_time();
  		} while (now < end);
  	}
@@ -1448,7 +1449,7 @@ index 4b1cf8f..d01ba67 100644
  		raw = rd(R_JOB_IRQ_RAW);
  		if (raw & (done | fail)) {
  			break;
-@@ -603,6 +754,9 @@ mali_submit_wait(struct mali_ctx *c, uint32_t slot, uint64_t jc_va, uint32_t tim
+@@ -603,6 +755,9 @@ mali_submit_wait(struct mali_ctx *c, uint32_t slot, uint64_t jc_va, uint32_t tim
  	}
  	uint32_t js = rd(R_JS(slot, 0x24));
  	mali_busy_abs += mach_absolute_time() - job_t0;
@@ -1458,7 +1459,7 @@ index 4b1cf8f..d01ba67 100644
  	wr(R_JOB_IRQ_CLEAR, 0xFFFFFFFFU);
  	if (raw & fail) {
  		uint32_t as = (uint32_t)c->as;
-@@ -1074,6 +1228,29 @@ sweet_hard_reset_at(uint32_t secs)
+@@ -1074,6 +1229,29 @@ sweet_hard_reset_at(uint32_t secs)
  	timer_call_enter(&swd_hard_tc, mach_absolute_time() + d, TIMER_CALL_SYS_CRITICAL);
  	mali_log("dvfs swdog: hard reset backstop in %u s", secs);
  }
@@ -1488,7 +1489,7 @@ index 4b1cf8f..d01ba67 100644
  static uint32_t gov_switches;
  
  static void
-@@ -1102,16 +1279,16 @@ gov_set(int gpu, int lo)
+@@ -1102,16 +1280,16 @@ gov_set(int gpu, int lo)
  extern processor_t processor_array[];
  extern unsigned int real_ncpus;
  extern kern_return_t processor_info(processor_t, processor_flavor_t, host_t *, processor_info_t, mach_msg_type_number_t *);
@@ -1509,7 +1510,7 @@ index 4b1cf8f..d01ba67 100644
  	{ "g3d", 5, 0, 0, { 130000, 312000, 494000, 676000, 858000 }, 50, 75, 2, 1, -1, 0, 0, 0 },
  };
  #define G2_N (sizeof(g2) / sizeof(g2[0]))
-@@ -1121,6 +1298,206 @@ static uint32_t g2_ticks[8][2];
+@@ -1121,6 +1299,206 @@ static uint32_t g2_ticks[8][2];
   * reopen hitch (run212 gap samples) is SpringBoard's main thread computing ~130 ms after the finger lifts. */
  static int g2_turbo;
  static unsigned g2_cool_said;
@@ -1716,7 +1717,7 @@ index 4b1cf8f..d01ba67 100644
  static uint64_t g2_busy_last, g2_tick_last, g2_touch_abs, g2_changes;
  
  void sweet_gov_touch(void);
-@@ -1190,6 +1567,11 @@ gov2_run(void)
+@@ -1190,6 +1568,11 @@ gov2_run(void)
  	int touching_head = g2_touch_abs && now - g2_touch_abs < head;
  	int touching_tail = g2_touch_abs && now - g2_touch_abs < tail;
  	int maxbusy = 0, busy[G2_N], changed = 0;
@@ -1728,7 +1729,7 @@ index 4b1cf8f..d01ba67 100644
  	for (unsigned i = 0; i < G2_N; i++) {
  		busy[i] = g2_busy(&g2[i], tick);
  		if (busy[i] > maxbusy && g2[i].ncpu) {
-@@ -1204,7 +1586,8 @@ gov2_run(void)
+@@ -1204,7 +1587,8 @@ gov2_run(void)
  		int nload = turbo_rung >= 0 ? n - 1 : n;   /* rungs the load path may use */
  		int cur = d->cur < 0 ? nload - 1 : d->cur;
  		if (sweet_thermal_cap || idle) {
@@ -1738,7 +1739,7 @@ index 4b1cf8f..d01ba67 100644
  		} else if (busy[i] >= (int)d->jump) {
  			want = touching_head && turbo_rung >= 0 ? turbo_rung : nload - 1;
  		} else {
-@@ -1235,15 +1618,50 @@ gov2_run(void)
+@@ -1235,15 +1619,50 @@ gov2_run(void)
  			if (want > top) {
  				want = top;
  			}
@@ -1792,7 +1793,7 @@ index 4b1cf8f..d01ba67 100644
  			if (d->cool && khz == d->cool && g2_cool_said++ < 6) {
  				mali_log("dvfs: S21HOT126 %s asked %u MHz, now %lld MHz", d->name, khz / 1000,
  				    (long long)acd_xfer(D[d->di].id, 0, 1, 20) / 1000);
-@@ -1253,6 +1671,13 @@ gov2_run(void)
+@@ -1253,6 +1672,13 @@ gov2_run(void)
  			changed = 1;
  		}
  	}
@@ -1806,7 +1807,7 @@ index 4b1cf8f..d01ba67 100644
  	if (changed && (++g2_changes <= 40 || (g2_changes % 500) == 0)) {
  		char steps[24] = "";
  		if (sweet_tstep_cpu || sweet_tstep_gpu) {
-@@ -1262,13 +1687,53 @@ gov2_run(void)
+@@ -1262,13 +1688,53 @@ gov2_run(void)
  		    g2[1].khz / 1000, g2[2].khz / 1000, g2[3].khz / 1000, busy[0], busy[1], busy[2], busy[3],
  		    touching_head ? " touch" : "", idle ? " idle" : "", sweet_thermal_cap ? " CAP" : "", steps, g2_changes);
  	}
@@ -1861,7 +1862,7 @@ index 4b1cf8f..d01ba67 100644
  static void
  gov_run(__unused thread_call_param_t p0, __unused thread_call_param_t p1)
  {
-@@ -1364,6 +1829,9 @@ gov_start(void)
+@@ -1364,6 +1830,9 @@ gov_start(void)
  			g2[1].rung[4] = 2808000;
  			g2[2].rung[4] = 2912000;
  		}
@@ -1871,7 +1872,7 @@ index 4b1cf8f..d01ba67 100644
  	}
  	PE_parse_boot_argn("sweetgov_gpu_ms", &gov_gpu_ms, sizeof(gov_gpu_ms));
  	PE_parse_boot_argn("sweetgov_cpu_ms", &gov_cpu_ms, sizeof(gov_cpu_ms));
-@@ -1471,9 +1939,11 @@ sweet_mali_boot(void)
+@@ -1471,9 +1940,11 @@ sweet_mali_boot(void)
  	{
  		extern int sweet_tmu_start(void);   /* 0140 */
  		extern int sweet_cputop_start(void);   /* 0141 */
@@ -1883,7 +1884,7 @@ index 4b1cf8f..d01ba67 100644
  		(void)sweet_wifi_start();
  	}
  	(void)sweet_s21keys_start();   /* S21 side keys (0125) */
-@@ -1660,6 +2130,7 @@ sweet_mali_submit(int id, uint32_t slot, uint64_t jc_va, uint32_t timeout_ms)
+@@ -1660,6 +2131,7 @@ sweet_mali_submit(int id, uint32_t slot, uint64_t jc_va, uint32_t timeout_ms)
  		return 0xFFFCU;
  	}
  	{ static int parsed; if (!parsed) { parsed = 1; PE_parse_boot_argn("sweetlazyas", &mali_lazy_as, sizeof(mali_lazy_as)); } }

@@ -759,7 +759,7 @@ static uint32_t wait_reg(uint32_t o, uint32_t m, uint32_t w, uint32_t ms) { retu
 static int power_block(uint32_t on, uint32_t rdy, uint32_t m, int want, const char *n) { assert(on == R_SHADER_PWRON && rdy == R_SHADER_READY && m == 0xee0cee && (want || cleaned)); if (stuck) return -1; ready = want ? m : 0; cleaned = 0; return 0; }
 static void mali_recover(const char *w) { recovered++; ready = 0xee0cee; stuck = 0; }
 static void mali_log(const char *f, ...) { }
-static void sweet_mali_log_str(const char *s) { assert(strlen(s) < 150); strcpy(last, s); }
+void sweet_mali_log_str(const char *s) { assert(strlen(s) < 150); strcpy(last, s); }
 static vm_offset_t ml_io_map(vm_offset_t a, vm_size_t n) { assert(a == 0x10200000); return (vm_offset_t)gicd; }
 static uint64_t mach_absolute_time(void) { return now += 100; }
 static void nanoseconds_to_absolutetime(uint64_t n, uint64_t *a) { *a = n; }
