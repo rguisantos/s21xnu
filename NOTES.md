@@ -2,6 +2,7 @@
 
 ## Heat (2026-12-29, branch claude/calor-1 on top of claude/audio-mudo; kits 1 to 5 run, logs 154 to 160; kit 5 not measured yet)
 Full write-up, in Portuguese: `docs/calor.md`. Owner: the phone gets very hot every time iOS runs.
+- **Kit 6 also carries 0290** (the owner agreed, 2026-12-30): it applies after 0280 with an offset of 131 lines, on by default. Runs 52651642851 and 52651645348 (without it) never got a machine from GitHub.
 - **Kit 6 (`s21gpu=7`, deep rest by `smc`; not run).** From log 161 and the code: the panel copy never used the 4-pixel shader (1125 wide), 10 ms of GPU per picture; the CPU spun on JOB_IRQ_RAWSTAT all that time; the 14 shader cores never lost power; PSCI CPU_SUSPEND went by hvc where Samsung's DT says smc. See `docs/calor.md`.
 - **Log 161, kit 5 with deep rest (observed), unplugged.** No hang, screen fine. Idle: as kit 4 3287 mW, panel rests 2902, slow bus 2808, memory 421 2802 mW, 52 C. In use 3.78 W, 62 C mean, 73 peak (kit 4: 4.67 W, 79 C, 86). Deep rest: 0 cores powered off, every CPU_SUSPEND came back with 0.
 - **Log 160, kit 5 (observed), plugged in the whole run.** 501 s, no hang, screen fine (owner), battery 14 %. No phases, no power figures; everything of kit 5 on from 240 s.
@@ -54,6 +55,22 @@ Full write-up, in Portuguese: `docs/calor.md`. Owner: the phone gets very hot ev
 - That build's lines began with `dvfs cool:`; the kept room for `dvfs` is full of Wi-Fi lines ~20 s after the start (logs 143, 147), long before the
   phases. `tools/pack_calor.py` changes the words in the binary (same length, text only); `0280` has the new words for the next build.
 - `tools/pack_calor.py` makes `calor-5.zip` from kit 128's BOOT (`calor-4.zip`: at a8c73fb, `calor-1.zip`: at 45dce5c, `calor-2.zip`: 7162f3b, `calor-3.zip`: b16fe47).
+
+## Safari's 422f pictures (2026-12-29, branch claude/conversor-422 on top of claude/audio-mudo; PASSED on the phone, log 159)
+Full write-up, in Portuguese: `docs/conversor-422.md`. Independent of the heat kits and of PR 12.
+- **Logs (observed).** 10 of 10 MobileSafari transfers in log 157 refused, `BGRA -> 422f`; same in 139, 142, 144; no other format refused in any log.
+  The `dst 787x1705` on the req line is the size of the transfer BEFORE it (stale `sc_last_dw/dh`; log 139 says 94x203). The real size was never logged.
+- **In the code.** The stand-in also never sent a completion: `registerNotificationPort` was IOUserClient's default (unsupported). WebKit
+  (`IOSurface::convertToFormat`) keeps the page's picture only in that callback, so the format alone would have changed nothing on screen.
+- **0290** (`S21CONV1`): `422f`/`422v` read and written (BT.601, pair mean, WebKit's odd plane description, odd widths), the completion message, a
+  right size on refused transfers, two missing bounds checks. `s21sc422=` 1 formats, 2 messages, 3 both (default).
+- Host tests: `tools/test_conversor.py` (real code from the patches, sanitizers, older formats byte for byte). Packer: `tools/pack_conversor.py`.
+- **Not known:** how CoreAnimation draws a `422f` surface on our GL layer. It has never been given one before. Nothing ties this to the empty App Store sheet.
+- Built: run 52629111427 on c53f51e, kernel `f93ac34e5d91ee0a…`, every check passed.
+  Packed as conversor-1.zip (`683d4f62828cc48a…`), image `85794827c6d1f85c…`.
+- Log 159 (2026-12-29 19:17, kit "Conversor do Safari (422f)"): 1125x2436 BGRA -> 422f, #1 to #6 and #8 logged, all `caller told (0)`, 30.6 to 31.6 ms each on the CPU, 0 failed transfers, backboardd and MobileSafari never died. The user saw the previous page with the right colours.
+  Two com.apple.WebKit processes ended: 323 by SIGKILL (ns 2 rc 9), 312 by its own memory limit (jetsam 7). The conversions run in MobileSafari, so no link was found; not in the earlier logs, so look again if a page reloads by itself.
+- Next: his test, then read `S21CONV1` in the log (159 or later). Log 158 (heat kit 4, deep rest) has two more refusals, as expected.
 
 ## Silent audio output for iOS (2026-12-28, branch claude/audio-mudo on top of claude/kit128-duet; WORKS on the phone, log 142)
 Full write-up, in Portuguese: `docs/audio-mudo.md`. YouTube in Safari stands at its first picture (owner, boot of log 139): no audio device, no clock.

@@ -1,0 +1,315 @@
+0290 (S21CONV1): the scaler stand-in makes '422f' / '422v' pictures, and tells its callers when a transfer is done.
+
+Log 157 (and 139, 142, 144): every one of Safari's transfers is "BGRA -> 422f ... not handled", 10 of 10. They are the
+picture that WebKit takes of a page before leaving it (WKWebView _takeViewSnapshot, IOSurface::convertToFormat), the one
+shown under the finger while swiping back. Two things were missing, and the second does not show in the log:
+
+1) The format. '422f' is 8-bit YCbCr 4:2:2 in two planes, full range: one CbCr pair for two pixels on EVERY line, where
+   '420f' has one line of pairs for two lines. WebKit describes plane 1 as the full width of one-byte elements, so the
+   4:2:0 plane check (row >= 2 * width) would have refused it. BT.601, as the 4:2:0 path; CbCr is the mean of the pair.
+   An odd width (1125) has a last pair of one pixel. '422f' and '422v' are read as well as written.
+2) The end. WebKit waits for a completion message on the port that IOSurfaceAcceleratorGetRunLoopSource registers. The
+   registration was answered "unsupported" and no message was ever sent, so the page's picture was never kept, and the
+   converted surface was left behind (one per page left). registerNotificationPort now keeps the port, and a transfer that
+   was done sends the caller's {function, refcon} with refcon2 as the one argument. A refused one is answered as before.
+
+Also: a refused transfer is logged with its own destination size (it was the size of the transfer before it, which is
+where "dst 787x1705" in log 157 comes from), and a two-plane surface with a luma row shorter than its width, or a surface
+with no pixels, is refused instead of read past its end.
+
+Boot-arg s21sc422: 1 = the formats only, 2 = the messages only, 0 = as before 0290; 3 (both) unless told otherwise.
+The request's layout and the message come from public notes on IOSurfaceAccelerator of iOS 16.7.16 (Nik300/viva-gpu,
+docs/ABI-IOSURFACEACCELERATOR.md, facts only) and agree with the words in our logs; no code was taken.
+
+diff --git a/iokit/Kernel/arm/SweetMali.cpp b/iokit/Kernel/arm/SweetMali.cpp
+index 1394c29..3b80b4e 100644
+--- a/iokit/Kernel/arm/SweetMali.cpp
++++ b/iokit/Kernel/arm/SweetMali.cpp
+@@ -2720,9 +2720,13 @@ OSDefineMetaClassAndStructors(AppleM2ScalerCSCDriver, IOService);
+ class AppleM2ScalerCSCDriverUserClient : public IOUserClient {
+ 	OSDeclareDefaultStructors(AppleM2ScalerCSCDriverUserClient);
+ 	task_t fTask;
++	mach_port_t fPort;      /* 0290: where the "done" messages go (IOSurfaceAcceleratorGetRunLoopSource) */
++	IOReturn tellDone(const uint32_t *req, uint32_t size);
+ public:
+ 	bool initWithTask(task_t owningTask, void *securityID, UInt32 type) APPLE_KEXT_OVERRIDE;
++	void free(void) APPLE_KEXT_OVERRIDE;
+ 	IOReturn clientClose(void) APPLE_KEXT_OVERRIDE;
++	IOReturn registerNotificationPort(mach_port_t port, UInt32 type, io_user_reference_t refCon) APPLE_KEXT_OVERRIDE;
+ 	IOReturn externalMethod(uint32_t selector, IOExternalMethodArguments *args, IOExternalMethodDispatch *dispatch,
+ 	    OSObject *target, void *reference) APPLE_KEXT_OVERRIDE;
+ };
+@@ -2734,13 +2738,30 @@ static uint32_t sweet_scaler_calls;
+  * Selector 1 (seen run250): IOSurfaceAcceleratorTransferSurface. Struct in 368 bytes: +0 source IOSurface id,
+  * +4 destination id, +0x20 flags (0x3000), the rest zero so far (whole surface to whole surface). Callers:
+  * mediaserverd (each video frame '420v' -> the layer's display surface) and SpringBoard (snapshots). Done on the
+- * CPU here: nearest-neighbour scale between BGRA and 4:2:0 two-plane YCbCr in any direction.
++ * CPU here: nearest-neighbour scale between BGRA and 4:2:0 (0290: and 4:2:2) two-plane YCbCr in any direction.
+  */
+ #include "SweetSurface.h"
+ /* 0172: 'w30r' (kCVPixelFormatType_30RGBLEPackedWideGamut: 10-bit R 29..20, G 19..10, B 9..0, 0.0 = 384,
+  * 1.0 = 895), SpringBoard's own transfers (snapshots; kits 32-33: "w30r -> w30r not handled") */
+-enum { SC_NONE, SC_BGRA, SC_YUV_V, SC_YUV_F, SC_W30R };
++/* 0290 (S21CONV1): '422f' / '422v', two planes with a chroma row for every line. Safari turns the picture it takes of
++ * each page before leaving it into '422f' (WebKit, WKWebView _takeViewSnapshot; logs 139, 142, 144, 157). */
++enum { SC_NONE, SC_BGRA, SC_YUV_V, SC_YUV_F, SC_W30R, SC_422_V, SC_422_F };
+ #define SC_ONE_PLANE(k) ((k) == SC_BGRA || (k) == SC_W30R)
++#define SC_IS_422(k) ((k) == SC_422_V || (k) == SC_422_F)
++#define SC_IS_FULL(k) ((k) == SC_YUV_F || (k) == SC_422_F)
++#define SC_CHROMA_ROW(k, y) (SC_IS_422(k) ? (y) : (y) >> 1)
++/* boot-arg s21sc422: 1 the 4:2:2 formats, 2 the "done" messages; both unless told otherwise */
++static uint32_t
++sc_conv_on(uint32_t bit)
++{
++	static int on = -1;
++	if (on < 0) {
++		int v = 3;
++		PE_parse_boot_argn("s21sc422", &v, sizeof(v));
++		on = v & 3;
++	}
++	return (uint32_t)on & bit;
++}
+ static int
+ sc_kind(SweetSurface *s)
+ {
+@@ -2750,6 +2771,9 @@ sc_kind(SweetSurface *s)
+ 	if (s->planeCount == 2 && s->pixelFormat == 0x34323066U) {
+ 		return SC_YUV_F;
+ 	}
++	if (s->planeCount == 2 && (s->pixelFormat == 0x34323266U || s->pixelFormat == 0x34323276U) && sc_conv_on(1)) {
++		return s->pixelFormat == 0x34323266U ? SC_422_F : SC_422_V;
++	}
+ 	if (s->planeCount <= 1 && (s->bytesPerElement == 4 || s->bytesPerElement == 0) &&
+ 	    (s->pixelFormat == 0x42475241U || s->pixelFormat == 0x41524742U || s->pixelFormat == 0)) {   /* 'BGRA', 'ARGB' layout as BGRA */
+ 		return SC_BGRA;
+@@ -2794,7 +2818,8 @@ sc_planes(SweetSurface *s, int kind, struct sc_plane pl[2], uint64_t *span_lo, u
+ 		pl[0].w = s->width;
+ 		pl[0].h = s->height;
+ 		pl[0].bpr = s->bytesPerRow;
+-		if ((uint64_t)s->offset + (uint64_t)s->bytesPerRow * s->height > len || s->bytesPerRow < s->width * 4) {
++		if ((uint64_t)s->offset + (uint64_t)s->bytesPerRow * s->height > len || s->bytesPerRow < s->width * 4 ||
++		    s->width == 0 || s->height == 0) {
+ 			return false;
+ 		}
+ 		*span_lo = s->offset;
+@@ -2811,7 +2836,21 @@ sc_planes(SweetSurface *s, int kind, struct sc_plane pl[2], uint64_t *span_lo, u
+ 			return false;
+ 		}
+ 	}
+-	if (pl[1].w * 2 < pl[0].w || pl[1].h * 2 < pl[0].h || pl[1].bpr < pl[1].w * 2) {
++	if (pl[0].bpr < pl[0].w || pl[0].w == 0 || pl[0].h == 0) {
++		return false;
++	}
++	if (SC_IS_422(kind)) {
++		/*
++		 * The chroma plane comes described in two ways for the same bytes: CoreVideo says width / 2 of two-byte
++		 * elements, WebKit (optionsForBiplanarSurface) says the full width of one-byte ones. What counts is that a
++		 * row has room for every CbCr pair, the last one of an odd width (1125) included.
++		 */
++		uint32_t pairs = (pl[0].w + 1) / 2;
++		if (pl[1].w < pl[0].w / 2 || pl[1].h < pl[0].h || pl[1].bpr < pairs * 2) {
++			return false;
++		}
++		pl[1].w = pairs;
++	} else if (pl[1].w * 2 < pl[0].w || pl[1].h * 2 < pl[0].h || pl[1].bpr < pl[1].w * 2) {
+ 		return false;
+ 	}
+ 	*span_lo = s->planes[0].offset < s->planes[1].offset ? s->planes[0].offset : s->planes[1].offset;
+@@ -2819,12 +2858,44 @@ sc_planes(SweetSurface *s, int kind, struct sc_plane pl[2], uint64_t *span_lo, u
+ 	*span_len = (e0 > e1 ? e0 : e1) - *span_lo;
+ 	return true;
+ }
+-/* x256 matrix for the source YCbCr: BT.601 below 720 lines, BT.709 from 720 */
++/*
++ * 0290: one line of BGRA to a 4:2:2 line, BT.601 as the 4:2:0 path below: Y for every pixel, CbCr from the mean of the
++ * pixels of the pair (those inside the rect). dx0 / dw: the destination columns; src column = sx0 + (x * xs >> 16).
++ */
++static void
++sc_line_422(const uint8_t *s0, uint32_t sx0, uint32_t sw, uint32_t xs, uint8_t *d0, uint8_t *d1, uint32_t dx0, uint32_t dw, bool full)
++{
++	uint32_t x = 0, fx = 0;
++	while (x < dw) {
++		uint32_t dx = dx0 + x, n = (dx & 1) || x + 1 == dw ? 1 : 2;
++		int R = 0, G = 0, B = 0;
++		for (uint32_t i = 0; i < n; i++, fx += xs) {
++			uint32_t at = fx >> 16;
++			const uint8_t *p = s0 + (uint64_t)(sx0 + (at < sw ? at : sw - 1)) * 4;
++			int b = p[0], g = p[1], r = p[2];
++			d0[dx + i] = (uint8_t)(full ? (77 * r + 150 * g + 29 * b + 128) >> 8 : ((66 * r + 129 * g + 25 * b + 128) >> 8) + 16);
++			R += r;
++			G += g;
++			B += b;
++		}
++		if (n == 1) {
++			R *= 2;
++			G *= 2;
++			B *= 2;
++		}
++		int Cb = full ? -43 * R - 85 * G + 128 * B : -38 * R - 74 * G + 112 * B;
++		int Cr = full ? 128 * R - 107 * G - 21 * B : 112 * R - 94 * G - 18 * B;
++		d1[dx & ~1U] = sc_c8(((Cb + 256) >> 9) + 128);
++		d1[(dx & ~1U) + 1] = sc_c8(((Cr + 256) >> 9) + 128);
++		x += n;
++	}
++}
++/* x256 matrix for the source YCbCr: BT.601 below 720 lines, BT.709 from 720 (0290: a 4:2:2 picture is one made here, so BT.601) */
+ struct sc_mat { int ky, yo, crr, cbg, crg, cbb; };
+ static void
+ sc_matrix(int kind, uint32_t lines, struct sc_mat *m)
+ {
+-	bool full = kind == SC_YUV_F, hd = lines >= 720;
++	bool full = SC_IS_FULL(kind), hd = lines >= 720 && !SC_IS_422(kind);
+ 	m->ky = full ? 256 : 298;
+ 	m->yo = full ? 0 : 16;
+ 	m->crr = hd ? (full ? 403 : 459) : (full ? 359 : 409);
+@@ -2931,6 +3002,9 @@ sc_transfer(uint32_t sid, uint32_t did, const uint32_t *req, uint32_t req_sz, co
+ 	int sk = s ? sc_kind(s) : SC_NONE, dk = d ? sc_kind(d) : SC_NONE;
+ 	struct sc_plane sp[2], dp[2];
+ 	uint64_t slo = 0, slen = 0, dlo = 0, dlen = 0;
++	/* 0290: a refused transfer used to be logged with the size of the one before it */
++	sc_last_dw = d ? d->width : 0;
++	sc_last_dh = d ? d->height : 0;
+ 	if (s == NULL || d == NULL) {
+ 		snprintf(why, whylen, "surface %u/%u not found", sid, did);
+ 	} else if (sk == SC_NONE || dk == SC_NONE) {
+@@ -2987,7 +3061,7 @@ sc_transfer(uint32_t sid, uint32_t did, const uint32_t *req, uint32_t req_sz, co
+ 		}
+ 		struct sc_mat m;
+ 		sc_matrix(sk, sp[0].h, &m);
+-		bool dfull = dk == SC_YUV_F;
++		bool dfull = SC_IS_FULL(dk);
+ 		if (((sk == SC_BGRA && dk == SC_BGRA) || (sk == SC_W30R && dk == SC_W30R)) && sw == dw && sh == dh) {
+ 			for (uint32_t y = 0; y < dh; y++) {
+ 				memcpy(dp[0].p + (uint64_t)(dy0 + y) * dp[0].bpr + (uint64_t)dx0 * 4,
+@@ -3002,9 +3076,16 @@ sc_transfer(uint32_t sid, uint32_t did, const uint32_t *req, uint32_t req_sz, co
+ 					sy = sy0 + sh - 1;
+ 				}
+ 				const uint8_t *s0 = sp[0].p + (uint64_t)sy * sp[0].bpr;
+-				const uint8_t *s1 = SC_ONE_PLANE(sk) ? NULL : sp[1].p + (uint64_t)(sy >> 1) * sp[1].bpr;
++				const uint8_t *s1 = SC_ONE_PLANE(sk) ? NULL : sp[1].p + (uint64_t)SC_CHROMA_ROW(sk, sy) * sp[1].bpr;
+ 				uint8_t *d0 = dp[0].p + (uint64_t)dy * dp[0].bpr;
+-				uint8_t *d1 = SC_ONE_PLANE(dk) ? NULL : dp[1].p + (uint64_t)(dy >> 1) * dp[1].bpr;
++				uint8_t *d1 = SC_ONE_PLANE(dk) ? NULL : dp[1].p + (uint64_t)SC_CHROMA_ROW(dk, dy) * dp[1].bpr;
++				if (sk == SC_BGRA && SC_IS_422(dk)) {
++					sc_line_422(s0, sx0, sw, xs, d0, d1, dx0, dw, dfull);
++					continue;
++				}
++				if (!SC_IS_422(dk) && (dy & 1)) {
++					d1 = NULL;      /* 4:2:0: every other line has no chroma of its own */
++				}
+ 				uint32_t fx = 0;
+ 				for (uint32_t x = 0; x < dw; x++, fx += xs) {
+ 					uint32_t dx = dx0 + x;
+@@ -3030,7 +3111,7 @@ sc_transfer(uint32_t sid, uint32_t did, const uint32_t *req, uint32_t req_sz, co
+ 					} else if (!SC_ONE_PLANE(dk)) {
+ 						/* YCbCr -> YCbCr: planes copied as they are (no matrix change between 420v and 420f) */
+ 						d0[dx] = s0[sx];
+-						if (d1 && !(dy & 1) && !(dx & 1)) {
++						if (d1 && !(dx & 1)) {
+ 							d1[dx] = s1[sx & ~1U];
+ 							d1[dx + 1] = s1[(sx & ~1U) + 1];
+ 						}
+@@ -3056,7 +3137,7 @@ sc_transfer(uint32_t sid, uint32_t did, const uint32_t *req, uint32_t req_sz, co
+ 						/* RGB -> YCbCr (BT.601) */
+ 						int Yv = dfull ? (77 * R + 150 * G + 29 * B + 128) >> 8 : ((66 * R + 129 * G + 25 * B + 128) >> 8) + 16;
+ 						d0[dx] = sc_c8(Yv);
+-						if (d1 && !(dy & 1) && !(dx & 1)) {
++						if (d1 && !(dx & 1)) {
+ 							int Cb = dfull ? ((-43 * R - 85 * G + 128 * B + 128) >> 8) + 128 : ((-38 * R - 74 * G + 112 * B + 128) >> 8) + 128;
+ 							int Cr = dfull ? ((128 * R - 107 * G - 21 * B + 128) >> 8) + 128 : ((112 * R - 94 * G - 18 * B + 128) >> 8) + 128;
+ 							d1[dx] = sc_c8(Cb);
+@@ -3091,6 +3172,7 @@ AppleM2ScalerCSCDriverUserClient::initWithTask(task_t owningTask, void *security
+ 		return false;
+ 	}
+ 	fTask = owningTask;
++	fPort = MACH_PORT_NULL;
+ 	static uint32_t open_logs;
+ 	if (++open_logs <= 4) {
+ 		char line[96];
+@@ -3102,6 +3184,16 @@ AppleM2ScalerCSCDriverUserClient::initWithTask(task_t owningTask, void *security
+ 	return true;
+ }
+ 
++void
++AppleM2ScalerCSCDriverUserClient::free(void)
++{
++	if (fPort != MACH_PORT_NULL) {
++		releaseNotificationPort(fPort);
++		fPort = MACH_PORT_NULL;
++	}
++	IOUserClient::free();
++}
++
+ IOReturn
+ AppleM2ScalerCSCDriverUserClient::clientClose(void)
+ {
+@@ -3109,6 +3201,47 @@ AppleM2ScalerCSCDriverUserClient::clientClose(void)
+ 	return kIOReturnSuccess;
+ }
+ 
++/*
++ * 0290: IOSurfaceAcceleratorGetRunLoopSource gives its port here (type 0). Before this the answer was "unsupported" and
++ * nobody was ever told that a transfer had ended: WebKit keeps the page's picture only when that message comes, and
++ * leaves the converted surface behind when it does not. IOUserClient's lock is held for writing here and for reading
++ * in externalMethod, so the port does not change under tellDone(); it is given back in free().
++ */
++IOReturn
++AppleM2ScalerCSCDriverUserClient::registerNotificationPort(mach_port_t port, UInt32 type, __unused io_user_reference_t refCon)
++{
++	if (!sc_conv_on(2) || type != 0) {
++		return kIOReturnUnsupported;
++	}
++	if (fPort != MACH_PORT_NULL) {
++		releaseNotificationPort(fPort);
++	}
++	fPort = port;
++	return kIOReturnSuccess;
++}
++
++/*
++ * The request's words 2-7 are the caller's {function, refcon, refcon2}, bit 10 of the flags (word 8) "no message". The
++ * framework's port takes an ordinary IOKit completion whose one argument is refcon2. Only after a transfer that was
++ * done: a refused one is answered as before (success, nothing sent).
++ */
++IOReturn
++AppleM2ScalerCSCDriverUserClient::tellDone(const uint32_t *req, uint32_t size)
++{
++	if (size < 0x24 || (req[2] == 0 && req[3] == 0) || (req[8] & 0x400U)) {
++		return kIOReturnNotReady;       /* nobody asked to be told */
++	}
++	if (fPort == MACH_PORT_NULL) {
++		return kIOReturnNotOpen;
++	}
++	OSAsyncReference64 ref;
++	io_user_reference_t refcon2 = (io_user_reference_t)req[6] | ((io_user_reference_t)req[7] << 32);
++	bzero(ref, sizeof(ref));
++	setAsyncReference64(ref, fPort, (mach_vm_address_t)req[2] | ((mach_vm_address_t)req[3] << 32),
++	    (io_user_reference_t)req[4] | ((io_user_reference_t)req[5] << 32), fTask);
++	return sendAsyncResult64(ref, kIOReturnSuccess, &refcon2, 1);
++}
++
+ IOReturn
+ AppleM2ScalerCSCDriverUserClient::externalMethod(uint32_t selector, IOExternalMethodArguments *args,
+     __unused IOExternalMethodDispatch *dispatch, __unused OSObject *target, __unused void *reference)
+@@ -3127,6 +3260,21 @@ AppleM2ScalerCSCDriverUserClient::externalMethod(uint32_t selector, IOExternalMe
+ 		char pn[20] = "?";
+ 		proc_selfname(pn, sizeof(pn));
+ 		int r = sc_transfer(w[0], w[1], w, args->structureInputSize, pn, why, sizeof(why));
++		uint64_t t1 = mach_absolute_time();
++		IOReturn told = r == 0 ? tellDone(w, args->structureInputSize) : kIOReturnNotReady;
++		if (r == 0 && (told != kIOReturnNotReady || strnstr(why, "422", sizeof(why)) != NULL)) {
++			/* in the room of the log that is not lost ("crash:", 0198): 1 to 6, then 8, 16, 32 ... */
++			static uint32_t conv;
++			uint32_t c = (uint32_t)OSIncrementAtomic((volatile SInt32 *)&conv) + 1;
++			if (c <= 6 || (c & (c - 1)) == 0) {
++				uint64_t us = 0;
++				char l[176];
++				absolutetime_to_nanoseconds(t1 - t0, &us);
++				snprintf(l, sizeof(l), "crash:conv S21CONV1 #%u %.12s %s, %llu us, %s (%x)", c, pn, why, us / 1000,
++				    told == kIOReturnSuccess ? "caller told" : told == kIOReturnNotReady ? "no answer wanted" : "CALLER NOT TOLD", told);
++				sweet_mali_log_str(l);
++			}
++		}
+ 		static uint32_t nt, nfail;
+ 		nt++;
+ 		if (r) {

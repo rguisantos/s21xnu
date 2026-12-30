@@ -23,7 +23,7 @@ from pack_audio import BACK, BOOT_SIZE, KIT128, extra  # noqa: E402
 DIR = 'calor-6/'
 MARKS = (b'S21COOL3 clocks', b'crash:cool phase %s', b'crash:cool blocks %s', b'fb   cool: busy %s', b'crash:cool S21COOL2 group',
          b'S21COOL3 power save on', b'gave up resting', b'crash:cool S21C2 cores that may rest deep', b'returned called rc ms held', b'crash:cool counted MHz',
-         b'as kit 5', b'lighter drawing', b'GPU rests', b'crash:cool gpu save %x', b'crash:cool S21C2 PSCI by smc', b'crash:cool buses MHz', b'crash:cool gating (auto, power)', b'fb   cool: stream %s', b'fb   cool: disk %us', b'fb   cool: calls %us', b'pictures, %u sent%s%s', b'S21AUD1 installed', b'S21BT128', b'S21HOT126')
+         b'as kit 5', b'lighter drawing', b'GPU rests', b'crash:cool gpu save %x', b'crash:cool S21C2 PSCI by smc', b'crash:cool buses MHz', b'crash:cool gating (auto, power)', b'fb   cool: stream %s', b'fb   cool: disk %us', b'fb   cool: calls %us', b'pictures, %u sent%s%s', b'crash:conv S21CONV1 #%u', b'S21AUD1 installed', b'S21BT128', b'S21HOT126')
 KIT6 = 's21cool=1 s21coolab=1 s21pd=7 s21mif=676000 s21wifips=1 s21cap=20 s21panel=1 s21int=200000 s21gpu=7'
 TESTS = (       # image, arguments, name, warning
     ('calor6-boot.img.gz', KIT6, 'Calor 6',
@@ -50,6 +50,8 @@ O QUE MUDA
   3. A parte gráfica desliga os núcleos dela 3 milésimos depois do último desenho.
   4. Só no "repouso profundo": um núcleo parado perde a energia. O pedido agora vai pelo
      mesmo caminho que o Android usa; no Calor 5 ele era ignorado.
+  5. Entra a correção do Safari que já passou: a página de trás aparece ao arrastar para
+     voltar.
   Nenhuma tensão muda e nenhuma velocidade passa da que já era usada. As proteções de
   temperatura continuam as mesmas: passos de 78 a 95 C e reinício na recovery com 105 C.
 

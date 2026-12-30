@@ -16,6 +16,8 @@ o `backboardd` aparecia em 44 % de um núcleo. O código explica os dois:
 **Repouso profundo.** O `CPU_SUSPEND` era pedido por `hvc`; a device tree da Samsung diz `smc`. Por `hvc` a resposta era 0 em uns 10 µs e nenhum núcleo
 perdeu a energia. Que o hipervisor ignore o pedido é dedução. O kit 6 pede por `smc` (`s21c2smc=0` volta ao `hvc`) e escreve no log o que cada caminho responde.
 
+O kit 6 leva também o `0290` (conversor de imagem do Safari, passou no log 159, `docs/conversor-422.md`), que não mexe em nada das fases.
+
 Fases: `as kit 5`, `lighter drawing`, `GPU rests`, `dark` (tela no mínimo, só na fase) e, com `s21c2`, `X1 rests deep`, `A78s too`, `A55s too`.
 
 Riscos: imagem errada ou faixa na borda direita (cópia), engasgo (espera), GPU que não volta (o driver reinicia a GPU e desiste do bit 4).

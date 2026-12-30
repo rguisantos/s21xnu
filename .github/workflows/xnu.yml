@@ -74,6 +74,15 @@ jobs:
       - name: Heat, host tests (0280, background threads on the small cores, clocks)
         run: python3 tools/test_calor.py
 
+      - name: Image converter, host tests (0290, 422f and the completion message)
+        run: |
+          python3 tools/test_conversor.py > conversor-test.log 2>&1 || {
+            tail -40 conversor-test.log
+            grep -aE 'error:|Error|ERROR|Assertion' conversor-test.log | head -5 | while IFS= read -r l; do echo "::error title=converter test::$l"; done
+            exit 1
+          }
+          cat conversor-test.log
+
       - name: Silent audio device, host tests (0264, into the root and out of it)
         run: |
           python3 tools/test_silent_audio.py > audio-test.log 2>&1 || {
@@ -260,6 +269,13 @@ jobs:
           xcrun nm $K | grep '_s21_c2_woken' > /dev/null
           for s in 'crash:cool S21C2 cores that may rest deep' 'returned called rc ms held' 'crash:cool counted MHz' 'lighter drawing' 'GPU rests' 'crash:cool gpu save %x' 'crash:cool S21C2 PSCI by smc' 'crash:cool buses MHz' 'crash:cool gating (auto, power)' 'fb   cool: stream %s' 'fb   cool: disk %us' 'fb   cool: calls %us' 'pictures, %u sent%s%s'; do LC_ALL=C grep -aqF "$s" $K; done
 
+      - name: Verify the image converter patch (0290) is in
+        run: |
+          K=dxb/fakeroot/System/Library/Kernels/kernel.development.sweet
+          grep -q 'sc_line_422(s0, sx0, sw, xs, d0, d1, dx0, dw, dfull);' dxb/xnu/iokit/Kernel/arm/SweetMali.cpp
+          for s in 'crash:conv S21CONV1 #%u' 's21sc422' 'CALLER NOT TOLD'; do LC_ALL=C grep -aqF "$s" $K; done
+          xcrun nm $K | grep 'AppleM2ScalerCSCDriverUserClient' | grep 'registerNotificationPort' > /dev/null
+
       - name: Verify Kit 77 extended GPU pool
         if: github.ref_name == 'codex/ci-kit77' || github.ref_name == 'codex/ci-kit84' || github.ref_name == 'codex/ci-kit85'
         run: |
@@ -349,7 +365,7 @@ jobs:
         run: |
           [ -f build.log ] || exit 0
           grep -E '(error|fatal error):' build.log | sort -u | head -9 | while IFS= read -r l; do echo "::error title=xnu::$l"; done
-          grep -E '026[45]-s21|0280-s21' build.log | sort -u | head -5 | while IFS= read -r l; do echo "::notice title=xnu::$l"; done
+          grep -E '026[45]-s21|02[89]0-s21' build.log | sort -u | head -5 | while IFS= read -r l; do echo "::notice title=xnu::$l"; done
 
       # also when one of the checks above failed (a stale check cost an hour's queue twice): the name then says so
       - name: Note the kernel's hash

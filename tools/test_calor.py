@@ -712,7 +712,7 @@ body = ''.join(l[1:] for l in PATCH.splitlines(True) if l[:1] in '+ ')
 texts = [s for loop in re.findall(r'for s in (.*?); do', flow) for s in re.findall(r"'([^']*)'", loop)]
 packer = open(os.path.join(os.path.dirname(os.path.abspath(__file__)), 'pack_calor.py')).read()
 marks = ast.literal_eval(packer[packer.index('MARKS = ') + 8:packer.index('\nKIT6')])
-texts += [m.decode() for m in marks if b'S21AUD1' not in m and b'S21BT128' not in m and b'S21HOT126' not in m]
+texts += [m.decode() for m in marks if b'S21AUD1' not in m and b'S21BT128' not in m and b'S21CONV1' not in m and b'S21HOT126' not in m]
 # and the lines of source that the workflow greps for, each in its own file
 asked = re.findall(r"grep -q '([^']*)' dxb/xnu/(\S+)", flow)
 assert len(asked) > 10
